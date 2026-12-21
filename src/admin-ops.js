@@ -12,6 +12,7 @@
 // A bad request throws AdminError with an HTTP-style status (400 bad input, 404 no such key), so
 // the web panel and API can turn it straight into a reply and the CLI can print the message.
 const db = require('./db');
+const webhooks = require('./webhooks');
 
 class AdminError extends Error {
   constructor(status, message) { super(message); this.name = 'AdminError'; this.status = status; }
@@ -62,6 +63,7 @@ function perform(action, key, args = {}, { via = 'unknown' } = {}) {
     try { spec.run(key, args); } catch (e) { throw e instanceof AdminError ? e : new AdminError(400, e.message); }
     const extra = spec.detail ? ' ' + spec.detail(args) : '';
     db.log(spec.event, { key, hwid: spec.hwid ? spec.hwid(args) : null, detail: `via=${via}${extra}`, product: row.product });
+    webhooks.emit(action === 'delete' ? 'key.deleted' : 'key.updated', { key, product: row.product, action });
     return action === 'delete' ? null : db.getKey(key);
   });
 }
@@ -72,6 +74,7 @@ function mint(opts, { via = 'unknown' } = {}) {
     let row;
     try { row = db.mintKey(opts); } catch (e) { throw new AdminError(400, e.message); }
     db.log('admin_mint', { key: row.key, product: row.product, detail: `via=${via} plan=${row.plan}` });
+    webhooks.emit('key.created', { key: row.key, product: row.product, plan: row.plan, expires: row.expires });
     return row;
   });
 }

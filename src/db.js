@@ -159,6 +159,28 @@ function migrate() {
       type     TEXT,
       received INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS webhooks (          -- OUTGOING webhooks (see src/webhooks.js)
+      id      TEXT PRIMARY KEY,
+      url     TEXT NOT NULL,
+      secret  TEXT NOT NULL,
+      events  TEXT NOT NULL,                       -- JSON array of event names, or '*'
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS webhook_deliveries (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      webhook    TEXT NOT NULL,
+      event      TEXT NOT NULL,
+      payload    TEXT NOT NULL,
+      attempts   INTEGER NOT NULL DEFAULT 0,
+      next_at    INTEGER NOT NULL,
+      status     TEXT NOT NULL DEFAULT 'pending',  -- pending | ok | failed
+      last_code  INTEGER,
+      last_error TEXT,
+      created    INTEGER NOT NULL,
+      done_at    INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_wh_due ON webhook_deliveries (status, next_at);
     CREATE TABLE IF NOT EXISTS subscriptions (
       ref        TEXT PRIMARY KEY,
       period_end INTEGER
@@ -203,6 +225,21 @@ function migrate() {
       hits    INTEGER NOT NULL DEFAULT 0,
       created INTEGER NOT NULL,
       PRIMARY KEY (kind, value)
+    );
+    -- Downloadable versions of a product (src/releases.js). Not the seat-release table above.
+    CREATE TABLE IF NOT EXISTS versions (
+      product     TEXT NOT NULL,
+      version     TEXT NOT NULL,
+      branch      TEXT NOT NULL DEFAULT 'stable',
+      status      TEXT NOT NULL DEFAULT 'draft',   -- draft | published
+      notes       TEXT,
+      file_name   TEXT,
+      file_size   INTEGER,
+      file_sha256 TEXT,
+      feature     TEXT,                            -- only keys with this feature flag may download it
+      created     INTEGER NOT NULL,
+      published   INTEGER,
+      PRIMARY KEY (product, branch, version)
     );
   `);
   // Lukittu-gap limits. On policies they are templates; minting copies them onto the key.
@@ -297,6 +334,7 @@ function createProduct({ id, name = null, keyPrefix = null } = {}) {
               VALUES (@id, @name, @key_prefix, @keys_dir, @seal_magic, @epoch, @created)`)
     .run({ ...row, created: now() });
   if (!getSetting('default_product')) setSetting('default_product', id);
+  require('./webhooks').emit('product.created', { id, name: row.name }); // lazy: webhooks.js needs this module
   return getProduct(id);
 }
 
@@ -584,6 +622,7 @@ function startTrial(product, hwid, policyName = null, ip = null, maxPerIpPerDay 
     q('INSERT INTO trials (product, hwid, key, created) VALUES (?,?,?,?)').run(product.id, hwid, row.key, now());
     // Logged inside the transaction so the count above always sees every trial handed out.
     log('trial_start', { key: row.key, hwid, ip, product: product.id });
+    require('./webhooks').emit('trial.started', { key: row.key, product: product.id });
     return { ok: true, key: row.key, existing: false };
   });
 }
@@ -727,6 +766,29 @@ function loginsPerDay(days = 7) {
   return out;
 }
 
+// Requests per day for the analytics chart, oldest first: license_ok, license_fail and heartbeat_ok.
+function requestsPerDay(days = 30) {
+  const today = Math.floor(now() / 86_400);
+  const rows = q(`SELECT ts/86400 AS d, event, COUNT(*) c FROM logs
+    WHERE event IN ('license_ok', 'license_fail', 'heartbeat_ok') AND ts >= ? GROUP BY d, event`).all((today - days + 1) * 86_400);
+  const out = Array.from({ length: days }, (_, i) => ({ day: (today - days + 1 + i) * 86_400, ok: 0, fail: 0, heartbeat: 0 }));
+  for (const r of rows) {
+    const o = out[r.d - (today - days + 1)];
+    if (o) o[{ license_ok: 'ok', license_fail: 'fail', heartbeat_ok: 'heartbeat' }[r.event]] = r.c;
+  }
+  return out;
+}
+
+// Keys with the most failed checks lately. Many IPs or machines on one key is the sharing signal.
+function topFailingKeys(days = 30, limit = 10) {
+  const since = now() - days * 86_400;
+  return q(`SELECT key, COUNT(*) fails, COUNT(DISTINCT ip) ips, COUNT(DISTINCT hwid) machines, MAX(ts) last,
+      (SELECT l2.detail FROM logs l2 WHERE l2.key = logs.key AND l2.event IN ('license_fail', 'heartbeat_fail') AND l2.ts >= @since
+        GROUP BY l2.detail ORDER BY COUNT(*) DESC LIMIT 1) reason
+    FROM logs WHERE event IN ('license_fail', 'heartbeat_fail') AND key IN (SELECT key FROM keys) AND ts >= @since
+    GROUP BY key ORDER BY fails DESC, last DESC LIMIT @limit`).all({ since, limit });
+}
+
 // Successful checks for the overview heatmap: 168 UTC hour-of-week buckets (Monday 00:00 UTC
 // first) over the last `days` days. The panel shifts them into the viewer's time zone.
 function checksByHourOfWeek(days = 28) {
@@ -785,6 +847,8 @@ function recentLogs(limit = 50, product = null) {
 }
 
 function log(event, { key = null, hwid = null, ip = null, detail = null, product = null } = {}) {
+  const who = require('./actor').getStore();
+  if (who) detail = (detail ? detail + ' ' : '') + `by=${who}`;
   q('INSERT INTO logs (ts, event, key, hwid, ip, detail, product) VALUES (?,?,?,?,?,?,?)')
     .run(now(), event, key, hwid, ip, detail, product);
 }
@@ -957,6 +1021,7 @@ function genKeyString(prefix = 'KEY') {
 }
 
 module.exports = {
+  q,
   noteOfflineIssue,
   now, open, close,
   getProduct, listProducts, defaultProduct, setDefaultProduct, createProduct, productEpoch, bumpEpoch, setProductLocked,
@@ -966,7 +1031,7 @@ module.exports = {
   createPolicy, getPolicy, listPolicies, deletePolicy, keyKind, keyStatus, parseFeatures, setFeatures, setMaxConcurrent,
   usersPerDay, startTrial, findKeyBy, setBilling, setExpires, firstTimeEvent, forgetEvent, rememberPeriodEnd, periodEndOf,
   mintKey, setBanned, transaction, resetHwid, releaseMachine, setMaxMachines, deleteKey, listKeys, recentLogs, log,
-  extendExpiry, makeLifetime, setPlan, setNote, loginsPerDay, checksByHourOfWeek,
+  extendExpiry, makeLifetime, setPlan, setNote, loginsPerDay, requestsPerDay, topFailingKeys, checksByHourOfWeek,
   getSetting, setSetting, runtime, runtimeAll, setRuntime, registerRuntime, runtimeSpec, recordSale, replaceRefund,
   renameProduct, backupTo, isLockedDown, onlineKeys, keyStats,
   countEvents, totalEvents, topFailReasons, eventsSince,

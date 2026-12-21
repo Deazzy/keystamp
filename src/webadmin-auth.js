@@ -54,8 +54,8 @@ async function hashPassword(password) {
 }
 // Runs a full scrypt even when no password is set, so timing says nothing about the account.
 const DUMMY = { N: SCRYPT.N, r: SCRYPT.r, p: SCRYPT.p, keylen: SCRYPT.keylen, salt: crypto.randomBytes(16).toString('base64'), hash: crypto.randomBytes(64).toString('base64') };
-async function verifyPassword(password) {
-  const rec = loadStore().password || DUMMY;
+async function verifyPassword(password, stored = loadStore().password) { // stored: another user's record
+  const rec = stored || DUMMY;
   const got = await scrypt(password, Buffer.from(rec.salt, 'base64'), rec);
   const want = Buffer.from(rec.hash, 'base64');
   return rec !== DUMMY && got.length === want.length && crypto.timingSafeEqual(got, want);
@@ -153,7 +153,8 @@ function createSession(meta = {}) {
   const id = crypto.randomBytes(32).toString('base64url');
   const t = Date.now();
   const sess = { idHash: sha(id), created: t, seen: t, csrf: crypto.randomBytes(24).toString('base64url'),
-                 ip: meta.ip || '', ua: String(meta.ua || '').slice(0, 160), epoch: sessionEpoch() };
+                 ip: meta.ip || '', ua: String(meta.ua || '').slice(0, 160), epoch: sessionEpoch(),
+                 user: meta.user || 'owner' }; // 'owner' = the built-in account; others are rows in admin_users
   sessions.set(sess.idHash, sess);
   return { id, sess };
 }
@@ -178,6 +179,9 @@ function getSession(id, { touch = true } = {}) {
 function destroySession(id) { if (id) sessions.delete(sha(id)); }
 function destroyAllSessions(exceptHash = null) {
   for (const k of [...sessions.keys()]) if (k !== exceptHash) sessions.delete(k);
+}
+function destroyUserSessions(name) {
+  for (const [k, s] of sessions) if (s.user === name) sessions.delete(k);
 }
 function listSessions() { sweep(); return [...sessions.values()]; }
 
@@ -299,7 +303,7 @@ module.exports = {
   IDLE_MS, ABSOLUTE_MS, MIN_PASSWORD, authFile,
   isSetUp, totpEnabled, verifyPassword, passwordProblem, setPassword,
   newTotpSecret, otpauthUri, checkTotp, useTotp, enableTotp, disableTotp, hotp, b32decode,
-  createSession, getSession, destroySession, destroyAllSessions, listSessions,
+  hashPassword, createSession, getSession, destroySession, destroyAllSessions, destroyUserSessions, listSessions,
   sessionCookie, clearCookie, sessionIdFrom, csrfOk, originOk,
   throttleState, noteFail, noteSuccess, failsLeft, reserve, release, credentialGen,
   issueTicket, takeTicket, dropTicket, TICKET_TRIES,

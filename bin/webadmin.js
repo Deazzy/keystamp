@@ -20,11 +20,15 @@ const db = require('../src/db');
 const cfg = require('../src/config');
 const adminToken = require('../src/admin-token');
 const auth = require('../src/webadmin-auth');
+const team = require('../src/team');
+const actor = require('../src/actor');
 const ops = require('../src/admin-ops');
 const { clientIp } = require('../src/client-ip');
 const addon = require('../src/addon');
 const pro = require('../src/pro');
+const webhooks = require('../src/webhooks');
 const os = require('node:os');
+const releases = require('../src/releases');
 
 // ---- CLI recovery flags ----------------------------------------------------
 const argv = new Set(process.argv.slice(2));
@@ -90,7 +94,7 @@ function keyRow(k, now, onlineSet) {
     key: k.key, product: k.product, kind: db.keyKind(k), features: db.parseFeatures(k.features),
     plan: k.plan, status: db.keyStatus(k, now), banned: !!k.banned,
     bound: (k.machines_used != null ? k.machines_used : db.machinesOf(k.key).length) > 0, uses: k.uses, last_seen: k.last_seen, expires: k.expires, created: k.created,
-    hwid_locked: !!k.hwid_locked, note: k.note, email: k.email || null, online: onlineSet.has(k.key),
+    hwid_locked: !!k.hwid_locked, pending_days: k.pending_days, note: k.note, email: k.email || null, online: onlineSet.has(k.key),
   };
 }
 function onlineSet() { return new Set(db.onlineKeys(300).map((o) => o.key)); }
@@ -154,6 +158,8 @@ function overview() {
     logins14d: db.loginsPerDay(14),
     heat28d: db.checksByHourOfWeek(28),
     users30d: db.usersPerDay(30),
+    requests30d: db.requestsPerDay(30),
+    failingKeys: db.topFailingKeys(30, 8),
     server: {
       uptime: now - STARTED,
       epoch: db.defaultProduct() ? db.productEpoch(db.defaultProduct()) : null,
@@ -167,11 +173,11 @@ function overview() {
 }
 
 // ---- sign-in endpoints (no session needed) ---------------------------------
-function startSession(req, res, ip, how) {
-  const { id, sess } = auth.createSession({ ip, ua: req.headers['user-agent'] });
+function startSession(req, res, ip, how, user = 'owner', role = 'owner') {
+  const { id, sess } = auth.createSession({ ip, ua: req.headers['user-agent'], user });
   auth.noteSuccess(ip);
-  db.log('admin_login', { ip, detail: `web ${how}` });
-  return json(res, 200, { ok: true, csrf: sess.csrf, totp: auth.totpEnabled() }, { 'set-cookie': auth.sessionCookie(req, id) });
+  db.log('admin_login', { ip, detail: `web ${how} by=${user}` });
+  return json(res, 200, { ok: true, csrf: sess.csrf, totp: auth.totpEnabled(), user, role }, { 'set-cookie': auth.sessionCookie(req, id) });
 }
 function tooMany(res, st) {
   return json(res, 429, { error: `Too many attempts. Try again in ${Math.ceil(st.retryAfter / 60)} min.`, retryAfter: st.retryAfter });
@@ -189,6 +195,7 @@ async function authRoutes(req, res, pathname, ip) {
   if (req.method === 'GET' && pathname === '/admin/api/session') {
     const sess = auth.getSession(auth.sessionIdFrom(req));
     return json(res, 200, { brand: cfg.BRAND, setup: auth.isSetUp(), authed: !!sess, csrf: sess ? sess.csrf : null,
+      user: sess ? sess.user : null, role: sess ? team.liveRole(sess) : null,
       totp: auth.totpEnabled(), idleMinutes: auth.IDLE_MS / 60_000, minPassword: auth.MIN_PASSWORD });
   }
   if (req.method !== 'POST') return false;
@@ -223,6 +230,13 @@ async function signIn(req, res, pathname, ip, body, lockedOut) {
     await auth.setPassword(body.password);
     db.log('admin_password_set', { ip, detail: 'web setup' });
     return startSession(req, res, ip, 'setup');
+  }
+  if (pathname === '/admin/api/auth/login' && typeof body.user === 'string' && body.user.trim() && body.user.trim().toLowerCase() !== 'owner') {
+    // A named team user (see src/team.js). Same throttling as the owner; no 2FA step.
+    const role = await team.verifyUser(body.user, body.password);
+    if (!role) return refuse(res, ip, 'Wrong user name or password.');
+    if (lockedOut()) return;
+    return startSession(req, res, ip, 'password', body.user.trim().toLowerCase(), role);
   }
   if (pathname === '/admin/api/auth/login') {
     if (!auth.isSetUp()) return json(res, 409, { error: 'Not set up yet.', setup: false });
@@ -260,7 +274,15 @@ async function api(req, res, pathname, query, ip) {
   // Background polls don't count as activity, so an unattended tab still times out.
   const sess = auth.getSession(sid, { touch: req.headers['x-ks-poll'] !== '1' });
   if (!sess) return json(res, 401, { error: 'signed out' });
+  const role = team.liveRole(sess);
+  if (!role) { auth.destroySession(sid); return json(res, 401, { error: 'signed out' }); }
+  // ONE role check for every route: support gets only what team.js lists, everything else is 403.
+  if (!team.allowedFor(role, req.method, pathname)) return json(res, 403, { error: 'Your account does not have access to this.' });
+  actor.enterWith(sess.user); // from here db.log adds by=<user> to every audit line
   if (req.method === 'POST' && (!auth.originOk(req) || !auth.csrfOk(req, sess))) return json(res, 403, { error: 'CSRF check failed. Reload the page.' });
+
+  // Release files arrive as a raw body, so these routes read their own (after the session and CSRF checks above).
+  if (pathname.startsWith('/admin/api/versions') && (await releases.panel(req, res, pathname, query, ip, json)) !== false) return;
 
   const now = db.now();
   const extRoute = addon.findRoute(req.method, pathname);
@@ -270,6 +292,10 @@ async function api(req, res, pathname, query, ip) {
     let body = {};
     if (req.method === 'POST') { try { body = await readBody(req); } catch { return json(res, 400, { error: 'bad body' }); } }
     return await extRoute({ req, res, query, body, ip, now });
+  }
+  if (pathname.startsWith('/admin/api/team/') && req.method === 'GET') {
+    const r = await team.webRoute('GET', pathname, {}, {});
+    return json(res, r[0], r[1]);
   }
   if (req.method === 'GET') {
     if (pathname === '/admin/api/overview') return json(res, 200, overview());
@@ -296,6 +322,7 @@ async function api(req, res, pathname, query, ip) {
       db.log('admin_export', { ip, detail: 'keys' });
       return send(res, 200, 'text/csv; charset=utf-8', '﻿' + body, { 'content-disposition': `attachment; filename="keystamp-keys-${day}.csv"` });
     }
+    if (pathname === '/admin/api/webhooks') return json(res, 200, { webhooks: webhooks.list(), events: webhooks.EVENTS, deliveries: webhooks.deliveries(null, 30), now });
     if (pathname === '/admin/api/blocklist') return json(res, 200, { blocklist: db.listBlocks(), now });
     if (pathname === '/admin/api/logs') return json(res, 200, { logs: db.recentLogs(Math.min(500, Number(query.n) || 200)), now });
     if (pathname === '/admin/api/activity') {
@@ -399,6 +426,20 @@ async function api(req, res, pathname, query, ip) {
         db.log(body.remove ? 'admin_unblock' : 'admin_block', { ip, detail: `web ${body.kind}` });
         return json(res, 200, { ok: true, blocklist: db.listBlocks() });
       }
+      case '/admin/api/webhook-add': case '/admin/api/webhook-remove': case '/admin/api/webhook-toggle':
+      case '/admin/api/webhook-test': case '/admin/api/webhook-reveal': {
+        const id = String(body.id || '');
+        try {
+          switch (pathname) {
+            case '/admin/api/webhook-add': return json(res, 200, { ok: true, webhook: webhooks.add(body.url, body.events, 'web') }); // shows the secret once
+            case '/admin/api/webhook-remove': webhooks.remove(id, 'web'); break;
+            case '/admin/api/webhook-toggle': webhooks.setEnabled(id, !!body.on, 'web'); break;
+            case '/admin/api/webhook-test': webhooks.test(id); break;
+            default: return json(res, 200, { secret: webhooks.reveal(id) });
+          }
+        } catch (e) { return json(res, 400, { error: e.message, field: pathname.endsWith('add') ? 'url' : undefined }); }
+        return json(res, 200, { ok: true });
+      }
       case '/admin/api/policy-delete': {
         const n = db.deletePolicy(String(body.product), String(body.name));
         if (!n) return json(res, 404, { error: 'No such plan.' });
@@ -457,6 +498,10 @@ async function api(req, res, pathname, query, ip) {
     return false;
   };
   if (auth.throttleState(ip).locked) return json(res, 429, { error: 'Too many wrong passwords. Wait a few minutes.' });
+  if (pathname.startsWith('/admin/api/team/')) {
+    const r = await team.webRoute('POST', pathname, body, { recheck });
+    return r && json(res, r[0], r[1]);
+  }
 
   switch (pathname) {
     case '/admin/api/security/password': {
@@ -544,6 +589,7 @@ const server = http.createServer(async (req, res) => {
 
 if (require.main === module) {
   db.open();
+  setInterval(() => { webhooks.deliverDue().catch(() => {}); webhooks.prune(); }, 30_000).unref();
   server.listen(cfg.adminPort, cfg.adminHost, () => {
     console.log(`${cfg.BRAND} web admin on http://${cfg.adminHost}:${cfg.adminPort}  (localhost only - reach via tailnet or ssh -L)`);
     if (!auth.isSetUp()) console.log(`First visit: paste the admin token (${cfg.env('ADMIN_TOKEN', null) ? 'KEYSTAMP_ADMIN_TOKEN' : adminToken.tokenFile()}) and choose a password.`);

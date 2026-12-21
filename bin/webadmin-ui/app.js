@@ -62,8 +62,8 @@
   }
   const fmtDate = (ts) => ts == null ? '' : new Date(ts * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
   const fmtFull = (ts) => ts == null ? '' : new Date(ts * 1000).toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-  function expiry(e, now = S.now) {
-    if (e == null) return { text: 'Never', cls: 'faint' };
+  function expiry(e, now = S.now, pending = null) {
+    if (e == null) return pending != null ? { text: plural(pending, 'day') + ' from first use', cls: '' } : { text: 'Never', cls: 'faint' };
     const l = e - now;
     if (l <= 0) return { text: 'Expired ' + fmtDate(e), cls: 'warn' };
     const d = Math.floor(l / 86_400);
@@ -95,6 +95,10 @@
     const t = ev.replace(/^admin_/, 'admin ').replaceAll('_', ' ');
     return [c, t.charAt(0).toUpperCase() + t.slice(1)];
   }
+  const REASONS = { ip_limit: 'Too many IP addresses', blocked: 'Blocked machine or IP', banned: 'Key banned', expired: 'Key expired', invalid_key: 'Unknown key',
+    concurrent_limit: 'Too many running at once', not_activated: 'Machine not activated', locked: 'Lockdown on', bad_request: 'Bad request', tampered: 'Tampered request' };
+  const reasonText = (r) => REASONS[r] || r || '';
+  const detailText = (e) => (/_fail$/.test(e.event) ? reasonText(e.detail) : e.detail || '');
   const evName = (ev) => { const [c, l] = evLabel(ev); return '<span class="dot ' + c + '"></span><span>' + esc(l) + '</span>'; };
 
   // ---- DOM helpers -----------------------------------------------------------
@@ -243,7 +247,8 @@
     } else {
       setText($('#authTitle'), 'Sign in');
       setText($('#authLead'), note || 'Enter your admin password.');
-      F.innerHTML = field('password', 'Password', { type: 'password', attrs: 'autocomplete="current-password" required autofocus' });
+      F.innerHTML = field('user', 'User (leave blank if you are the owner)', { attrs: 'autocomplete="username" spellcheck="false"' }) +
+        field('password', 'Password', { type: 'password', attrs: 'autocomplete="current-password" required' });
       setText($('#authSubmit'), 'Sign in');
     }
     setText($('#authErr'), mode === 'login' ? '' : note);
@@ -262,10 +267,10 @@
         } else if (authMode === 'totp') {
           r = await post('/admin/api/auth/totp', { ticket, code: v.code });
         } else {
-          r = await post('/admin/api/auth/login', { password: v.password });
+          r = await post('/admin/api/auth/login', { user: v.user, password: v.password });
           if (r.step === 'totp') { ticket = r.ticket; showAuth('totp'); return; }
         }
-        S.csrf = r.csrf; ticket = null;
+        S.csrf = r.csrf; ticket = null; S.role = r.role || 'owner';
         enterApp();
       });
     } catch (e) {
@@ -287,9 +292,11 @@
   }
 
   // ---- shell & routing --------------------------------------------------------
-  const TITLES = { overview: 'Overview', keys: 'Keys', customers: 'Customers', sales: 'Sales', apps: 'Apps and plans', activity: 'Activity', logs: 'Logs', settings: 'Settings' };
+  const TITLES = { overview: 'Overview', keys: 'Keys', customers: 'Customers', sales: 'Sales', apps: 'Apps and plans', releases: 'Releases', activity: 'Activity', blocklist: 'Blocklist', logs: 'Logs', settings: 'Settings' };
   function enterApp() {
     $('#boot').classList.add('hidden'); $('#auth').classList.add('hidden'); $('#app').classList.remove('hidden');
+    // The server refuses these for support anyway; hiding them just avoids dead ends.
+    $$('[data-nav=settings], [data-nav=apps], [data-nav=customers], [data-nav=sales]').forEach((a) => a.classList.toggle('hidden', S.role !== 'owner'));
     route(); startPolling();
   }
   function parseHash() {
@@ -361,7 +368,9 @@
       if (view === 'activity') updateActivity();
       if (EXT.views[view]) await EXT.views[view].load(false);
       if (view === 'apps') await loadApps();
+      if (view === 'releases') await loadReleases();
       if (view === 'logs') await loadLogs();
+      if (view === 'blocklist') await loadBlocklist();
       if (view === 'settings') await loadSettings();
     } catch (e) { fail(e); } finally { routeBar(false); }
   }
@@ -399,6 +408,13 @@
             '<div class="seg" id="uSeg"><button data-useries="total" class="on">Total users</button><button data-useries="active">Active each day</button></div>' +
           '</div><div class="uchart" id="uChart"><svg id="uSvg" role="img" aria-labelledby="uDesc"><desc id="uDesc"></desc></svg><div class="tip" id="uTip"></div><p class="empty-note hidden" id="uEmpty">No users yet. They show up here once someone activates a key.</p></div>' +
           '<table class="sr-only"><caption>Users per day, last 30 days</caption><thead><tr><th>Day</th><th>Total users</th><th>Active that day</th></tr></thead><tbody id="uTable"></tbody></table></div>' +
+          '<div class="panel span-12"><div class="pane-head"><div><h2>Requests per day</h2><div class="sub">License checks, last 30 days</div></div><span class="spacer"></span>' +
+            '<div class="legend2"><span><i class="ok"></i>Passed</span><span><i class="bad"></i>Failed</span></div></div>' +
+            '<div class="uchart" id="rChart"><svg id="rSvg" role="img" aria-labelledby="rDesc"><desc id="rDesc"></desc></svg><div class="tip" id="rTip"></div><p class="empty-note hidden" id="rEmpty">No license checks yet.</p></div>' +
+            '<table class="sr-only"><caption>License checks per day, last 30 days</caption><thead><tr><th>Day</th><th>Passed</th><th>Failed</th><th>Heartbeats</th></tr></thead><tbody id="rTable"></tbody></table></div>' +
+          '<div class="panel flush span-12"><div class="panel-head"><h2>Keys failing most</h2><span class="sub">Last 30 days. Many IPs or machines on one key can mean it is shared.</span></div>' +
+            '<div class="table-wrap"><table><thead><tr><th>Key</th><th class="num">Failed</th><th>Most common reason</th><th class="num">IPs</th><th class="num">Machines</th><th>Last failure</th></tr></thead><tbody id="failKeys"></tbody></table></div>' +
+            '<div id="failKeysEmpty" class="empty hidden">No failed checks on any key in the last 30 days.</div></div>' +
           '<div class="panel span-7"><div class="pane-head"><div><h2>When your apps check in</h2><div class="sub">Successful checks over the last 4 weeks, in your time zone</div></div></div>' +
             '<div class="heat"><div class="grid" id="hGrid"></div><div class="foot"><span>Fewer</span><i></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i><span>More</span><span class="read" id="hRead" aria-live="polite"></span></div></div></div>' +
           '<div class="panel span-5"><div class="pane-head"><div><h2>Keys by status</h2><div class="sub">Every key on this server</div></div><span class="spacer"></span><a class="btn ghost sm" href="#/keys">Open keys</a></div>' +
@@ -416,6 +432,9 @@
       svg.addEventListener('pointermove', (e) => hoverUsers(e));
       svg.addEventListener('pointerleave', () => hoverUsers(null));
       new ResizeObserver(() => drawUsers()).observe($('#uChart'));
+      new ResizeObserver(() => drawRequests()).observe($('#rChart'));
+      $('#rSvg').addEventListener('pointermove', (e) => hoverRequests(e));
+      $('#rSvg').addEventListener('pointerleave', () => hoverRequests(null));
       const plot = $('#bxPlot');
       plot.addEventListener('pointermove', (e) => hoverBars(e));
       plot.addEventListener('pointerleave', () => hoverBars(null));
@@ -454,11 +473,26 @@
     if (view === 'apps') {
       el.innerHTML = '<div class="toolbar"><span class="muted">Each app has its own signing key. Plans are templates for the keys you sell: new keys copy the plan, so editing a plan never changes keys you already sold.</span><span class="spacer"></span><button class="btn primary" data-action="app-new">New app</button></div><div id="appList"></div>';
     }
+    if (view === 'releases') {
+      el.innerHTML = '<div class="panel"><div class="panel-head"><h2>Upload a release</h2><span class="sub" id="relMax"></span></div><div class="panel-body"><form id="relForm" class="grid-form" novalidate>' +
+        '<div class="field"><label for="r-product">App</label><select id="r-product" name="product"></select></div>' +
+        field('version', 'Version', { attrs: 'required spellcheck="false" autocomplete="off" placeholder="1.2.0"', hint: 'Like 1.2.3 or 1.2.3-beta.1.' }) +
+        field('branch', 'Branch', { value: 'stable', attrs: 'spellcheck="false" autocomplete="off"', hint: 'Clients ask for one branch, stable by default.' }) +
+        field('feature', 'Feature needed (optional)', { attrs: 'spellcheck="false" autocomplete="off"', hint: 'Only keys with this feature flag can download it.' }) +
+        field('notes', 'Release notes (optional)', { attrs: 'autocomplete="off"' }) +
+        '<div class="field"><label for="r-file">File</label><input id="r-file" type="file" required></div>' +
+        '<div class="form-error" data-err></div><div><button class="btn primary" type="submit">Upload as draft</button></div></form></div></div><div id="relList"></div>';
+      $('#relForm').addEventListener('submit', uploadRelease);
+    }
     if (view === 'activity') {
       el.innerHTML =
         '<div class="panel flush"><div class="panel-head"><h2>Online now</h2><span class="sub">Seen in the last 5 minutes</span></div><div class="table-wrap"><table><thead><tr><th>Key</th><th>Last seen</th><th class="num">Check-ins</th></tr></thead><tbody id="onlineBody">' + skelRows(3, 3) + '</tbody></table></div><div id="onlineEmpty" class="empty hidden">Nobody is online right now.</div></div>' +
         '<div class="panel flush"><div class="panel-head"><h2>Live feed</h2><span class="sub">Updates every 5 seconds</span></div><div class="panel-body" id="actFeed"></div></div>' +
         '<p class="muted small">A key marked as used on more than one machine may be shared. Open it to see every machine and IP.</p>';
+    }
+    if (view === 'blocklist') {
+      el.innerHTML = '<div class="toolbar"><span class="muted">Blocked machines and IP addresses are refused on every key and app. You can also block from a key\'s page.</span><span class="spacer"></span><button class="btn primary" data-action="block-new">Block something</button></div>' +
+        '<div class="panel flush"><div class="table-wrap"><table><thead><tr><th>Kind</th><th>Value</th><th>Note</th><th class="num">Blocked requests</th><th>Added</th><th></th></tr></thead><tbody id="blockBody"></tbody></table></div><div id="blockEmpty" class="empty hidden">Nothing is blocked.</div></div>';
     }
     if (view === 'logs') {
       el.innerHTML =
@@ -475,7 +509,7 @@
       const row = (t, s, ctl, sid) => '<div class="setting"><div class="set-txt"><div class="t">' + t + '</div><div class="s"' + (sid ? ' id="' + sid + '"' : '') + '>' + s + '</div></div>' + ctl + '</div>';
       const PALS = [['mono', 'Black and white'], ['ocean', 'Ocean'], ['sage', 'Sage'], ['stamp', 'Stamp red']];
       const CHECK = '<svg class="ck" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8.5l2.5 2.5L12 5.5"/></svg>';
-      const SECTIONS = [['appearance', 'Appearance'], ['security', 'Security'], ['server', 'Server'], ['pro', 'Keystamp Pro'], ['limits', 'Limits'], ['alerts', 'Alerts'], ['backups', 'Backups']];
+      const SECTIONS = [['appearance', 'Appearance'], ['security', 'Security'], ['server', 'Server'], ['pro', 'Keystamp Pro'], ['limits', 'Limits'], ['alerts', 'Alerts'], ['webhooks', 'Webhooks'], ['backups', 'Backups']];
       el.innerHTML = '<div class="settings set-layout">' +
         '<nav class="set-index" aria-label="Settings sections">' + SECTIONS.map(([id, l]) => '<button type="button" data-action="set-jump" data-to="set-' + id + '">' + l + '</button>').join('') + '</nav>' +
         '<div class="set-cards">' +
@@ -506,8 +540,14 @@
         '<section class="panel set-card" id="set-limits">' + head('Limits', 'Abuse limits and how long visitor addresses are kept.') + '<div class="panel-body"><form id="limitsForm" class="grid-form" novalidate>' +
           field('trialsPerIpPerDay', 'Free trials per network per day', { type: 'number', attrs: 'min="0" max="1000"', hint: 'How many new trials one internet address can start per app in 24 hours. 0 means no limit.' }) +
           field('ipRetentionDays', 'Keep IP addresses for (days)', { type: 'number', attrs: 'min="0" max="3650"', hint: 'Older IPs are erased from the logs; the events stay. 0 keeps them forever.' }) +
+          field('deleteExpiredAfterDays', 'Delete expired keys after (days)', { type: 'number', attrs: 'min="0" max="3650"', hint: 'Keys that expired this long ago are removed automatically. 0 keeps them forever.' }) +
           '<div class="form-error" data-err></div><div><button class="btn primary" type="submit">Save limits</button></div></form></div></section>' +
         '<div id="proSettings"></div>' +
+        '<section class="panel set-card" id="set-webhooks">' + head('Webhooks', 'Send an HTTPS request to your own system when something happens.') +
+          row('Endpoints', 'Each request is signed with the endpoint\'s secret (Keystamp-Signature header).', '<button class="btn" data-action="wh-add">Add endpoint</button>') +
+          '<div class="table-wrap"><table><thead><tr><th>URL</th><th>Events</th><th></th></tr></thead><tbody id="whBody"></tbody></table></div>' +
+          '<div class="panel-body"><h3 class="small">Recent deliveries</h3><div class="table-wrap"><table><thead><tr><th>Time</th><th>Event</th><th>Status</th><th>Tries</th></tr></thead><tbody id="whLog"></tbody></table></div></div></section>' +
+        '<div id="teamSettings"></div>' +
         '<section class="panel set-card" id="set-backups">' + head('Backups', 'A copy of the database, for safekeeping.') +
           row('Download a backup', '&nbsp;', '<button class="btn" data-action="backup">Download backup</button>', 'backupInfo') +
           '<div class="panel-body muted small set-note">The backup is a copy of the database: every key, customer email, payment and log. It does not include your signing keys (the <span class="mono">keys/</span> folder), so keep those in your encrypted disk image. Store backups somewhere private.</div></section>' +
@@ -519,6 +559,7 @@
       const firstExt = $('#proSettings > .panel'); if (firstExt && !firstExt.id) firstExt.id = 'set-alerts';
       setLook({});
       renderPro();
+      renderTeam().catch(fail);
     }
   }
 
@@ -566,7 +607,7 @@
     setText($('#ok1h'), num(a.ok1h)); setText($('#fail1h'), num(a.fail1h)); setText($('#ok24'), num(a.ok24)); setText($('#fail24'), num(a.fail24));
     const fr = ov.failReasons, fmx = Math.max(1, ...fr.map((r) => r.c));
     setHTML($('#failReasons'), fr.length
-      ? fr.map((r) => '<div class="list-row"><span class="mono">' + esc(r.reason || 'unknown') + '</span><span class="spacer"></span><span class="meter"><i data-w="' + Math.round(r.c / fmx * 100) + '"></i></span><span class="num">' + num(r.c) + '</span></div>').join('')
+      ? fr.map((r) => '<div class="list-row"><span title="' + esc(r.reason || '') + '">' + esc(reasonText(r.reason) || 'Unknown') + '</span><span class="spacer"></span><span class="meter"><i data-w="' + Math.round(r.c / fmx * 100) + '"></i></span><span class="num">' + num(r.c) + '</span></div>').join('')
       : '<div class="empty">No failed checks in the last 24 hours.</div>');
     $$('#failReasons .meter i').forEach((i) => { i.style.width = i.dataset.w + '%'; });
     renderFeed($('#ovFeed'), 8);
@@ -578,7 +619,7 @@
       setText($('#uToday'), num(last.active));
       setHTML($('#uTable'), u.map((d) => '<tr><td>' + esc(dayLabel(d.day, true)) + '</td><td>' + d.total + '</td><td>' + d.active + '</td></tr>').join(''));
     }
-    drawUsers();
+    drawUsers(); drawRequests(); drawFailKeys();
   }
 
   // ---- bars: 14 days, the week before hatched, a lens that travels to the bar under the pointer ----
@@ -739,9 +780,49 @@
     tip.style.left = Math.max(70, Math.min(r.width - 30, left)) + 'px';
     tip.classList.add('on');
   }
+  // Stacked bars, one per day: failed checks sit on top of passed ones.
+  function drawRequests() {
+    const svg = $('#rSvg'), r = S.ov && S.ov.requests30d;
+    if (!svg || !r || !r.length) return;
+    const W = svg.clientWidth || 600, H = 200, L = 36, R = 8, T = 10, B = 26, n = r.length;
+    const max = niceMax(Math.max(1, ...r.map((d) => d.ok + d.fail)));
+    const y = (v) => T + (1 - v / max) * (H - T - B), slot = (W - L - R) / n, bw = Math.max(2, slot * 0.62);
+    let g = '<g class="grid">', ax = '<g class="axis">';
+    for (let k = 0; k <= 4; k++) { const v = max * k / 4; g += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(v) + '" y2="' + y(v) + '"/>'; ax += '<text x="' + (L - 8) + '" y="' + (y(v) + 4) + '" text-anchor="end">' + num(Math.round(v * 10) / 10) + '</text>'; }
+    [0, 14, n - 1].forEach((i) => { ax += '<text x="' + (L + (i + 0.5) * slot) + '" y="' + (H - 6) + '" text-anchor="' + (i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle') + '">' + (i === n - 1 ? 'Today' : esc(dayLabel(r[i].day))) + '</text>'; });
+    let bars = '';
+    r.forEach((d, i) => {
+      const x = L + i * slot + (slot - bw) / 2;
+      if (d.ok) bars += '<rect class="bar-ok" x="' + x + '" y="' + y(d.ok) + '" width="' + bw + '" height="' + (y(0) - y(d.ok)) + '"/>';
+      if (d.fail) bars += '<rect class="bar-fail" x="' + x + '" y="' + y(d.ok + d.fail) + '" width="' + bw + '" height="' + (y(d.ok) - y(d.ok + d.fail)) + '"/>';
+    });
+    const tot = r.reduce((a, d) => [a[0] + d.ok, a[1] + d.fail], [0, 0]);
+    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    svg.innerHTML = '<desc id="rDesc">License checks per day over the last ' + n + ' days: ' + num(tot[0]) + ' passed and ' + num(tot[1]) + ' failed in total. The table below lists every day.</desc>' +
+      g + '</g>' + ax + '</g>' + bars + '<rect class="hit" x="' + L + '" y="0" width="' + (W - L - R) + '" height="' + H + '"/>';
+    S.rGeom = { W, L, slot, n, y };
+    setHTML($('#rTable'), r.map((d) => '<tr><td>' + esc(dayLabel(d.day, true)) + '</td><td>' + d.ok + '</td><td>' + d.fail + '</td><td>' + d.heartbeat + '</td></tr>').join(''));
+    $('#rEmpty').classList.toggle('hidden', tot[0] + tot[1] > 0);
+  }
+  function hoverRequests(e) {
+    const tip = $('#rTip'), G = S.rGeom, r = S.ov && S.ov.requests30d;
+    if (!e || !G || !r) { tip.classList.remove('on'); return; }
+    const box = $('#rSvg').getBoundingClientRect(), k = box.width / G.W;
+    const i = Math.max(0, Math.min(G.n - 1, Math.floor(((e.clientX - box.left) / k - G.L) / G.slot))), d = r[i];
+    tip.innerHTML = esc(i === G.n - 1 ? 'Today' : dayLabel(d.day, true)) + '<br><b>' + num(d.ok) + '</b> passed · <b>' + num(d.fail) + '</b> failed<br><span class="faint">' + num(d.heartbeat) + ' heartbeats</span>';
+    tip.style.left = Math.max(70, Math.min(box.width - 30, 20 + (G.L + (i + 0.5) * G.slot) * k)) + 'px';
+    tip.classList.add('on');
+  }
+  function drawFailKeys() {
+    const f = S.ov && S.ov.failingKeys; if (!f) return;
+    setHTML($('#failKeys'), f.map((k) => '<tr><td class="mono"><a href="#/keys/' + encodeURIComponent(k.key) + '">' + esc(k.key) + '</a></td><td class="num">' + num(k.fails) + '</td>' +
+      '<td>' + esc(reasonText(k.reason) || 'Unknown') + '</td><td class="num' + (k.ips > 2 ? ' warn' : '') + '">' + num(k.ips) + '</td><td class="num' + (k.machines > 1 ? ' warn' : '') + '">' + num(k.machines) + '</td>' +
+      '<td class="muted" title="' + esc(fmtFull(k.last)) + '">' + ago(k.last) + '</td></tr>').join(''));
+    $('#failKeysEmpty').classList.toggle('hidden', f.length > 0);
+  }
   function feedRow(e, now) {
     return '<span class="t" title="' + esc(fmtFull(e.ts)) + '">' + short(e.ts, now) + ' ago</span><span class="e">' + evName(e.event) + '</span>' +
-      '<span class="x">' + (e.key ? '<a class="mono" href="#/keys/' + encodeURIComponent(e.key) + '">' + esc(e.key) + '</a>' : '') + esc(e.detail || '') + '</span>';
+      '<span class="x">' + (e.key ? '<a class="mono" href="#/keys/' + encodeURIComponent(e.key) + '">' + esc(e.key) + '</a>' : '') + esc(detailText(e)) + '</span>';
   }
   function renderFeed(box, n) {
     const items = S.feed.slice(0, n);
@@ -775,7 +856,7 @@
     return { ks, counts };
   }
   function keyRowHtml(k) {
-    const ex = expiry(k.expires);
+    const ex = expiry(k.expires, S.now, k.pending_days);
     return '<td class="selcol"><input type="checkbox" class="rowsel" data-sel="' + esc(k.key) + '" aria-label="Select ' + esc(k.key) + '"' + (S.sel.has(k.key) ? ' checked' : '') + '></td>' +
       '<td>' + (k.online ? '<span class="dot green" title="Online now"></span>' : '') + '</td>' +
       '<td class="mono">' + esc(k.key) + (k.note ? '<span class="note-ico" role="img" title="' + esc(k.note) + '" aria-label="Note: ' + esc(k.note) + '"><svg viewBox="0 0 16 16"><path d="M3 2.5h7l3 3v8H3z"/><path d="M5.5 7.5h5M5.5 10h3.5"/></svg></span>' : '') + '</td>' +
@@ -892,19 +973,22 @@
     }
     setHTML($('#dHeadMeta'), statusHtml(st) + (s.product ? '<span>' + esc(s.product) + '</span>' : '') + (s.plan ? '<span>' + esc(s.plan) + '</span>' : ''));
     setHTML($('#dStats'), '<div><b>' + num(s.okCount) + '</b><span>Passed checks</span></div><div><b>' + num(s.failCount) + '</b><span>Failed checks</span></div><div><b>' + num(s.hbCount) + '</b><span>Heartbeats</span></div>');
-    const ex = expiry(s.expires, now);
+    const ex = expiry(s.expires, now, s.pending_days);
     const shared = s.distinctHwids.length > 1 ? ' <span class="warn">Used on ' + s.distinctHwids.length + ' machines</span>' : '';
     const kv = [
       ['Status', statusHtml(st)],
       ['Product', esc(s.product || '')],
       ['Plan', esc(s.plan) + planMeta(s)],
       ['Features', s.features.length ? s.features.map((f) => '<span class="tag">' + esc(f) + '</span>').join(' ') : '<span class="faint">None</span>'],
+      ['IP limit', (s.max_ips ? s.distinctIps.length + ' of ' + s.max_ips + ' used' : 'No limit') + (s.ip_timeout_days ? ', free after ' + plural(s.ip_timeout_days, 'idle day') : '')],
       ['Seats', (s.max_machines === 0 ? 'Unlimited' : s.machines.length + ' of ' + s.max_machines) + (s.max_concurrent ? ', ' + s.max_concurrent + ' at once' : '')],
       ['Customer', s.email ? esc(s.email) : '<span class="faint">None</span>'],
       ['Expires', esc(ex.text) + (s.expires != null ? ' <span class="faint">' + esc(fmtFull(s.expires)) + '</span>' : '')],
+      ['Machine timeout', s.machine_timeout_days ? 'Seat freed after ' + plural(s.machine_timeout_days, 'idle day') : '<span class="faint">Off</span>'],
       ['Machines seen', s.distinctHwids.length + shared],
       ['Bound machine', s.bound_hwid ? '<span class="mono">' + esc(s.bound_hwid) + '</span>' : '<span class="faint">Not bound</span>'],
-      ['IP addresses', s.distinctIps.length ? '<span class="mono">' + s.distinctIps.map(esc).join(', ') + '</span>' : '<span class="faint">None</span>'],
+      ['IP addresses', s.distinctIps.length ? s.distinctIps.map((ip) => '<span class="mono">' + esc(ip) + '</span> <button class="btn ghost sm" data-action="block" data-kind="ip" data-value="' + esc(ip) + '">Block</button>').join('<br>') : '<span class="faint">None</span>'],
+      ['Metadata', Object.keys(s.metadata || {}).length ? '<span class="mono">' + esc(JSON.stringify(s.metadata)) + '</span>' : '<span class="faint">None</span>'],
       ['Created', esc(fmtFull(s.created))],
       ['Last check', s.last_seen ? esc(ago(s.last_seen, now)) + ' <span class="faint">' + esc(fmtFull(s.last_seen)) + '</span>' : '<span class="faint">Never</span>'],
     ];
@@ -914,11 +998,12 @@
       (s.banned ? '<button class="btn" data-action="unban" ' + K + '>Unban</button>' : '<button class="btn danger" data-action="ban" ' + K + '>Ban</button>') +
       '<button class="btn" data-action="reset" ' + K + (s.bound_hwid ? '' : ' disabled') + '>Reset machine</button>' +
       '<button class="btn" data-action="extend" ' + K + '>Add 30 days</button>' +
-      '<button class="btn" data-action="lifetime" ' + K + (s.expires == null ? ' disabled' : '') + '>Make lifetime</button>' +
+      '<button class="btn" data-action="lifetime" ' + K + (s.expires == null && s.pending_days == null ? ' disabled' : '') + '>Make lifetime</button>' +
+      '<button class="btn" data-action="key-ips" ' + K + '>IP limit</button><button class="btn" data-action="key-metadata" ' + K + '>Edit metadata</button>' +
       '<button class="btn" data-action="copy" data-text="' + esc(s.key) + '">Copy key</button>' +
       '<span class="spacer"></span><button class="btn danger" data-action="delete" ' + K + '>Delete</button>');
     setHTML($('#dMachines'), s.machines.length
-      ? '<h3>Activated machines</h3><div class="machines">' + s.machines.map((m) => '<div class="machine"><span class="m-ico" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="8" rx="1.5"/><path d="M5.5 13.5h5"/></svg></span><span class="mono">' + esc(m.hwid) + '</span><span class="spacer"></span><button class="btn sm" data-action="release" ' + K + ' data-hwid="' + esc(m.hwid) + '">Free seat</button></div>').join('') + '</div>'
+      ? '<h3>Activated machines</h3><div class="machines">' + s.machines.map((m) => '<div class="machine"><span class="m-ico" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="8" rx="1.5"/><path d="M5.5 13.5h5"/></svg></span><span class="mono">' + esc(m.hwid) + '</span><span class="spacer"></span><button class="btn sm" data-action="release" ' + K + ' data-hwid="' + esc(m.hwid) + '">Free seat</button><button class="btn sm danger" data-action="block" data-kind="hwid" data-value="' + esc(m.hwid) + '">Block</button></div>').join('') + '</div>'
       : '');
     // Only refresh the editable fields when the user is not typing in them.
     if (!fresh) {
@@ -930,7 +1015,7 @@
     else {
       if (box._h) { box.innerHTML = ''; box._h = null; }
       reconcile(box, s.events, { id: (e) => e.ts + e.event + (e.detail || '') + (e.ip || ''), init: (el) => { el.className = 'ev'; },
-        html: (e) => '<span class="t" title="' + esc(fmtFull(e.ts)) + '">' + short(e.ts, now) + ' ago</span><span class="e">' + evName(e.event) + '</span><span class="x">' + esc(e.detail || '') + (e.ip ? ' <span class="mono faint">' + esc(e.ip) + '</span>' : '') + '</span>' });
+        html: (e) => '<span class="t" title="' + esc(fmtFull(e.ts)) + '">' + short(e.ts, now) + ' ago</span><span class="e">' + evName(e.event) + '</span><span class="x">' + esc(detailText(e)) + (e.ip ? ' <span class="mono faint">' + esc(e.ip) + '</span>' : '') + '</span>' });
     }
   }
 
@@ -961,6 +1046,30 @@
         closeDrawer(); toast('Key deleted');
       }
     } catch (e) { fail(e); }
+  }
+  function ipsDialog(key) {
+    const s = S.drawerData;
+    formDialog({ title: 'IP address limit', lead: 'How many different IP addresses may use this key. 0 means no limit.',
+      fields: field('ips', 'Limit', { type: 'number', value: s ? s.max_ips || 0 : 0, attrs: 'min="0" required autofocus' }),
+      submit: async (v) => { patchKey((await post('/admin/api/ips', { key, ips: v.ips })).key); toast('IP limit saved'); await refreshDrawer(); } });
+  }
+  function metadataDialog(key) {
+    const s = S.drawerData, cur = s && s.metadata && Object.keys(s.metadata).length ? JSON.stringify(s.metadata, null, 2) : '';
+    formDialog({ title: 'Metadata', lead: 'A JSON object sent back to your app with every license reply. Up to 2 KB.',
+      fields: metaField(cur),
+      submit: async (v) => { checkMeta(v.metadata); patchKey((await post('/admin/api/metadata', { key, metadata: v.metadata })).key); toast('Metadata saved'); await refreshDrawer(); } });
+  }
+  const metaField = (value) => '<div class="field"><label for="f-metadata">Metadata (JSON)</label><textarea id="f-metadata" name="metadata" rows="5" spellcheck="false" placeholder="{&quot;tier&quot;: &quot;pro&quot;}">' + esc(value) + '</textarea></div>';
+  function checkMeta(text) {
+    if (!text.trim()) return;
+    let v; try { v = JSON.parse(text); } catch { throw new ApiError('That is not valid JSON.', 400, { field: 'metadata' }); }
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ApiError('Metadata must be a JSON object, like {"tier": "pro"}.', 400, { field: 'metadata' });
+  }
+  function blockDialog(kind, value) {
+    formDialog({ title: kind === 'hwid' ? 'Block this machine?' : 'Block this IP address?', ok: 'Block', danger: true,
+      lead: '<span class="mono">' + esc(value) + '</span> will be refused on every key and every app, at its next check.',
+      fields: field('note', 'Note', { attrs: 'placeholder="Optional, only you see it"' }),
+      submit: async (v) => { await post('/admin/api/block', { kind, value, note: v.note || null }); toast('Blocked'); if (S.view === 'blocklist') await loadBlocklist(); } });
   }
   async function saveField(btn) {
     const f = btn.dataset.field, key = S.openKey;
@@ -1033,6 +1142,22 @@
     renderFeed($('#actFeed'), 30);
   }
 
+  // ---- blocklist ---------------------------------------------------------------------
+  async function loadBlocklist() {
+    const r = await api('/admin/api/blocklist');
+    const box = $('#blockBody'); if (!box) return;
+    setHTML(box, r.blocklist.map((b) => '<tr><td>' + (b.kind === 'hwid' ? 'Machine' : 'IP address') + '</td><td class="mono">' + esc(b.value) + '</td><td class="muted">' + esc(b.note || '') + '</td>' +
+      '<td class="num">' + num(b.hits) + '</td><td class="muted" title="' + esc(fmtFull(b.created)) + '">' + ago(b.created, r.now) + '</td>' +
+      '<td class="num"><button class="btn ghost sm" data-action="unblock" data-kind="' + esc(b.kind) + '" data-value="' + esc(b.value) + '">Remove</button></td></tr>').join(''));
+    $('#blockEmpty').classList.toggle('hidden', r.blocklist.length > 0);
+  }
+  function blockNewDialog() {
+    formDialog({ title: 'Block a machine or IP address', ok: 'Block', danger: true,
+      fields: '<div class="field"><label for="f-bkind">Type</label><select id="f-bkind" name="kind"><option value="hwid">Machine id</option><option value="ip">IP address</option></select></div>' +
+        field('value', 'Value', { attrs: 'required autofocus spellcheck="false" autocomplete="off"' }) + field('note', 'Note', { attrs: 'placeholder="Optional, only you see it"' }),
+      submit: async (v) => { await post('/admin/api/block', { kind: v.kind, value: v.value.trim(), note: v.note || null }); toast('Blocked'); await loadBlocklist(); } });
+  }
+
   // ---- logs --------------------------------------------------------------------------
   async function loadLogs(bg = false) {
     const r = await api('/admin/api/logs?n=500', { bg });
@@ -1051,7 +1176,7 @@
     reconcile($('#logsBody'), ls.slice(0, 300), { id: (l) => l.id, tag: 'tr', flashNew: true,
       html: (l) => '<td class="muted" title="' + esc(fmtFull(l.ts)) + '">' + esc(fmtFull(l.ts)) + '</td><td><span class="status">' + evName(l.event) + '</span></td>' +
         '<td class="mono">' + (l.key ? '<a href="#/keys/' + encodeURIComponent(l.key) + '">' + esc(l.key) + '</a>' : '<span class="faint">–</span>') + '</td>' +
-        '<td class="muted trunc" title="' + esc(l.detail || '') + '">' + esc(l.detail || '') + '</td><td class="mono faint">' + esc(l.ip || '') + '</td>' });
+        '<td class="muted trunc" title="' + esc(l.detail || '') + '">' + esc(detailText(l)) + '</td><td class="mono faint">' + esc(l.ip || '') + '</td>' });
     $('#logsEmpty').classList.toggle('hidden', ls.length > 0);
     setText($('#logCount'), ls.length > 300 ? 'Showing 300 of ' + ls.length : plural(ls.length, 'event'));
   }
@@ -1072,6 +1197,37 @@
     const others = sec.sessions.filter((x) => !x.current).length;
     setText($('#sessInfo'), (others ? plural(others, 'other session') + ' signed in. ' : 'Only this browser is signed in. ') + 'Sessions end after ' + sec.idleMinutes + ' minutes of inactivity.');
     renderServerSettings();
+    await loadWebhooks();
+  }
+  // ---- settings: webhooks ----------------------------------------------------------------
+  async function loadWebhooks() {
+    const r = await api('/admin/api/webhooks');
+    S.wh = r;
+    setHTML($('#whBody'), r.webhooks.length ? r.webhooks.map((w) => '<tr><td class="mono">' + esc(w.url) + (w.enabled ? '' : ' <span class="muted">(off)</span>') + '</td><td>' + esc(w.events === '*' ? 'All events' : w.events.join(', ')) +
+      '</td><td class="right"><button class="btn sm" data-action="wh-test" data-id="' + esc(w.id) + '">Test</button> <button class="btn sm" data-action="wh-reveal" data-id="' + esc(w.id) + '">Secret</button> <button class="btn sm" data-action="wh-toggle" data-id="' + esc(w.id) + '" data-on="' + (w.enabled ? '' : '1') + '">' + (w.enabled ? 'Turn off' : 'Turn on') +
+      '</button> <button class="btn sm danger" data-action="wh-remove" data-id="' + esc(w.id) + '">Remove</button></td></tr>').join('') : '<tr><td colspan="3" class="muted">No webhooks yet.</td></tr>');
+    setHTML($('#whLog'), r.deliveries.length ? r.deliveries.map((d) => '<tr><td>' + esc(fmtFull(d.created)) + '</td><td>' + esc(d.event) + '</td><td>' + esc(d.status === 'ok' ? 'Delivered (' + d.last_code + ')' : d.status === 'failed' ? 'Failed: ' + (d.last_error || '') : 'Pending' + (d.last_error ? ': ' + d.last_error : '')) + '</td><td>' + d.attempts + '</td></tr>').join('') : '<tr><td colspan="4" class="muted">Nothing sent yet.</td></tr>');
+  }
+  function showSecret(title, secret) {
+    openModal('<h2>' + esc(title) + '</h2><p>Use it to check the Keystamp-Signature header. You can show it again from the Secret button.</p><div class="secret"><span>' + esc(secret) + '</span><button class="btn sm" data-m="copy">Copy</button></div><div class="modal-foot"><button class="btn primary" data-m="ok">Done</button></div>',
+      (c) => { $('[data-m=copy]', c).onclick = () => copy(secret); $('[data-m=ok]', c).onclick = () => closeModal(); });
+  }
+  function webhookAdd() {
+    formDialog({ title: 'Add a webhook', fields: field('url', 'URL', { type: 'url', attrs: 'placeholder="https://example.com/hooks/keystamp" autofocus' }) +
+        field('events', 'Events', { hint: 'Comma separated, or leave empty for all: ' + esc(S.wh.events.join(', ')) }), ok: 'Add',
+      submit: async (v) => {
+        const r = await post('/admin/api/webhook-add', { url: v.url, events: v.events });
+        setTimeout(() => showSecret('Webhook secret', r.webhook.secret));
+        refreshSettings();
+      } });
+  }
+  async function webhookAction(a, act) {
+    const id = a.dataset.id;
+    if (act === 'wh-remove' && !(await confirmDialog({ title: 'Remove this webhook?', text: 'Pending deliveries to it are dropped.', ok: 'Remove', danger: true }))) return;
+    if (act === 'wh-reveal') { const r = await busy(a, () => post('/admin/api/webhook-reveal', { id })); return showSecret('Webhook secret', r.secret); }
+    await busy(a, () => post('/admin/api/webhook-' + act.slice(3), { id, on: !!a.dataset.on }));
+    if (act === 'wh-test') toast('Test event queued');
+    await loadWebhooks();
   }
   function renderServerSettings() {
     const ov = S.ov; if (!ov || !$('#lockSwitch')) return;
@@ -1127,6 +1283,62 @@
         field('code', 'Current code', { attrs: 'inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 digits"' }),
       submit: async (v) => { await post('/admin/api/security/totp/disable', v); toast('Two-factor authentication is off'); refreshSettings(); } });
   }
+  // ---- settings: team logins and API keys (owner only; the server enforces it) ---------------
+  async function renderTeam() {
+    const host = $('#teamSettings'); if (!host || S.role !== 'owner') return;
+    const [u, k] = await Promise.all([api('/admin/api/team/users'), api('/admin/api/team/apikeys')]);
+    const tbl = (head, rows, empty) => rows.length ? '<div class="table-wrap"><table><thead><tr>' + head.map((h) => '<th>' + h + '</th>').join('') + '<th></th></tr></thead><tbody>' + rows.join('') + '</tbody></table></div>' : '<div class="empty">' + empty + '</div>';
+    const b = (act, label, data, cls = '') => '<button class="btn sm ' + cls + '" data-action="' + act + '" ' + data + '>' + label + '</button>';
+    host.innerHTML =
+      '<section class="panel set-card" id="set-users"><div class="panel-head set-head"><div><h2>Team logins</h2><p class="sub">Support can look up keys, reset machines, add notes and ban. Only you can change anything else.</p></div>' + b('team-user-add', 'Add user', '', 'primary') + '</div>' +
+      tbl(['Name', 'Role', 'Status'], u.users.map((x) => '<tr><td>' + esc(x.name) + '</td><td>' + esc(x.role) + '</td><td>' + (x.disabled ? 'Disabled' : 'Active') + '</td><td class="num">' +
+        b('team-user-disable', x.disabled ? 'Enable' : 'Disable', 'data-name="' + esc(x.name) + '" data-on="' + !x.disabled + '"') + b('team-user-password', 'Reset password', 'data-name="' + esc(x.name) + '"') +
+        b('team-user-remove', 'Delete', 'data-name="' + esc(x.name) + '"', 'ghost danger') + '</td></tr>'), 'No extra users. You sign in as the owner.') + '</section>' +
+      '<section class="panel set-card" id="set-apikeys"><div class="panel-head set-head"><div><h2>API keys</h2><p class="sub">Named keys for the HTTP admin API (Bearer ksk_...). A read key can only GET.</p></div>' + b('team-key-add', 'Create key', '', 'primary') + '</div>' +
+      tbl(['Name', 'Id', 'Scope', 'Last used'], k.keys.map((x) => '<tr><td>' + esc(x.name) + '</td><td class="mono">' + esc(x.id) + '</td><td>' + esc(x.scope) + '</td><td>' + (x.revoked ? 'Revoked' : x.last_used ? ago(x.last_used) : 'Never') + '</td><td class="num">' +
+        (x.revoked ? '' : b('team-key-revoke', 'Revoke', 'data-id="' + esc(x.id) + '"', 'ghost danger')) + '</td></tr>'), 'No API keys. The admin token still works.') + '</section>';
+  }
+  // A secret shown once, with a copy button.
+  function showOnce(title, text, secret) {
+    openModal('<h2>' + esc(title) + '</h2><p>' + esc(text) + '</p><div class="secret"><span>' + esc(secret) + '</span><button class="btn sm" data-m="copy">Copy</button></div><div class="modal-foot"><button class="btn primary" data-m="ok">Done</button></div>',
+      (c) => { $('[data-m=copy]', c).onclick = () => copy(secret); $('[data-m=ok]', c).onclick = () => closeModal(); });
+  }
+  const pwField = field('password', 'Your password', { type: 'password', attrs: 'autocomplete="current-password" autofocus' });
+  document.addEventListener('click', (ev) => {
+    const a = ev.target.closest('[data-action^="team-"]'); if (!a) return;
+    const d = a.dataset, act = d.action, done = () => renderTeam().catch(fail);
+    const run = async () => {
+      if (act === 'team-user-add') {
+        return formDialog({ title: 'Add a user', ok: 'Add user', lead: 'Leave the new password empty to generate one.',
+          fields: field('name', 'Name', { attrs: 'required spellcheck="false" autocomplete="off"' }) +
+            '<div class="field"><label for="f-role">Role</label><select id="f-role" name="role"><option value="support">Support</option><option value="owner">Owner</option></select></div>' +
+            field('newPassword', 'Password (optional)', { type: 'password', attrs: 'autocomplete="new-password"', hint: 'At least 12 characters.' }) + pwField,
+          submit: async (v) => { const r = await post('/admin/api/team/user-add', v); void done(); if (r.password) setTimeout(() => showOnce('Password for ' + r.name, 'Shown once. Give it to them privately.', r.password)); } });
+      }
+      if (act === 'team-user-password') {
+        return formDialog({ title: 'Reset password for ' + d.name, ok: 'Reset', lead: 'Signs them out. Leave empty to generate one.',
+          fields: field('newPassword', 'New password (optional)', { type: 'password', attrs: 'autocomplete="new-password"' }) + pwField,
+          submit: async (v) => { const r = await post('/admin/api/team/user-password', { ...v, name: d.name }); if (r.password) setTimeout(() => showOnce('New password for ' + d.name, 'Shown once.', r.password)); } });
+      }
+      if (act === 'team-user-disable') { await post('/admin/api/team/user-disable', { name: d.name, on: d.on === 'true' }); return done(); }
+      if (act === 'team-user-remove') {
+        if (!(await confirmDialog({ title: 'Delete ' + d.name + '?', text: 'They are signed out at once.', ok: 'Delete user', danger: true }))) return;
+        await post('/admin/api/team/user-remove', { name: d.name }); return done();
+      }
+      if (act === 'team-key-add') {
+        return formDialog({ title: 'Create an API key', ok: 'Create key',
+          fields: field('name', 'Name', { attrs: 'required spellcheck="false" autocomplete="off" placeholder="deploy-script"' }) +
+            '<div class="field"><label for="f-scope">Scope</label><select id="f-scope" name="scope"><option value="read">Read only</option><option value="full">Full access</option></select></div>' + pwField,
+          submit: async (v) => { const r = await post('/admin/api/team/apikey-add', v); void done(); setTimeout(() => showOnce('API key ' + r.name, 'Shown once. Send it as Authorization: Bearer <key>.', r.token)); } });
+      }
+      if (act === 'team-key-revoke') {
+        if (!(await confirmDialog({ title: 'Revoke this key?', text: 'Scripts using it stop working at once.', ok: 'Revoke', danger: true }))) return;
+        await post('/admin/api/team/apikey-revoke', { id: d.id }); return done();
+      }
+    };
+    run().catch(fail);
+  });
+
   function rotateToken() {
     formDialog({ title: 'Rotate admin token', lead: 'Scripts and shops that use the HTTP admin API will need the new token. Your panel sign-in is not affected.', ok: 'Rotate token', danger: true,
       fields: field('password', 'Password', { type: 'password', attrs: 'autocomplete="current-password" autofocus' }),
@@ -1162,7 +1374,7 @@
   }
   document.addEventListener('submit', (ev) => {
     if (ev.target.id === 'proForm') { ev.preventDefault(); void installPro(ev.target); }
-    if (ev.target.id === 'limitsForm') { ev.preventDefault(); void saveRuntime(ev.target, ['trialsPerIpPerDay', 'ipRetentionDays']); }
+    if (ev.target.id === 'limitsForm') { ev.preventDefault(); void saveRuntime(ev.target, ['trialsPerIpPerDay', 'ipRetentionDays', 'deleteExpiredAfterDays']); }
   });
   function backupDialog() {
     formDialog({ title: 'Download a backup', lead: 'Enter your password. The file holds every key and customer email, so keep it private.',
@@ -1242,6 +1454,46 @@
           '<td class="num"><button class="btn ghost sm" data-action="plan-edit" data-product="' + esc(p.id) + '" data-plan="' + esc(x.name) + '">Edit</button><button class="btn ghost sm danger" data-action="plan-delete" data-product="' + esc(p.id) + '" data-plan="' + esc(x.name) + '">Delete</button></td></tr>').join('') +
         '</tbody></table></div>' : '<div class="empty">No plans yet. A plan sets how long keys last, how many machines they work on and which features they unlock.</div>') + '</div>').join(''));
   }
+  // ---- releases ----------------------------------------------------------------------------------
+  const fmtSize = (n) => n == null ? '' : n >= 1_048_576 ? (n / 1_048_576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+  async function loadReleases() {
+    const [cat, r] = await Promise.all([api('/admin/api/catalog'), api('/admin/api/versions')]);
+    S.cat = cat;
+    const sel = $('#r-product');
+    if (sel && sel._n !== cat.products.length) { sel.innerHTML = cat.products.map((p) => '<option value="' + esc(p.id) + '">' + esc(p.name) + '</option>').join(''); sel._n = cat.products.length; }
+    setText($('#relMax'), 'Up to ' + r.maxMb + ' MB');
+    const btn = (act, v, label, cls = 'ghost') => '<button class="btn ' + cls + ' sm" data-action="' + act + '" data-product="' + esc(v.product) + '" data-branch="' + esc(v.branch) + '" data-version="' + esc(v.version) + '">' + label + '</button>';
+    setHTML($('#relList'), cat.products.map((p) => {
+      const rows = r.versions.filter((v) => v.product === p.id);
+      return '<div class="panel"><div class="panel-head"><h2>' + esc(p.name) + '</h2><span class="mono faint">' + esc(p.id) + '</span><span class="sub">' + plural(rows.length, 'release') + '</span></div>' +
+        (rows.length ? '<div class="table-wrap"><table><thead><tr><th>Version</th><th>Branch</th><th>Status</th><th>Size</th><th class="num">Downloads</th><th>Feature</th><th></th></tr></thead><tbody>' +
+          rows.map((v) => '<tr><td><b>' + esc(v.version) + '</b>' + (v.notes ? '<div class="faint small">' + esc(v.notes) + '</div>' : '') + '</td><td>' + esc(v.branch) + '</td>' +
+            '<td><span class="tag">' + (v.status === 'published' ? 'Published' : 'Draft') + '</span></td><td>' + fmtSize(v.file_size) + '</td>' +
+            '<td class="num">' + v.downloads + '</td><td>' + (v.feature ? '<span class="tag">' + esc(v.feature) + '</span>' : '<span class="faint">–</span>') + '</td>' +
+            '<td class="num">' + (v.status === 'published' ? btn('rel-unpublish', v, 'Unpublish') : btn('rel-publish', v, 'Publish', 'primary')) + btn('rel-delete', v, 'Delete', 'ghost danger') + '</td></tr>').join('') +
+          '</tbody></table></div>' : '<div class="empty">No releases yet.</div>') + '</div>';
+    }).join('') || '<div class="panel"><div class="empty">Create an app first.</div></div>');
+  }
+  async function uploadRelease(ev) {
+    ev.preventDefault();
+    const f = ev.target, file = $('#r-file').files[0], err = $('[data-err]', f);
+    setText(err, '');
+    if (!file) return setText(err, 'Pick a file.');
+    const qs = new URLSearchParams({ product: f.product.value, version: f.version.value, branch: f.branch.value, feature: f.feature.value, notes: f.notes.value, name: file.name });
+    try {
+      await busy($('button[type=submit]', f), async () => {
+        const r = await fetch('/admin/api/versions/upload?' + qs, { method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-csrf-token': S.csrf }, credentials: 'same-origin', body: file });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new ApiError(d.error || 'Upload failed (' + r.status + ')', r.status, d);
+      });
+      f.reset(); f.branch.value = 'stable'; toast('Uploaded as a draft'); await loadReleases();
+    } catch (e) { setText(err, e.message); }
+  }
+  async function releaseAction(a, act) {
+    const d = { product: a.dataset.product, branch: a.dataset.branch, version: a.dataset.version };
+    if (act === 'delete' && !(await confirmDialog({ title: 'Delete ' + d.version + '?', text: 'The file is removed from the server. Apps that already downloaded it keep it.', ok: 'Delete release', danger: true }))) return;
+    try { await busy(a, () => post('/admin/api/versions/' + act, d)); toast(act === 'publish' ? 'Published' : act === 'unpublish' ? 'Unpublished' : 'Release deleted'); await loadReleases(); } catch (e) { fail(e); }
+  }
   const KIND_LABEL = { perpetual: 'Lifetime', subscription: 'Subscription', trial: 'Free trial' };
   function appDialog() {
     formDialog({ title: 'New app', lead: 'Creates the app and its own signing key. Your app\'s code needs the public key from <span class="mono">GET /v1/products/&lt;id&gt;/public-key</span>.',
@@ -1251,7 +1503,7 @@
   }
   function planDialog(product, name) {
     const p = S.cat.products.find((x) => x.id === product);
-    const x = name ? p.policies.find((y) => y.name === name) : { kind: 'perpetual', days: '', max_machines: 1, max_concurrent: 0, features: [], offline_days: 0 };
+    const x = name ? p.policies.find((y) => y.name === name) : { kind: 'perpetual', days: '', max_machines: 1, max_concurrent: 0, features: [], offline_days: 0, max_ips: 0, ip_timeout_days: 0, machine_timeout_days: 0, expiry_start: 'created', metadata: {} };
     const sel = '<div class="field"><label for="f-kind">Type</label><select id="f-kind" name="kind">' + Object.entries(KIND_LABEL).map(([k, l]) => '<option value="' + k + '"' + (k === x.kind ? ' selected' : '') + '>' + l + '</option>').join('') + '</select></div>';
     formDialog({ title: name ? 'Edit plan ' + name : 'New plan for ' + p.name, lead: name ? 'Changes apply to keys you create from now on. Keys you already sold keep their old terms.' : '',
       fields: (name ? '<input type="hidden" name="name" value="' + esc(name) + '">' : field('name', 'Plan name', { attrs: 'required autofocus spellcheck="false" placeholder="pro-yearly"', hint: 'Lowercase, used in Stripe metadata as keystamp_policy.' })) + sel +
@@ -1259,9 +1511,14 @@
         field('maxMachines', 'Machines per key', { type: 'number', value: x.max_machines, attrs: 'min="0"', hint: '0 means unlimited.' }) +
         field('maxConcurrent', 'Running at once', { type: 'number', value: x.max_concurrent || 0, attrs: 'min="0"', hint: 'For team plans. 0 means no limit.' }) +
         field('features', 'Features', { value: x.features.join(', '), attrs: 'spellcheck="false" placeholder="export, sync"', hint: 'Comma-separated flags your app checks with has().' }) +
-        field('offlineDays', 'Offline license length (days)', { type: 'number', value: x.offline_days || 0, attrs: 'min="0"', hint: '0 means offline license files are not allowed.' }),
+        field('offlineDays', 'Offline license length (days)', { type: 'number', value: x.offline_days || 0, attrs: 'min="0"', hint: '0 means offline license files are not allowed.' }) +
+        field('max_ips', 'IP address limit', { type: 'number', value: x.max_ips || 0, attrs: 'min="0"', hint: 'Different IP addresses one key may use. 0 means no limit.' }) +
+        field('ip_timeout_days', 'IP timeout (days)', { type: 'number', value: x.ip_timeout_days || 0, attrs: 'min="0"', hint: 'An IP that has been idle this long stops counting. 0 means never.' }) +
+        field('machine_timeout_days', 'Machine timeout (days)', { type: 'number', value: x.machine_timeout_days || 0, attrs: 'min="0"', hint: 'A machine that has been idle this long loses its seat. 0 means never.' }) +
+        '<div class="field"><label for="f-expstart">Expiry starts</label><select id="f-expstart" name="expiry_start"><option value="created"' + (x.expiry_start === 'first_use' ? '' : ' selected') + '>When the key is created</option><option value="first_use"' + (x.expiry_start === 'first_use' ? ' selected' : '') + '>At first use</option></select></div>' +
+        metaField(x.metadata && Object.keys(x.metadata).length ? JSON.stringify(x.metadata, null, 2) : ''),
       ok: name ? 'Save plan' : 'Create plan',
-      submit: async (v) => { await post('/admin/api/policy-save', { ...v, product, features: v.features.split(',').map((f) => f.trim()).filter(Boolean) }); toast('Plan saved'); await loadApps(); } });
+      submit: async (v) => { checkMeta(v.metadata); await post('/admin/api/policy-save', { ...v, product, features: v.features.split(',').map((f) => f.trim()).filter(Boolean) }); toast('Plan saved'); await loadApps(); } });
   }
 
   // ---- look: theme + palette (only cosmetic; saved in this browser, applied early by theme.js) ----
@@ -1302,17 +1559,28 @@
       if (act === 'close-drawer') return closeDrawer();
       if (act === 'copy') return copy(a.dataset.text);
       if (act === 'save-field') return saveField(a);
+      if (act === 'key-ips') return ipsDialog(a.dataset.key);
+      if (act === 'key-metadata') return metadataDialog(a.dataset.key);
+      if (act === 'block') return blockDialog(a.dataset.kind, a.dataset.value);
+      if (act === 'block-new') return blockNewDialog();
+      if (act === 'unblock') {
+        try { await busy(a, () => post('/admin/api/block', { kind: a.dataset.kind, value: a.dataset.value, remove: true })); toast('Removed from the blocklist'); await loadBlocklist(); } catch (e) { fail(e); }
+        return;
+      }
       if (['ban', 'unban', 'reset', 'extend', 'lifetime', 'release', 'delete'].includes(act)) return keyAction(a, act);
       if (act === 'bulk') return bulkAction(a, a.dataset.bulk);
       if (act === 'bulk-clear') { S.sel.clear(); return updateKeys(); }
       if (act === 'export') { try { await busy(a, () => download('/admin/api/export?what=' + a.dataset.what)); } catch (e) { fail(e); } return; }
       if (act === 'backup') return backupDialog();
+      if (act === 'wh-add') return webhookAdd();
+      if (['wh-test', 'wh-reveal', 'wh-toggle', 'wh-remove'].includes(act)) return webhookAction(a, act);
       if (act === 'pro-remove') {
         if (!(await confirmDialog({ title: 'Remove your Pro license?', text: 'Stripe stops turning payments into keys and the Pro pages lock until you add it again. Nothing is deleted.', ok: 'Remove', danger: true }))) return;
         try { S.ov.pro = await busy(a, () => post('/admin/api/pro/remove')); renderPro(); } catch (e) { fail(e); }
         return;
       }
       if (act === 'app-new') return appDialog();
+      if (act.startsWith('rel-')) return releaseAction(a, act.slice(4));
       if (act === 'app-rename') {
         const p = S.cat.products.find((x) => x.id === a.dataset.product);
         return formDialog({ title: 'Rename ' + p.name, fields: field('name', 'Name', { value: p.name, attrs: 'required autofocus' }), ok: 'Rename',
@@ -1414,7 +1682,7 @@
     try {
       const s = await api('/admin/api/session');
       S.idleMinutes = s.idleMinutes;
-      if (s.authed) { S.csrf = s.csrf; enterApp(); }
+      if (s.authed) { S.csrf = s.csrf; S.role = s.role; enterApp(); }
       else showAuth(s.setup ? 'login' : 'setup');
     } catch { showAuth('login', 'Cannot reach the server.'); }
   }

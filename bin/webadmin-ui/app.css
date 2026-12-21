@@ -1262,3 +1262,9 @@ select, .toolbar select {
   background-repeat: no-repeat; background-position: right 13px center; background-size: 12px 12px;
 }
 .toolbar select { height: 36px; min-width: 0; border-radius: 10px; padding-left: 14px; }
+
+/* analytics: requests per day */
+.uchart .bar-ok { fill: var(--cb-c1); stroke: none; }
+.uchart .bar-fail { fill: var(--red); stroke: none; }
+.legend2 i.ok { background: var(--cb-c1); }
+.legend2 i.bad { background: var(--red); }

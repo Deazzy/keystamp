@@ -6,10 +6,13 @@ const { clientIp: clientIpOf } = require('./client-ip');
 const db = require('./db');
 const kc = require('./crypto');
 const adminToken = require('./admin-token');
+const team = require('./team');
 const offline = require('./offline');
 const ops = require('./admin-ops');
 const pro = require('./pro');
 const addon = require('./addon');
+const releases = require('./releases');
+const webhooks = require('./webhooks');
 
 // Routes
 //   GET  /healthz                              liveness
@@ -19,6 +22,7 @@ const addon = require('./addon');
 //   POST /v1/products/<id>/deactivate          give a seat back (app closing / moving PC)
 //   POST /v1/products/<id>/trial               start (or resume) this machine's free trial -> a key
 //   POST /v1/products/<id>/offline             activate + get a signed offline license file
+//   POST /v1/products/<id>/download            the product's latest (or named) release file, for activated keys
 //   GET  /v1/products/<id>/public-key          the product's public key (for setup only; ship it pinned)
 //   Pro add-on only (src/addon.js), 402 without a Pro license:
 //   GET  /portal, POST /v1/portal/lookup|release   customer self-service page (KEYSTAMP_PORTAL=0 to turn off)
@@ -112,6 +116,8 @@ setInterval(() => {
   }
   for (const [ip, arr] of adminFails) if (!arr.some((x) => t - x < 60_000)) adminFails.delete(ip);
   db.sweepSessions();
+  webhooks.deliverDue().catch(() => {});
+  webhooks.prune();
   addon.emit('sweep', { n: ++sweeps });
 }, 60 * 1000).unref();
 
@@ -120,7 +126,7 @@ setInterval(() => {
 // The old /api/* routes (legacy = true) go through reply(), which removes the fields that the
 // original client never had, so its replies keep their exact original shape. This is the only
 // place that knows the two shapes differ.
-const LEGACY_DROPS = ['product', 'kind', 'features', 'seats', 'seats_used', 'concurrent', 'hb_interval', 'meta'];
+const LEGACY_DROPS = ['product', 'kind', 'features', 'seats', 'seats_used', 'concurrent', 'hb_interval', 'meta', 'update'];
 function reply(ctx, obj) {
   if (ctx.legacy) for (const f of LEGACY_DROPS) delete obj[f];
   signedResponse(ctx.res, ctx.product, obj);
@@ -181,6 +187,7 @@ async function handleLicense(ctx) {
     secret: kc.loadSecret(product).toString('base64'), // the server-gated secret K
     epoch: db.productEpoch(product),
     kind: r.kind, features: r.features, meta: r.meta, seats: r.seats, seats_used: r.seats_used, concurrent: r.concurrent, hb_interval: cfg.hbIntervalSec,
+    ...releases.updateField(product.id, db.getKey(key), body),
     ts: db.now(),
   });
 }
@@ -231,6 +238,7 @@ async function handleHeartbeat(ctx) {
     secret: kc.loadSecret(product).toString('base64'),
     epoch: db.productEpoch(product),
     kind: r.kind, features: r.features, meta: r.meta,
+    ...releases.updateField(product.id, db.getKey(key), body),
     ts: db.now(),
   });
 }
@@ -290,6 +298,7 @@ async function handleOffline(ctx) {
 const CLIENT_ACTIONS = {
   init: handleInit, license: handleLicense, heartbeat: handleHeartbeat,
   deactivate: handleDeactivate, trial: handleTrial, offline: handleOffline,
+  download: async (ctx) => releases.download(ctx, await readClientBody(ctx.req)),
 };
 
 // ---- admin API (for a developer's own shop/backend) -------------------------
@@ -329,16 +338,20 @@ function publicKeyRow(k) {
 async function handleAdmin(req, res, ip, parts) {
   if (!cfg.adminApi) return plainError(res, 404, 'not found');
   if (adminThrottled(ip)) return plainError(res, 429, 'slow down');
-  if (!adminToken.matches(adminToken.fromRequest(req), adminToken.load())) {
-    adminFails.get(ip).push(Date.now());
-    return plainError(res, 401, 'unauthorized');
+  // The admin token, or a named API key (src/team.js). Failures of either feed the same throttle.
+  const bearer = adminToken.fromRequest(req);
+  let by = 'admin_api';
+  if (!adminToken.matches(bearer, adminToken.load())) {
+    const k = team.apiKeyAuth(bearer);
+    if (!k) { adminFails.get(ip).push(Date.now()); return plainError(res, 401, 'unauthorized'); }
+    if (k.scope === 'read' && req.method !== 'GET') return plainError(res, 403, 'this API key is read-only');
+    by = `api:${k.name}`;
   }
   let body = {};
   if (req.method === 'POST') {
     try { body = await readJson(req); } catch { return plainError(res, 400, 'bad request'); }
   }
   const [a, b, c, d] = parts; // segments after /v1/admin/
-  const by = 'admin_api';
 
   if (a === 'products' && !b && req.method === 'GET') {
     return json(res, 200, { products: db.listProducts().map((p) => ({ id: p.id, name: p.name, key_prefix: p.key_prefix, epoch: db.productEpoch(p), locked: !!p.locked })) });
@@ -446,7 +459,7 @@ const server = http.createServer(async (req, res) => {
       return await extRoute({ req, res, ip, url });
     }
 
-    const v1 = /^\/v1\/products\/([a-z][a-z0-9_]{1,31})\/(init|license|heartbeat|deactivate|trial|offline|public-key)$/.exec(p);
+    const v1 = /^\/v1\/products\/([a-z][a-z0-9_]{1,31})\/(init|license|heartbeat|deactivate|trial|offline|download|public-key)$/.exec(p);
     if (v1) {
       if (rateLimited(ip)) return plainError(res, 429, 'slow down');
       const product = db.getProduct(v1[1]);

@@ -68,7 +68,7 @@ const NETWORK_REASONS = new Set(['offline', 'bad_response', 'rate_limited']);
 const keyId = (key) => crypto.createHash('sha256').update(String(key), 'utf8').digest('hex').slice(0, 32);
 
 class LicenseClient {
-  constructor({ server, product, publicKey, fetchImpl = globalThis.fetch, timeoutMs = 10_000 } = {}) {
+  constructor({ server, product, publicKey, fetchImpl = globalThis.fetch, timeoutMs = 10_000, version, branch } = {}) {
     if (!server || !product || !publicKey) throw new Error('LicenseClient needs { server, product, publicKey }');
     const raw = Buffer.from(publicKey, 'base64');
     if (raw.length !== 32) throw new Error('publicKey must be the 32-byte Ed25519 key, base64');
@@ -77,6 +77,7 @@ class LicenseClient {
     this.pub = crypto.createPublicKey({ key: Buffer.concat([SPKI_PREFIX, raw]), format: 'der', type: 'spki' });
     this.fetch = fetchImpl;
     this.timeoutMs = timeoutMs;
+    this.appVersion = version ? { version: String(version), branch: String(branch || 'stable') } : null; // lets the server announce updates
     this._hb = null;
   }
 
@@ -86,7 +87,7 @@ class LicenseClient {
       return await this.fetch(this.base + path, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify(this.appVersion ? { ...body, ...this.appVersion } : body),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (e) {
@@ -152,7 +153,7 @@ class LicenseClient {
     // this check don't send the fields, so their absence is allowed.)
     if ('hwid' in hb && hb.hwid !== machineId) throw new LicenseError('replay', 'heartbeat reply is for another machine');
     if ('kid' in hb && hb.kid !== keyId(key)) throw new LicenseError('replay', 'heartbeat reply is for another license');
-    return { plan: hb.plan, kind: hb.kind, features: hb.features || [], expires: hb.expires ? new Date(hb.expires * 1000) : null, secret: Buffer.from(hb.secret, 'base64') };
+    return { plan: hb.plan, kind: hb.kind, features: hb.features || [], expires: hb.expires ? new Date(hb.expires * 1000) : null, secret: Buffer.from(hb.secret, 'base64'), update: hb.update || null };
   }
 
   // Give this machine's seat back (call when the app exits, for floating licenses, or when the
@@ -241,6 +242,7 @@ function licenseFromSigned(lic) {
     seatsUsed: lic.seats_used,
     concurrent: lic.concurrent,
     heartbeatSec: lic.hb_interval || 180,
+    update: lic.update || null, // { version, sha256, size, notes } when a newer release is available
   };
 }
 
@@ -333,9 +335,9 @@ const DAY = 86_400;
 
 class Keystamp extends require('node:events').EventEmitter {
   constructor({ server, product, publicKey, appName, offlineGraceDays = 7, cacheDir, machineId: mid,
-                heartbeat = true, fetchImpl, timeoutMs } = {}) {
+                heartbeat = true, fetchImpl, timeoutMs, version, branch } = {}) {
     super();
-    this.client = new LicenseClient({ server, product, publicKey, fetchImpl, timeoutMs });
+    this.client = new LicenseClient({ server, product, publicKey, fetchImpl, timeoutMs, version, branch });
     this.product = product;
     this.graceSec = Math.max(0, offlineGraceDays) * DAY;
     this.cacheDir = cacheDir || defaultCacheDir(appName || product);

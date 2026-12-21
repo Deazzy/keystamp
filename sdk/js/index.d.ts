@@ -17,6 +17,8 @@ export class LicenseError extends Error {
   readonly isRefusal: boolean;
 }
 
+export interface UpdateInfo { version: string; sha256: string; size: number; notes: string }
+
 export interface LicenseInfo {
   plan: string;
   kind: 'perpetual' | 'subscription' | 'trial' | string;
@@ -28,6 +30,8 @@ export interface LicenseInfo {
   seatsUsed: number;
   concurrent: number;
   heartbeatSec: number;
+  /** A newer release this key may download, when `version` was passed to the client. */
+  update: UpdateInfo | null;
 }
 
 export interface License extends LicenseInfo {
@@ -53,6 +57,10 @@ export interface KeystampOptions {
   heartbeat?: boolean;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  /** Your app's current version. The server then reports a newer release as `license.update`. */
+  version?: string;
+  /** Release branch to compare against. Default 'stable'. */
+  branch?: string;
 }
 
 export class Keystamp extends EventEmitter {
@@ -78,9 +86,9 @@ export interface OfflineLicenseInfo {
 }
 
 export class LicenseClient {
-  constructor(options: { server: string; product: string; publicKey: string; fetchImpl?: typeof fetch; timeoutMs?: number });
+  constructor(options: { server: string; product: string; publicKey: string; fetchImpl?: typeof fetch; timeoutMs?: number; version?: string; branch?: string });
   activate(key: string, machineId: string): Promise<LicenseInfo>;
-  heartbeat(key: string, machineId: string, proof?: string): Promise<Pick<LicenseInfo, 'plan' | 'kind' | 'features' | 'expires' | 'secret'>>;
+  heartbeat(key: string, machineId: string, proof?: string): Promise<Pick<LicenseInfo, 'plan' | 'kind' | 'features' | 'expires' | 'secret' | 'update'>>;
   deactivate(key: string, machineId: string): Promise<true>;
   startTrial(machineId: string): Promise<{ key: string; expires: Date | null; existing: boolean }>;
   requestOfflineLicense(key: string, machineId: string): Promise<string>;

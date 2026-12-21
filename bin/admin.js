@@ -7,6 +7,9 @@ const kc = require('../src/crypto');
 const cfg = require('../src/config');
 const offline = require('../src/offline');
 const ops = require('../src/admin-ops');
+const releases = require('../src/releases');
+const webhooks = require('../src/webhooks');
+const team = require('../src/team');
 
 // Tiny flag parser: --flag value / --flag (boolean) / positionals.
 function parse(argv) {
@@ -135,6 +138,28 @@ function describePolicy(pol) {
           pol.features.length ? `features: ${pol.features.join(', ')}` : ''].filter(Boolean).join(' · ');
 }
 
+// release add <version> --file <path> | list | publish|unpublish|delete <version>
+async function releaseVersions(a) {
+  const [sub, version] = a._;
+  const p = pickProduct(a), branch = str(a.branch) || 'stable';
+  if (sub === 'add') {
+    const file = str(a.file);
+    if (!version || !file) throw new Error('usage: release add <version> --file <path> [--branch b] [--notes ".."] [--feature f] [--publish]');
+    const size = fs.statSync(file).size;
+    let r = await releases.add({ product: p.id, version, branch, notes: str(a.notes), feature: str(a.feature), name: file }, fs.createReadStream(file), size);
+    if (a.publish) r = releases.setPublished(p.id, branch, version, true);
+    console.log(`${r.status === 'published' ? 'Published' : 'Added (draft)'} ${p.id} ${r.branch}/${r.version}  ${r.file_size} bytes  sha256 ${r.file_sha256}`);
+  } else if (sub === 'list') {
+    for (const r of releases.list(p.id)) console.log(`${r.branch}/${r.version}  ${r.status}  ${r.file_size} bytes  ${r.downloads} downloads${r.feature ? '  needs ' + safe(r.feature) : ''}`);
+  } else if (['publish', 'unpublish'].includes(sub) && version) {
+    releases.setPublished(p.id, branch, version, sub === 'publish');
+    console.log(`${sub === 'publish' ? 'Published' : 'Unpublished'} ${p.id} ${branch}/${version}`);
+  } else if (sub === 'delete' && version) {
+    releases.remove(p.id, branch, version);
+    console.log(`Deleted ${p.id} ${branch}/${version}`);
+  } else throw new Error('usage: release add|list|publish|unpublish|delete ...  (see help)');
+}
+
 const commands = {
   policy(a) {
     const sub = a._.shift();
@@ -156,6 +181,57 @@ const commands = {
     else if (!db.blockRemove(kind, value)) throw new Error('not on the blocklist');
     else db.log('admin_unblock', { detail: `via=cli ${kind}` });
     console.log(`${sub === 'add' ? 'Blocked' : 'Unblocked'} ${kind} ${value}`);
+  },
+
+  // Outgoing webhooks. The secret is printed once, when you add one.
+  webhook(a) {
+    const [sub, arg] = a._;
+    if (sub === 'list') {
+      const rows = webhooks.list();
+      if (!rows.length) return console.log('(no webhooks)');
+      for (const w of rows) console.log(`${w.id}  ${w.enabled ? 'on ' : 'off'}  ${w.url}  [${w.events === '*' ? 'all events' : w.events.join(',')}]`);
+      return;
+    }
+    if (sub === 'add' && arg) {
+      const w = webhooks.add(arg, str(a.events), 'cli');
+      return console.log(`Added ${w.id}\nSigning secret (shown once, keep it): ${w.secret}`);
+    }
+    if (sub === 'remove' && arg) { webhooks.remove(arg, 'cli'); return console.log('Removed ' + arg); }
+    if (sub === 'test' && arg) {
+      webhooks.test(arg);
+      return webhooks.deliverDue().then(() => console.log(webhooks.deliveries(arg, 1).map((d) => `${d.status} ${d.last_code ?? d.last_error ?? ''}`)[0]));
+    }
+    throw new Error(`usage: webhook add <https-url> [--events ${webhooks.EVENTS.slice(0, 2).join(',')}]   webhook list|remove <id>|test <id>`);
+  },
+
+  // Extra panel logins (the built-in owner is not listed). Passwords are generated and shown once.
+  async user(a) {
+    const [sub, name] = a._;
+    if (sub === 'list') {
+      const rows = team.listUsers();
+      if (!rows.length) return console.log('(no extra users)');
+      for (const u of rows) console.log(`${safe(u.name).padEnd(20)} ${u.role.padEnd(8)} ${u.disabled ? 'disabled' : 'active'}`);
+      return;
+    }
+    if (!name || !['add', 'remove', 'disable', 'enable', 'password'].includes(sub)) throw new Error('usage: user add <name> [--role support|owner]   user list|remove|disable|enable|password <name>');
+    if (sub === 'add') { const u = await team.addUser(name, str(a.role) || 'support', null); return console.log(`Added ${u.name} (${u.role}). Password (shown once): ${u.password}`); }
+    if (sub === 'password') return console.log(`New password for ${name} (shown once): ${await team.resetPassword(name, null)}`);
+    if (sub === 'remove') team.removeUser(name); else team.setDisabled(name, sub === 'disable');
+    console.log(`${sub === 'remove' ? 'Removed' : sub === 'disable' ? 'Disabled' : 'Enabled'} ${name}`);
+  },
+
+  // Named keys for the HTTP admin API. The token is shown once; only a hash is kept.
+  apikey(a) {
+    const [sub, arg] = a._;
+    if (sub === 'list') {
+      const rows = team.listApiKeys();
+      if (!rows.length) return console.log('(no API keys)');
+      for (const k of rows) console.log(`${k.id}  ${safe(k.name).padEnd(20)} ${k.scope.padEnd(5)} ${k.revoked ? 'revoked' : 'active '}  last used ${k.last_used ? new Date(k.last_used * 1000).toISOString() : 'never'}`);
+      return;
+    }
+    if (sub === 'create' && arg) { const k = team.createApiKey(arg, a.read ? 'read' : 'full'); return console.log(`Created ${k.name} (${k.scope}), id ${k.id}\nToken (shown once, keep it): ${k.token}`); }
+    if (sub === 'revoke' && arg) { team.revokeApiKey(arg); return console.log('Revoked ' + arg); }
+    throw new Error('usage: apikey create <name> [--read]   apikey list   apikey revoke <id>');
   },
 
   product(a) {
@@ -248,6 +324,7 @@ const commands = {
     console.log(`Freed every machine on ${k}`);
   },
   release(a) {
+    if (['add', 'list', 'publish', 'unpublish', 'delete'].includes(a._[0])) return releaseVersions(a); // release management
     const [k, hwid] = a._;
     if (!k || !hwid) throw new Error('usage: release <key> <hwid>');
     if (!db.machinesOf(k).some((m) => m.hwid === hwid)) return console.log('that machine is not on that key');
@@ -357,9 +434,20 @@ Keys (add --product <id> to pick a product; default product otherwise):
   seats <key> <N>                   change how many machines a key allows
   delete <key>                      remove a key
 
+Releases (update checks and downloads for activated keys):
+  release add <version> --file <path> [--branch b] [--notes "..."] [--feature f] [--publish] [--product id]
+  release list | release publish|unpublish|delete <version> [--branch b]
+
+Team logins and API keys:
+  user add <name> [--role support|owner]   user list   user remove|disable|enable|password <name>
+  apikey create <name> [--read]   apikey list   apikey revoke <id>
+
 Blocklist (refused on every key):
   block add hwid|ip <value> [--note "..."]   block remove hwid|ip <value>   block list
   logs [--n N] [--product id]       recent events
+
+Outgoing webhooks:
+  webhook add <https-url> [--events a,b]   webhook list   webhook remove <id>   webhook test <id>
 
 Client build helpers:
   seal --text "<s>" | --in <file>   seal a blob under the product's secret K -> C header
@@ -374,5 +462,4 @@ const argv = process.argv.slice(2);
 const cmd = argv[0];
 const a = parse(argv.slice(1));
 if (!cmd || cmd === 'help' || !Object.hasOwn(commands, cmd)) { commands.help(); process.exit(cmd && cmd !== 'help' ? 1 : 0); }
-try { commands[cmd](a); }
-catch (e) { console.error('error:', e && e.message); process.exit(1); }
+Promise.resolve().then(() => commands[cmd](a)).catch((e) => { console.error('error:', e && e.message); process.exit(1); });

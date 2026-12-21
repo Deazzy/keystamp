@@ -107,6 +107,51 @@ fake servers and replayed answers, and it limits how far a shared key gets.
 
 The wire format is in [docs/PROTOCOL.md](docs/PROTOCOL.md) if you want to write your own client.
 
+## Outgoing webhooks
+
+Keystamp can POST a signed JSON event to your own HTTPS endpoint. Add one with
+`npm run admin -- webhook add https://example.com/hook [--events key.created,trial.started]`
+(or in the panel under Settings). The signing secret (`whsec_...`) is shown once; the panel can show it again.
+
+Events: `key.created`, `key.updated`, `key.deleted`, `trial.started`, `product.created`, `release.published`.
+The body is `{ id, type, created, data }`. A 2xx reply counts as delivered; anything else is retried after
+1 minute, 5 minutes, 30 minutes, 2 hours and 12 hours, then marked failed. Deliveries are kept for 30 days.
+URLs that resolve to loopback, private, link-local or cloud-metadata addresses are refused; set
+`KEYSTAMP_WEBHOOKS_ALLOW_PRIVATE=1` to deliver inside your own network.
+
+Check the `Keystamp-Signature: t=<unix>,v1=<hex>` header (HMAC-SHA256 of `t.body`) on the raw body:
+
+```js
+const crypto = require('node:crypto');
+function verify(rawBody, header, secret, toleranceSec = 300) {
+  const { t, v1 } = Object.fromEntries(header.split(',').map((p) => p.split('=')));
+  if (Math.abs(Date.now() / 1000 - Number(t)) > toleranceSec) return false;
+  const want = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest('hex');
+  return v1.length === want.length && crypto.timingSafeEqual(Buffer.from(v1), Buffer.from(want));
+}
+```
+
+## Releases and update checks
+
+Upload your app's builds and Keystamp tells running apps when a newer one exists, then hands the file only to keys that may have it.
+
+```
+npm run admin -- release add 1.4.0 --file ./app-1.4.0.zip --notes "Faster sync" [--branch beta] [--feature pro] --publish
+npm run admin -- release list | publish|unpublish|delete <version> [--branch b]
+```
+
+The web panel has a Releases page with the same actions. Files are stored next to the database (0600), up to 512 MB each (`KEYSTAMP_RELEASE_MAX_MB`). A release stays hidden until you publish it. `--feature` limits it to keys with that feature flag.
+
+- Update check: pass your app's `version` (and optional `branch`, default `stable`) to the client. When a newer published release exists, the signed license and heartbeat replies carry `update: { version, sha256, size, notes }`; the JS SDK exposes it as `license.update`. Versions look like `1.2.3` or `1.2.3-beta.1`.
+- Download: `POST /v1/products/<id>/download` with `{ key, hwid, version?, branch? }` (latest on the branch if no version). The key must be valid and this machine activated on it. Check the sha256 after downloading.
+- Publishing fires the `release.published` webhook.
+
+## Team logins and API keys
+
+The panel has one owner account. In Settings (or `npm run admin -- user add <name> --role support`) the owner can add more logins. A `support` user signs in with their name and can look up keys, reset or release machines, add notes and ban or unban. Everything else (minting, deleting, plans, settings, users, API keys, blocklist) is refused by the server, and a disabled or deleted user is signed out at once. The owner leaves the user box blank. Every audit line says who did it (`by=<name>`).
+
+The HTTP admin API takes the admin token or a named key: `npm run admin -- apikey create ci` (add `--read` for GET-only), `apikey list`, `apikey revoke <id>`. Use it as `Authorization: Bearer ksk_<id>_<secret>`. The key is shown once and only a hash is kept.
+
 ## Keystamp Pro
 
 [Keystamp Pro](https://keystamp.dev/pricing) is a paid add-on, bought once, for selling keys:
