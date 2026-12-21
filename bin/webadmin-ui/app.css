@@ -424,7 +424,7 @@ tr.skel td { height: 41px; }
 @keyframes ld-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
 
 /* =====================================================================================
-   Corbel look (2026-12): soft glass panes on a quiet mesh, round pill controls, an ink dock,
+   Panel look (2026-12): soft glass panes on a quiet mesh, round pill controls, an ink dock,
    count-up numbers, a gauge, bar lens, heatmap and donut on the Overview. Theme and palette are
    set on <html data-theme data-palette> by theme.js and the Settings page.
    ===================================================================================== */
@@ -800,7 +800,7 @@ html[data-palette="stamp"] .k-active { stroke: var(--cb-text); background: var(-
 }
 
 /* =====================================================================================
-   Corbel pages (2026-12): Keys, the key sheet, dialogs, Activity, Logs, Apps and plans,
+   Panel pages (2026-12): Keys, the key sheet, dialogs, Activity, Logs, Apps and plans,
    Pro-locked pages and sign-in. Restyles shared classes (not page ids) so Pro pages follow.
    Rules that would also reach Overview or Settings are scoped with P below, kept at class
    specificity by :where(): P = :where(.view:not(#v-overview, #v-settings), .drawer, .modal)
@@ -924,7 +924,7 @@ td .status:not(.pill) { font-size: 13px; color: var(--cb-text); font-weight: 500
 .pro-lock .pro-lock-body p { max-width: 46ch; color: var(--cb-muted); line-height: 1.6; }
 .pro-lock .pro-lock-body .row { flex-wrap: wrap; justify-content: center; gap: 10px; }
 
-/* ---- the key sheet: a floating card like Corbel's order sheet ---- */
+/* ---- the key sheet: a floating card ---- */
 .scrim { z-index: 31; transition: opacity .35s var(--cb-ease); }
 html[data-theme="dark"] .scrim.on { background: rgba(0,0,0,.55); }
 .drawer { z-index: 32; width: min(480px, calc(100vw - 24px)); overflow: hidden; transition: transform .55s var(--cb-ease); }
@@ -1043,7 +1043,7 @@ html[data-theme="dark"] .modal { background: rgba(0,0,0,.6); }
 }
 
 /* =====================================================================================
-   Corbel settings (2026-12): a sticky section index beside one card per area, rows with the
+   Settings (2026-12): a sticky section index beside one card per area, rows with the
    control on the right, the Appearance card (theme pills and palette swatches), server facts as
    small tiles and the Pro license box. Built by build('settings') in app.js.
    ===================================================================================== */
@@ -1149,7 +1149,7 @@ html[data-theme="dark"] .set-card .swatch i { box-shadow: inset 0 0 0 1px rgba(2
 }
 
 /* =====================================================================================
-   Corbel sidebar (2026-12-18): the main sidebar, on the left. A floating
+   Sidebar (2026-12-18): the main sidebar, on the left. A floating
    glass rail with labels; the active page is an ink pill. Icons only below 900px.
    ===================================================================================== */
 .sidebar { position: fixed; top: 14px; left: 14px; bottom: 14px; width: 232px; z-index: 30; display: flex; flex-direction: column; padding: 16px 12px 12px;

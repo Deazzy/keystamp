@@ -31,7 +31,7 @@ async function main() {
   check('panel page loads', page.status === 200);
   check('page sends a strict CSP', /script-src 'self'/.test(page.headers.get('content-security-policy') || ''));
   check('page refuses framing', page.headers.get('x-frame-options') === 'DENY');
-  // theme.js (Corbel look): a fixed static script, served like app.js with the same headers
+  // theme.js: a fixed static script, served like app.js with the same headers
   const html = await page.text();
   const th = await fetch(base + '/assets/theme.js');
   const thBody = await th.text();

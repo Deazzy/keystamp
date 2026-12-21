@@ -372,7 +372,7 @@
     S.built[view] = true;
     const el = $('#v-' + view);
     if (view === 'overview') {
-      // Corbel-style dashboard. Everything here is fixed markup; numbers arrive later via setText/countTo.
+      // Overview dashboard. Everything here is fixed markup; numbers arrive later via setText/countTo.
       const kpi = (id, l, icon, dot = '') => '<div class="kpi"><div class="l">' + (dot ? '<span class="dot ' + dot + '"></span>' : '') + l + '</div><div class="v" id="' + id + '">–</div><div class="d" id="' + id + 'd">&nbsp;</div></div>';
       el.innerHTML =
         '<div class="dash">' +
@@ -469,7 +469,7 @@
       $('#logQ').addEventListener('input', (e) => { S.logQ = e.target.value; updateLogs(); });
     }
     if (view === 'settings') {
-      // Corbel settings: a section index on wide screens, then one card per area. Every string here
+      // Settings: a section index on wide screens, then one card per area. Every string here
       // is fixed text; the values filled in later go through setText/esc.
       const head = (title, sub, tag) => '<div class="panel-head set-head"><div><h2>' + title + (tag ? ' <span class="pro-tag">Pro</span>' : '') + '</h2><p class="sub">' + sub + '</p></div></div>';
       const row = (t, s, ctl, sid) => '<div class="setting"><div class="set-txt"><div class="t">' + t + '</div><div class="s"' + (sid ? ' id="' + sid + '"' : '') + '>' + s + '</div></div>' + ctl + '</div>';
