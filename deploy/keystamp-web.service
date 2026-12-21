@@ -1,0 +1,23 @@
+# systemd unit for the web admin panel. Copy to /etc/systemd/system/keystamp-web.service
+# on the Pi, then:
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now keystamp-web
+# It binds to localhost ONLY. Reach it with an SSH tunnel (ssh -L 8788:localhost:8788 pi@...) or
+# `tailscale serve` - never `tailscale funnel`. The admin token is in keys/admin_token.txt.
+[Unit]
+Description=Keystamp web admin
+After=network.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/keystamp
+ExecStart=/usr/bin/node bin/webadmin.js
+Environment=KEYSTAMP_ADMIN_HOST=127.0.0.1
+Environment=KEYSTAMP_TRUST_PROXY=1
+Environment=KEYSTAMP_ADMIN_PORT=8788
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

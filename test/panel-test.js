@@ -1,0 +1,116 @@
+'use strict';
+// Web panel features: apps and plans, bulk key actions, the Pro gate, CSV export, runtime
+// settings and backups. Customers, Sales and Alerts live in the Pro add-on and are tested there.
+const { check, done } = require('./_tmpenv'); // must load first: throwaway DB + keys
+process.env.KEYSTAMP_PRO_DIR = require('node:path').join(__dirname, 'no-such-addon'); // free build only
+process.env.KEYSTAMP_ADMIN_TOKEN = 'test-admin-token-xyz';
+
+const crypto = require('node:crypto');
+const db = require('../src/db');
+const pro = require('../src/pro');
+const { server } = require('../bin/webadmin');
+
+const PW = 'correct horse battery staple';
+
+async function main() {
+  db.open();
+  db.createProduct({ id: 'app', name: 'App' });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let cookie = '', csrf = '';
+  const req = async (p, { method = 'GET', body } = {}) => {
+    const headers = { cookie };
+    if (body !== undefined) headers['content-type'] = 'application/json';
+    if (method === 'POST') { headers['x-csrf-token'] = csrf; headers.origin = base; }
+    const r = await fetch(base + p, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const text = await r.text();
+    let data = {}; try { data = JSON.parse(text); } catch {}
+    return { status: r.status, data, text, headers: r.headers };
+  };
+  const setup = await fetch(base + '/admin/api/auth/setup', { method: 'POST', headers: { 'content-type': 'application/json', origin: base }, body: JSON.stringify({ token: 'test-admin-token-xyz', password: PW }) });
+  cookie = setup.headers.get('set-cookie').split(';')[0];
+  csrf = (await setup.json()).csrf;
+
+  // ---- apps and plans ---------------------------------------------------------------
+  check('create an app', (await req('/admin/api/product-create', { method: 'POST', body: { id: 'photoflow', name: 'PhotoFlow' } })).status === 200 && !!db.getProduct('photoflow'));
+  check('a bad app id is refused with a message', (await req('/admin/api/product-create', { method: 'POST', body: { id: '9 bad' } })).status === 400);
+  check('rename an app', (await req('/admin/api/product-rename', { method: 'POST', body: { product: 'photoflow', name: 'Photo Flow' } })).status === 200 && db.getProduct('photoflow').name === 'Photo Flow');
+  check('make it the default app', (await req('/admin/api/product-default', { method: 'POST', body: { product: 'photoflow' } })).status === 200 && db.defaultProduct().id === 'photoflow');
+  const pol = await req('/admin/api/policy-save', { method: 'POST', body: { product: 'photoflow', name: 'pro', kind: 'subscription', days: 365, maxMachines: 2, features: ['export'] } });
+  check('create a plan', pol.status === 200 && db.getPolicy('photoflow', 'pro').max_machines === 2);
+  check('a subscription plan without days is refused', (await req('/admin/api/policy-save', { method: 'POST', body: { product: 'photoflow', name: 'bad', kind: 'subscription' } })).status === 400);
+  await req('/admin/api/policy-save', { method: 'POST', body: { product: 'photoflow', name: 'pro', kind: 'subscription', days: 30, maxMachines: 3 } });
+  check('edit a plan', db.getPolicy('photoflow', 'pro').days === 30 && db.getPolicy('photoflow', 'pro').max_machines === 3);
+  await req('/admin/api/policy-save', { method: 'POST', body: { product: 'photoflow', name: 'old', kind: 'perpetual', maxMachines: 1 } });
+  check('delete a plan', (await req('/admin/api/policy-delete', { method: 'POST', body: { product: 'photoflow', name: 'old' } })).status === 200 && !db.getPolicy('photoflow', 'old'));
+
+  // ---- bulk actions ---------------------------------------------------------------
+  const ks = [1, 2, 3].map(() => db.mintKey({ product: 'photoflow', policy: 'pro', email: 'Ann@Example.com' }).key);
+  const b1 = await req('/admin/api/bulk', { method: 'POST', body: { action: 'ban', keys: [...ks, 'NOPE-KEY'] } });
+  check('bulk ban bans every key and reports the unknown one', b1.data.ok === 3 && b1.data.failed.length === 1 && ks.every((k) => db.getKey(k).banned === 1));
+  const before = db.getKey(ks[0]).expires;
+  await req('/admin/api/bulk', { method: 'POST', body: { action: 'extend', keys: ks, days: 10 } });
+  check('bulk extend adds days to each key', db.getKey(ks[0]).expires === before + 10 * 86_400);
+  check('bulk extend with bad days is refused', (await req('/admin/api/bulk', { method: 'POST', body: { action: 'extend', keys: ks, days: 0 } })).status === 400);
+  check('an unknown bulk action is refused', (await req('/admin/api/bulk', { method: 'POST', body: { action: 'constructor', keys: ks } })).status === 400);
+  check('bulk actions need the CSRF token', (await fetch(base + '/admin/api/bulk', { method: 'POST', headers: { cookie, 'content-type': 'application/json', origin: base }, body: JSON.stringify({ action: 'delete', keys: ks }) })).status === 403);
+  await req('/admin/api/bulk', { method: 'POST', body: { action: 'unban', keys: ks } });
+
+  // ---- Keystamp Pro gate ---------------------------------------------------------------
+  // A throwaway signing key stands in for the real one, which only the seller holds.
+  const kp = crypto.generateKeyPairSync('ed25519');
+  pro.useTestKey(kp.publicKey.export({ format: 'jwk' }).x);
+  const lic = (payload, key = kp.privateKey) => {
+    const body = 'KSPRO1.' + Buffer.from(JSON.stringify(payload)).toString('base64url');
+    return body + '.' + crypto.sign(null, Buffer.from(body), key).toString('base64url');
+  };
+  const t0 = Math.floor(Date.now() / 1000);
+  const s402 = await req('/admin/api/sales');
+  check('without the Pro add-on, the sales page answers 402 and says so', s402.status === 402 && s402.data.addon === false);
+  check('without the Pro add-on, customers and the customers CSV answer 402', (await req('/admin/api/customers')).status === 402 && (await req('/admin/api/export-customers')).status === 402);
+  check('the keys CSV is free', (await req('/admin/api/export?what=keys')).status === 200);
+  check('the free build has no alert settings', (await req('/admin/api/settings', { method: 'POST', body: { settings: { alertFailsPerHour: 5 } } })).status === 400);
+  check('the free build serves an empty Pro script', (await req('/assets/pro.js')).text.includes('not installed'));
+  check('free settings save', (await req('/admin/api/settings', { method: 'POST', body: { settings: { ipRetentionDays: 30 } } })).status === 200);
+  check('a license signed by someone else is refused', (await req('/admin/api/pro', { method: 'POST', body: { license: lic({ v: 1, features: ['pro'], expires: null }, crypto.generateKeyPairSync('ed25519').privateKey) } })).status === 400);
+  const good = lic({ v: 1, id: 'pro_t', name: 'Kai', email: 'kai@example.com', issued: t0, expires: t0 + 365 * 86_400, features: ['pro'] });
+  check('an edited license is refused', (await req('/admin/api/pro', { method: 'POST', body: { license: good.replace(/\.[^.]+\./, '.' + Buffer.from(JSON.stringify({ v: 1, features: ['pro'], expires: null })).toString('base64url') + '.') } })).status === 400);
+  check('a license expired past the grace period is refused', !pro.check(lic({ v: 1, features: ['pro'], expires: t0 - 15 * 86_400 })).ok);
+  check('a license in its 14-day grace period still works', pro.check(lic({ v: 1, features: ['pro'], expires: t0 - 3 * 86_400 })).ok);
+  const inst = await req('/admin/api/pro', { method: 'POST', body: { license: good.match(/.{1,60}/g).join('\n') } });
+  check('a valid license (even pasted with line breaks) unlocks Pro', inst.status === 200 && inst.data.ok && inst.data.email === 'kai@example.com');
+  const ov = (await req('/admin/api/overview')).data.pro;
+  check('the overview reports Pro, and that the add-on is missing', ov.ok === true && ov.addon === null);
+  check('a license alone does not unlock the Pro pages (their code is not in this build)', (await req('/admin/api/sales')).status === 402);
+
+  // ---- CSV export -------------------------------------------------------------------
+  db.setNote(ks[0], '=HYPERLINK("http://evil","x")');
+  const ex = await req('/admin/api/export?what=keys');
+  check('export is a CSV download', /text\/csv/.test(ex.headers.get('content-type')) && /attachment/.test(ex.headers.get('content-disposition')));
+  check('export blocks spreadsheet formulas', ex.text.includes(`"'=HYPERLINK(""http://evil"",""x"")"`) && !/,=HYPERLINK/.test(ex.text));
+  check('export needs a signed-in session', (await fetch(base + '/admin/api/export?what=keys')).status === 401);
+
+  // ---- settings -------------------------------------------------------------------------
+  const st = await req('/admin/api/settings', { method: 'POST', body: { settings: { trialsPerIpPerDay: 7, ipRetentionDays: 14 } } });
+  check('save settings', st.status === 200 && db.runtime('trialsPerIpPerDay') === 7 && db.runtime('ipRetentionDays') === 14);
+  check('a bad number is refused', (await req('/admin/api/settings', { method: 'POST', body: { settings: { trialsPerIpPerDay: -1 } } })).status === 400);
+  check('an unknown setting is refused', (await req('/admin/api/settings', { method: 'POST', body: { settings: { rateMax: 1 } } })).status === 400);
+  db.createPolicy('photoflow', { name: 'trial', kind: 'trial', days: 7 });
+  const fx = db.getProduct('photoflow');
+  const got = [1, 2, 3, 4, 5, 6, 7, 8].map((i) => db.startTrial(fx, 'T' + i, null, '203.0.113.5'));
+  check('the trial limit from the panel is what startTrial uses', got.slice(0, 7).every((r) => r.ok) && got[7].reason === 'trial_limit');
+
+  await req('/admin/api/pro/remove', { method: 'POST', body: {} });
+  check('removing the license turns Pro off', (await req('/admin/api/overview')).data.pro.ok === false);
+
+  // ---- backup ---------------------------------------------------------------------------
+  check('backup needs the password', (await req('/admin/api/backup', { method: 'POST', body: { password: 'wrong' } })).status === 401);
+  const bk = await fetch(base + '/admin/api/backup', { method: 'POST', headers: { cookie, 'x-csrf-token': csrf, origin: base, 'content-type': 'application/json' }, body: JSON.stringify({ password: PW }) });
+  const buf = Buffer.from(await bk.arrayBuffer());
+  check('backup downloads a SQLite database', bk.status === 200 && buf.subarray(0, 15).toString() === 'SQLite format 3');
+  check('the last backup time is remembered', !!(await req('/admin/api/settings')).data.lastBackup);
+
+  server.close();
+  done();
+}
+main().catch((e) => { console.error(e); process.exit(1); });

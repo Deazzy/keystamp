@@ -1,0 +1,10 @@
+{
+  "name": "keystamp-client",
+  "version": "1.0.0",
+  "description": "Client SDK for a Keystamp license server: signed license checks, offline grace, heartbeats.",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "engines": { "node": ">=18" },
+  "files": ["index.js", "index.d.ts", "README.md"],
+  "license": "SEE LICENSE IN ../../LICENSE.md"
+}

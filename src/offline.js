@@ -1,0 +1,33 @@
+'use strict';
+// Offline license files: for machines that can't reach the server (air-gapped labs, planes,
+// factory floors). The server signs a small JSON document naming the key, the machine and a
+// "valid until" date. The app checks the signature with the product public key, exactly like an
+// online reply, so the file can't be edited or moved to another machine. No network needed.
+const kc = require('./crypto');
+const db = require('./db');
+const cfg = require('./config');
+
+// Build the signed file for an already-validated key + machine. `days` caps how long it lasts;
+// it never outlives the key itself.
+function issue(product, row, hwid, days) {
+  const issued = db.now();
+  let validUntil = issued + Math.round(days * 86_400);
+  if (row.expires != null) validUntil = Math.min(validUntil, row.expires);
+  const data = JSON.stringify({
+    v: cfg.proto,
+    t: 'offline',
+    product: product.id,
+    key: row.key,
+    hwid,
+    plan: row.plan,
+    kind: db.keyKind(row),
+    features: db.parseFeatures(row.features),
+    expires: row.expires == null ? 0 : row.expires,
+    issued,
+    valid_until: validUntil,
+  });
+  const sig = kc.sign(product, data).toString('base64');
+  return { file: JSON.stringify({ format: 'keystamp-license-v1', data, sig }, null, 2) + '\n', validUntil };
+}
+
+module.exports = { issue };

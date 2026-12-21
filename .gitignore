@@ -1,0 +1,33 @@
+node_modules/
+data/
+keys/
+*.log
+*.tar.gz
+# generated client headers are built artifacts; regenerate with the admin CLI
+client/*_sealed.h
+security/.captured.json
+
+# TLS certificates / private keys (e.g. the Tailscale cert in security/) - never commit these
+*.pem
+*.key
+security/*.pem
+backups/
+tools/unity/
+demo-data/
+*.lic
+__pycache__/
+
+# per-machine tool settings
+.claude/settings.local.json
+*.local.json
+.DS_Store
+
+# Claude design skills and agents: kept on this Mac for Claude sessions, not part of the product
+.agents/
+.claude/skills/
+.claude/agents/
+.claude/.cc-writes/
+.ks-transfer/
+
+# Keystamp Pro add-on: sold separately, never part of this repo
+/pro

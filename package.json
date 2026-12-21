@@ -1,0 +1,36 @@
+{
+  "name": "keystamp",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Self-hosted software licensing server: signed license checks, machine seats, heartbeats and a JS SDK. Licenses any number of apps from one server.",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "admin": "node bin/admin.js",
+    "selftest": "node test/legacy-compat-test.js && node test/products-test.js && node test/phase2-test.js && node test/sdks-test.js && node test/security-test.js && node test/webadmin-test.js && node test/fixes-test.js && node test/licensing-test.js && node test/panel-test.js && node test/pro-renewal-test.js && node test/pro-sign-test.js && node test/model-check-test.js",
+    "web": "node bin/webadmin.js",
+    "test": "node test/legacy-compat-test.js && node test/products-test.js && node test/phase2-test.js && node test/sdks-test.js && node test/security-test.js && node test/webadmin-test.js && node test/fixes-test.js && node test/licensing-test.js && node test/panel-test.js && node test/pro-renewal-test.js && node test/pro-sign-test.js && node test/model-check-test.js",
+    "test:model": "node test/model-check-test.js",
+    "test:mutants": "node test/model/mutate.js test/model/core-mutants.js",
+    "demo": "node scripts/demo.js",
+    "demo:app": "node scripts/demo-app.js",
+    "demo:buy": "node scripts/demo-buy.js",
+    "snippet": "node sdk/snippet.js",
+    "lint": "oxlint ."
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.11.1"
+  },
+  "license": "SEE LICENSE IN LICENSE.md",
+  "allowScripts": {
+    "better-sqlite3@12.11.1": true
+  },
+  "devDependencies": {
+    "@cloudflare/oxlint-config": "^0.2.0",
+    "oxlint": "^1.97.0",
+    "tsrs": "^7.1.0-beta.tsrs2"
+  }
+}

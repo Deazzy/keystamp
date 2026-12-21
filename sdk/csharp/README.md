@@ -1,0 +1,30 @@
+# Keystamp C# SDK
+
+One file, no NuGet packages: copy `Keystamp.cs` into your project. Works with .NET 6+, .NET
+Framework 4.7.2+ and Unity 2021.2+ (it compiles against .NET Standard 2.1). Ed25519 verification
+is built in, because .NET has none of its own.
+
+```csharp
+using Keystamp;
+
+var ks = new KeystampClient(new Options {
+    Server = "https://licenses.example.com", Product = "myapp", PublicKey = "BASE64...", AppName = "My App" });
+ks.Revoked += e => { ShowMessage(e.UserMessage); Quit(); };  // raised on the thread that created ks
+License lic;
+try { lic = await ks.CheckAsync(); }                          // saved key; works offline for 7 days
+catch (LicenseException) { lic = await ks.ActivateAsync(userTypedKey); } // first run: show e.UserMessage
+if (lic.Has("export")) EnableExport();
+// on quit:
+await ks.CloseAsync();
+```
+
+Options: `OfflineGraceDays` (default 7, 0 = off), `Heartbeat` (default true), `CacheDir`,
+`MachineId`, `Timeout`. Other calls: `StartTrialAsync()`, `DeactivateAsync()`, `SavedKey`,
+`License`, and the `Changed` event.
+
+**Unity:** use [examples/unity/LicenseGate.cs](../../examples/unity/LicenseGate.cs) (`npm run snippet
+-- --lang unity`). Events arrive on the main thread. For WebGL or consoles, set
+`ks.Client.Transport` to a function that posts with `UnityWebRequest`.
+
+`dotnet run --project quickstart` (it asks for the key, or reads `KEYSTAMP_LICENSE_KEY`) runs a complete example; `selftest/` checks the Ed25519
+code against the RFC 8032 test vectors and a live server.

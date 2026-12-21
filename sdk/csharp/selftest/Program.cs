@@ -1,0 +1,61 @@
+using System;
+using System.Text;
+using System.Threading.Tasks;
+using Keystamp;
+
+static class Program
+{
+    static int Fail(string m) { Console.WriteLine("FAIL: " + m); return 1; }
+    static byte[] Hex(string h) { var b = new byte[h.Length / 2]; for (int i = 0; i < b.Length; i++) b[i] = Convert.ToByte(h.Substring(i * 2, 2), 16); return b; }
+
+    static async Task<int> Main(string[] a)
+    {
+        // RFC 8032 test vectors 1 and 2
+        var pub1 = Hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        var sig1 = Hex("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b");
+        var pub2 = Hex("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c");
+        var sig2 = Hex("92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00");
+        if (!Ed25519.Verify(pub1, new byte[0], sig1)) return Fail("RFC 8032 vector 1");
+        if (!Ed25519.Verify(pub2, new byte[] { 0x72 }, sig2)) return Fail("RFC 8032 vector 2");
+        if (Ed25519.Verify(pub2, new byte[] { 0x73 }, sig2)) return Fail("tampered message accepted");
+        sig2[5] ^= 1;
+        if (Ed25519.Verify(pub2, new byte[] { 0x72 }, sig2)) return Fail("tampered signature accepted");
+        Console.WriteLine("ed25519 ok");
+        if (a.Length != 7) { Console.WriteLine("usage: selftest <server> <product> <pubkey> <key> <machine> <key2> <cache-dir>"); return a.Length == 0 ? 0 : 2; }
+        string server = a[0], product = a[1], pub = a[2], key = a[3], machine = a[4], key2 = a[5], cache = a[6];
+
+        var c = new LicenseClient(server, product, pub);
+        var lic = await c.ActivateAsync(key, machine);
+        if (!lic.Has("export")) return Fail("feature missing");
+        await c.HeartbeatAsync(key, machine);
+        Console.WriteLine("activate + heartbeat ok");
+        try { await c.ActivateAsync("NOPE-NOPE", machine); return Fail("bad key accepted"); }
+        catch (LicenseException e) { if (e.Reason != "invalid_key" || !e.UserMessage.Contains("typos")) return Fail("wrong error " + e.Reason); }
+        var tk = await c.StartTrialAsync(machine + "-trial");
+        await c.ActivateAsync(tk, machine + "-trial");
+        await c.DeactivateAsync(key, machine);
+        var bad = new LicenseClient(server, product, "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=");
+        try { await bad.ActivateAsync(key, machine); return Fail("wrong public key accepted"); }
+        catch (LicenseException e) { if (e.Reason != "bad_signature") return Fail("wrong error " + e.Reason); }
+        Console.WriteLine("low-level ok");
+
+        var mid = Machine.Id(product, cache);
+        if (mid.Length != 32 || mid != Machine.Id(product, cache)) return Fail("machine id");
+        Options O(string srv, double grace = 7) => new Options { Server = srv, Product = product, PublicKey = pub, CacheDir = cache, Heartbeat = false, OfflineGraceDays = grace };
+        var ks = new KeystampClient(O(server));
+        var l = await ks.ActivateAsync(key2);
+        if (!l.Has("export") || l.Offline || ks.SavedKey != key2) return Fail("activate did not save");
+        l = await new KeystampClient(O(server)).CheckAsync();
+        if (l.Offline) return Fail("check online");
+        l = await new KeystampClient(O("http://127.0.0.1:1")).CheckAsync();
+        if (!l.Offline || !l.Has("export") || l.OfflineUntil <= DateTimeOffset.UtcNow) return Fail("offline grace");
+        try { await new KeystampClient(O("http://127.0.0.1:1", 0)).CheckAsync(); return Fail("grace 0 accepted offline"); }
+        catch (LicenseException e) { if (e.Reason != "offline") return Fail("wrong error " + e.Reason); }
+        try { await ks.ActivateAsync("NOPE-NOPE"); return Fail("bad key accepted"); }
+        catch (LicenseException e) { if (e.Reason != "invalid_key" || ks.SavedKey != key2) return Fail("saved key lost"); }
+        Console.WriteLine("high-level ok");
+        Console.WriteLine("machine " + mid);
+        Console.WriteLine("ALL OK");
+        return 0;
+    }
+}

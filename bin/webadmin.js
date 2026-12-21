@@ -1,0 +1,529 @@
+#!/usr/bin/env node
+'use strict';
+// Web admin panel.
+//
+// SECURITY: this binds to localhost ONLY and must never be put on `tailscale funnel` (the public
+// internet). Reach it over your tailnet (`tailscale serve`) or an SSH tunnel.
+//
+// Sign-in (see src/webadmin-auth.js): on first visit you prove ownership with the admin token
+// (keys/admin_token.txt or KEYSTAMP_ADMIN_TOKEN) and choose a password; after that you sign in with
+// the password, plus a 2FA code if you turn 2FA on in Settings. The license API on 8787 is unaffected.
+//
+//   npm run web                          # then open the printed URL
+//   node bin/webadmin.js --reset-2fa      # turn 2FA off (lost authenticator)
+//   node bin/webadmin.js --reset-password # forget the password; next visit runs setup again
+
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const db = require('../src/db');
+const cfg = require('../src/config');
+const adminToken = require('../src/admin-token');
+const auth = require('../src/webadmin-auth');
+const ops = require('../src/admin-ops');
+const { clientIp } = require('../src/client-ip');
+const addon = require('../src/addon');
+const pro = require('../src/pro');
+const os = require('node:os');
+
+// ---- CLI recovery flags ----------------------------------------------------
+const argv = new Set(process.argv.slice(2));
+if (argv.has('--reset-2fa')) {
+  console.log(auth.resetTwoFactor() ? '2FA turned off for the web admin.' : '2FA was not on.');
+  process.exit(0);
+}
+if (argv.has('--reset-password')) {
+  auth.resetPassword();
+  console.log('Web admin password (and 2FA) cleared. The next visit will ask for the admin token and a new password.');
+  process.exit(0);
+}
+
+let TOKEN = adminToken.load();
+const STARTED = Math.floor(Date.now() / 1000);
+
+// ---- static UI -------------------------------------------------------------
+const UI = path.join(__dirname, 'webadmin-ui');
+const esc = (s) => String(s).replaceAll(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const ASSETS = {
+  '/': { type: 'text/html; charset=utf-8', body: fs.readFileSync(path.join(UI, 'index.html'), 'utf8').replaceAll('{{BRAND}}', esc(cfg.BRAND)) },
+  '/assets/app.css': { type: 'text/css; charset=utf-8', body: fs.readFileSync(path.join(UI, 'app.css'), 'utf8') },
+  '/assets/app.js': { type: 'text/javascript; charset=utf-8', body: fs.readFileSync(path.join(UI, 'app.js'), 'utf8') },
+};
+// IBM Plex, the same type as the product site (SIL Open Font License, see fonts/LICENSE-OFL.txt).
+for (const f of fs.readdirSync(path.join(UI, 'fonts')).filter((n) => n.endsWith('.woff2'))) {
+  ASSETS['/assets/fonts/' + f] = { type: 'font/woff2', body: fs.readFileSync(path.join(UI, 'fonts', f)) };
+}
+
+const SECURITY_HEADERS = {
+  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  'x-frame-options': 'DENY',
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+  'cross-origin-opener-policy': 'same-origin',
+  'cross-origin-resource-policy': 'same-origin',
+  'permissions-policy': 'camera=(), microphone=(), geolocation=()',
+  'cache-control': 'no-store',
+};
+
+// ---- helpers ---------------------------------------------------------------
+function readBody(req, limit = 16_384) {
+  return new Promise((resolve, reject) => {
+    let n = 0; const c = [];
+    req.on('data', (d) => { n += d.length; if (n > limit) { reject(new Error('too large')); req.destroy(); } else c.push(d); });
+    req.on('end', () => {
+      let body;
+      try { body = c.length ? JSON.parse(Buffer.concat(c).toString('utf8')) : {}; } catch (e) { return reject(e); }
+      resolve(body);
+    });
+    req.on('error', reject);
+  });
+}
+function send(res, code, type, body, extra = {}) {
+  res.writeHead(code, Object.assign({ 'content-type': type }, SECURITY_HEADERS, extra));
+  res.end(body);
+}
+function json(res, code, obj, extra) { send(res, code, 'application/json', JSON.stringify(obj), extra); }
+
+function keyRow(k, now, onlineSet) {
+  return {
+    key: k.key, product: k.product, kind: db.keyKind(k), features: db.parseFeatures(k.features),
+    plan: k.plan, status: db.keyStatus(k, now), banned: !!k.banned,
+    bound: (k.machines_used != null ? k.machines_used : db.machinesOf(k.key).length) > 0, uses: k.uses, last_seen: k.last_seen, expires: k.expires, created: k.created,
+    hwid_locked: !!k.hwid_locked, note: k.note, email: k.email || null, online: onlineSet.has(k.key),
+  };
+}
+function onlineSet() { return new Set(db.onlineKeys(300).map((o) => o.key)); }
+function oneKey(key) { const k = db.getKey(key); return k ? keyRow(k, db.now(), onlineSet()) : null; }
+
+// CSV with spreadsheet formula injection blocked: a cell starting with = + - @ (or a tab / CR)
+// is prefixed with ' so Excel and Sheets show it as text instead of running it.
+function csv(rows, cols) {
+  const cell = (v) => {
+    let t = v == null ? '' : String(v);
+    if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
+    return /[",\n\r]/.test(t) ? '"' + t.replaceAll('"', '""') + '"' : t;
+  };
+  return [cols.map((c) => cell(c[0])).join(','), ...rows.map((r) => cols.map((c) => cell(c[1](r))).join(','))].join('\r\n') + '\r\n';
+}
+const isoDate = (ts) => (ts ? new Date(ts * 1000).toISOString().replace('.000Z', 'Z') : '');
+const money = (cents) => (cents == null ? '' : (cents / 100).toFixed(2));
+
+const PRO_MSG = 'This is part of Keystamp Pro. Add your Pro license in Settings to unlock it.';
+const ADDON_MSG = 'This is part of Keystamp Pro, which is a separate download. Install the Pro add-on to use it.';
+// Pages the Pro add-on provides. Without the add-on they answer 402 so the panel shows the Pro card.
+const PRO_PATHS = new Set(['/admin/api/customers', '/admin/api/customer', '/admin/api/sales', '/admin/api/export-customers', '/admin/api/alerts/test']);
+function needPro(res) { if (pro.isPro()) return false; json(res, 402, { error: PRO_MSG, pro: true, addon: !!addon.info() }); return true; }
+function proStatus() {
+  const st = pro.status();
+  const ext = addon.info();
+  return { ok: st.ok, reason: st.reason || null, name: st.info ? st.info.name : null, email: st.info ? st.info.email : null,
+    expires: st.info ? st.info.expires : null, inGrace: !!(st.info && st.info.inGrace), url: /^https:\/\//.test(cfg.proUrl) ? cfg.proUrl : null,
+    addon: ext ? { name: ext.name, version: ext.version } : null };
+}
+// The Pro add-on (if installed) gets these helpers for its admin routes.
+const ext = addon.loadAdmin({ http: { json, send, csv, isoDate, money }, admin: { keyRow, onlineSet } });
+ASSETS['/assets/pro.js'] = { type: 'text/javascript; charset=utf-8', body: (ext && ext.ui()) || '// Keystamp Pro add-on not installed.\n' };
+
+function overview() {
+  const now = db.now();
+  const keys = db.listKeys();
+  const online = db.onlineKeys(300);
+  return {
+    lockdown: db.isLockedDown(),
+    pro: proStatus(),
+    now,
+    keys: {
+      total: keys.length,
+      // Same buckets as the Keys page filters, so the two never disagree.
+      active: keys.filter((k) => db.keyStatus(k, now) === 'active').length,
+      unused: keys.filter((k) => db.keyStatus(k, now) === 'new').length,
+      banned: keys.filter((k) => k.banned).length,
+      expired: keys.filter((k) => k.expires != null && k.expires < now).length,
+      bound: keys.filter((k) => k.machines_used > 0).length,
+      online: online.length,
+    },
+    activity: {
+      ok1h: db.countEvents('license_ok', now - 3600),
+      fail1h: db.countEvents('license_fail', now - 3600),
+      ok24: db.countEvents('license_ok', now - 86_400),
+      fail24: db.countEvents('license_fail', now - 86_400),
+    },
+    failReasons: db.topFailReasons(now - 86_400),
+    logins7d: db.loginsPerDay(7),
+    users30d: db.usersPerDay(30),
+    server: {
+      uptime: now - STARTED,
+      epoch: db.defaultProduct() ? db.productEpoch(db.defaultProduct()) : null,
+      products: db.listProducts().map((p) => ({ id: p.id, name: p.name, locked: !!p.locked })),
+      proto: cfg.proto,
+      totalEvents: db.totalEvents(),
+      lockChanged: db.getSetting('lockdown_changed', null),
+    },
+    onlineKeys: online,
+  };
+}
+
+// ---- sign-in endpoints (no session needed) ---------------------------------
+function startSession(req, res, ip, how) {
+  const { id, sess } = auth.createSession({ ip, ua: req.headers['user-agent'] });
+  auth.noteSuccess(ip);
+  db.log('admin_login', { ip, detail: `web ${how}` });
+  return json(res, 200, { ok: true, csrf: sess.csrf, totp: auth.totpEnabled() }, { 'set-cookie': auth.sessionCookie(req, id) });
+}
+function refuse(res, ip, msg) {
+  const locked = auth.noteFail(ip);
+  db.log('admin_login_fail', { ip, detail: locked ? 'web, locked out' : 'web' });
+  const st = auth.throttleState(ip);
+  if (st.locked) return json(res, 429, { error: `Too many attempts. Try again in ${Math.ceil(st.retryAfter / 60)} min.`, retryAfter: st.retryAfter });
+  const left = auth.failsLeft(ip);
+  return json(res, 401, { error: msg + (left <= 2 ? ` ${left} attempt${left === 1 ? '' : 's'} left before a lockout.` : '') });
+}
+
+async function authRoutes(req, res, pathname, ip) {
+  if (req.method === 'GET' && pathname === '/admin/api/session') {
+    const sess = auth.getSession(auth.sessionIdFrom(req));
+    return json(res, 200, { brand: cfg.BRAND, setup: auth.isSetUp(), authed: !!sess, csrf: sess ? sess.csrf : null,
+      totp: auth.totpEnabled(), idleMinutes: auth.IDLE_MS / 60_000, minPassword: auth.MIN_PASSWORD });
+  }
+  if (req.method !== 'POST') return false;
+  if (!['/admin/api/auth/setup', '/admin/api/auth/login', '/admin/api/auth/totp', '/admin/api/auth/logout'].includes(pathname)) return false;
+  if (!auth.originOk(req)) return json(res, 403, { error: 'cross-origin request refused' });
+
+  if (pathname === '/admin/api/auth/logout') {
+    auth.destroySession(auth.sessionIdFrom(req));
+    return json(res, 200, { ok: true }, { 'set-cookie': auth.clearCookie(req) });
+  }
+
+  const lockedOut = () => {
+    const st = auth.throttleState(ip);
+    return st.locked ? json(res, 429, { error: `Too many attempts. Try again in ${Math.ceil(st.retryAfter / 60)} min.`, retryAfter: st.retryAfter }) : null;
+  };
+  if (lockedOut()) return;
+  let body; try { body = await readBody(req); } catch { return json(res, 400, { error: 'bad request' }); }
+  // Check again after the body arrived: other requests may have caused a lockout meanwhile.
+  if (lockedOut()) return;
+  // Count this attempt as in flight until it finishes, so parallel guesses share the limit.
+  if (!auth.reserve(ip)) return json(res, 429, { error: 'Too many attempts at once. Wait a moment and try again.', retryAfter: 5 });
+  try { return await signIn(req, res, pathname, ip, body, lockedOut); } finally { auth.release(ip); }
+}
+
+async function signIn(req, res, pathname, ip, body, lockedOut) {
+  if (pathname === '/admin/api/auth/setup') {
+    if (auth.isSetUp()) return json(res, 409, { error: 'Already set up. Sign in with your password.' });
+    if (!adminToken.matches(body.token, TOKEN)) return refuse(res, ip, 'That admin token is not right.');
+    const problem = auth.passwordProblem(body.password);
+    if (problem) return json(res, 400, { error: problem });
+    await auth.setPassword(body.password);
+    db.log('admin_password_set', { ip, detail: 'web setup' });
+    return startSession(req, res, ip, 'setup');
+  }
+  if (pathname === '/admin/api/auth/login') {
+    if (!auth.isSetUp()) return json(res, 409, { error: 'Not set up yet.', setup: false });
+    const gen = auth.credentialGen(); // the password record this check is against
+    if (!(await auth.verifyPassword(body.password))) return refuse(res, ip, 'Wrong password.');
+    if (lockedOut()) return; // a lockout that started while scrypt ran still applies
+    if (gen !== auth.credentialGen()) return json(res, 401, { error: 'The password just changed. Sign in again.' });
+    if (auth.totpEnabled()) {
+      const ticket = auth.issueTicket(ip, gen);
+      if (!ticket) return json(res, 401, { error: 'The password just changed. Sign in again.' });
+      return json(res, 200, { step: 'totp', ticket });
+    }
+    return startSession(req, res, ip, 'password');
+  }
+  if (pathname === '/admin/api/auth/totp') {
+    const t = auth.takeTicket(body.ticket, ip);
+    if (!t) return json(res, 401, { error: 'That sign-in expired. Enter your password again.', restart: true });
+    if (!auth.useTotp(body.code)) {
+      t.tries += 1;
+      if (t.tries >= auth.TICKET_TRIES) auth.dropTicket(t);
+      return refuse(res, ip, 'That code is not right.');
+    }
+    auth.dropTicket(t); // used up before the session exists, so it can't be replayed
+    if (lockedOut()) return;
+    return startSession(req, res, ip, 'password+2fa');
+  }
+  return false;
+}
+
+// ---- API (session required) ------------------------------------------------
+async function api(req, res, pathname, query, ip) {
+  if ((await authRoutes(req, res, pathname, ip)) !== false) return;
+
+  const sid = auth.sessionIdFrom(req);
+  // Background polls don't count as activity, so an unattended tab still times out.
+  const sess = auth.getSession(sid, { touch: req.headers['x-ks-poll'] !== '1' });
+  if (!sess) return json(res, 401, { error: 'signed out' });
+  if (req.method === 'POST' && (!auth.originOk(req) || !auth.csrfOk(req, sess))) return json(res, 403, { error: 'CSRF check failed. Reload the page.' });
+
+  const now = db.now();
+  const extRoute = addon.findRoute(req.method, pathname);
+  if (extRoute || PRO_PATHS.has(pathname)) {
+    if (!extRoute) return json(res, 402, { error: ADDON_MSG, pro: true, addon: false });
+    if (needPro(res)) return;
+    let body = {};
+    if (req.method === 'POST') { try { body = await readBody(req); } catch { return json(res, 400, { error: 'bad body' }); } }
+    return await extRoute({ req, res, query, body, ip, now });
+  }
+  if (req.method === 'GET') {
+    if (pathname === '/admin/api/overview') return json(res, 200, overview());
+    if (pathname === '/admin/api/keys') {
+      const on = onlineSet();
+      return json(res, 200, { keys: db.listKeys().map((k) => keyRow(k, now, on)), now });
+    }
+    if (pathname === '/admin/api/catalog') {
+      const def = db.defaultProduct();
+      return json(res, 200, { products: db.listProducts().map((p) => ({ id: p.id, name: p.name, locked: !!p.locked,
+        isDefault: !!def && def.id === p.id, keys: db.listKeys({ product: p.id }).length, policies: db.listPolicies(p.id) })) });
+    }
+    if (pathname === '/admin/api/key') {
+      const s = db.keyStats(String(query.key || ''));
+      return s ? json(res, 200, Object.assign(s, { now })) : json(res, 404, { error: 'no such key' });
+    }
+    if (pathname === '/admin/api/pro') return json(res, 200, proStatus());
+    if (pathname === '/admin/api/settings') return json(res, 200, { settings: db.runtimeAll(), lastBackup: Number(db.getSetting('last_backup', 0)) || null, now });
+    if (pathname === '/admin/api/export') {
+      const what = 'keys';
+      const day = new Date().toISOString().slice(0, 10);
+      const body = csv(db.listKeys(), [['key', (k) => k.key], ['product', (k) => k.product], ['plan', (k) => k.plan], ['kind', (k) => k.kind], ['status', (k) => db.keyStatus(k, now)],
+            ['email', (k) => k.email], ['machines', (k) => k.machines_used], ['checks', (k) => k.uses], ['created', (k) => isoDate(k.created)],
+            ['expires', (k) => (k.expires == null ? 'never' : isoDate(k.expires))], ['last_seen', (k) => isoDate(k.last_seen)], ['banned', (k) => (k.banned ? 'yes' : '')], ['note', (k) => k.note]]);
+      db.log('admin_export', { ip, detail: what });
+      return send(res, 200, 'text/csv; charset=utf-8', '﻿' + body, { 'content-disposition': `attachment; filename="keystamp-${what}-${day}.csv"` });
+    }
+    if (pathname === '/admin/api/logs') return json(res, 200, { logs: db.recentLogs(Math.min(500, Number(query.n) || 200)), now });
+    if (pathname === '/admin/api/activity') {
+      const since = Number(query.since) || 0;
+      const events = db.eventsSince(since);
+      return json(res, 200, { events, now });
+    }
+    if (pathname === '/admin/api/security') {
+      return json(res, 200, {
+        totp: auth.totpEnabled(),
+        passwordChanged: auth.loadStore().passwordChanged || null,
+        sessions: auth.listSessions().map((s) => ({ current: s.idHash === sess.idHash, created: s.created, seen: s.seen, ip: s.ip, ua: s.ua })),
+        idleMinutes: auth.IDLE_MS / 60_000,
+      });
+    }
+    return json(res, 404, { error: 'not found' });
+  }
+  if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' });
+
+  let body = {}; try { body = await readBody(req, pathname === '/admin/api/bulk' ? 131_072 : 16_384); } catch { return json(res, 400, { error: 'bad body' }); }
+  // Key actions all go through src/admin-ops.js, which checks, changes and logs them.
+  const KEY_ACTIONS = {
+    '/admin/api/ban': () => [body.banned ? 'ban' : 'unban'],
+    '/admin/api/reset': () => ['reset-hwid'],
+    '/admin/api/release': () => ['release', { hwid: body.hwid }],
+    '/admin/api/extend': () => ['extend', { days: body.days }],
+    '/admin/api/lifetime': () => ['lifetime'],
+    '/admin/api/plan': () => ['plan', { plan: body.plan }],
+    '/admin/api/note': () => ['note', { note: body.note }],
+    '/admin/api/features': () => ['features', { features: body.features }],
+    '/admin/api/delete': () => ['delete'],
+  };
+  try {
+    if (pathname === '/admin/api/mint') {
+      const row = body.policy
+        ? ops.mint({ product: body.product || null, policy: String(body.policy), note: body.note || null, email: body.email || null }, { via: 'web' })
+        : ops.mint({ product: body.product || null, plan: body.plan || 'default', days: body.days ? Number(body.days) : null,
+            hwidLocked: body.lock !== false, note: body.note || null }, { via: 'web' });
+      return json(res, 200, { key: row.key, row: oneKey(row.key) });
+    }
+    if (Object.hasOwn(KEY_ACTIONS, pathname)) {
+      const [action, args] = KEY_ACTIONS[pathname]();
+      const key = String(body.key || '');
+      ops.perform(action, key, args, { via: 'web' });
+      return action === 'delete' ? json(res, 200, { ok: true }) : json(res, 200, { ok: true, key: oneKey(key) });
+    }
+  } catch (e) {
+    if (e instanceof ops.AdminError) return json(res, e.status, { error: e.message });
+    throw e;
+  }
+
+  // Many keys at once. Each one goes through the same checks and log line as a single action.
+  if (pathname === '/admin/api/bulk') {
+    const BULK = { ban: 'ban', unban: 'unban', extend: 'extend', delete: 'delete', reset: 'reset-hwid' };
+    const action = Object.hasOwn(BULK, body.action) ? BULK[body.action] : null;
+    const keys = Array.isArray(body.keys) ? [...new Set(body.keys.map(String))].slice(0, 2000) : [];
+    if (!action || !keys.length) return json(res, 400, { error: 'Pick an action and at least one key.' });
+    const args = action === 'extend' ? { days: body.days } : {};
+    let ok = 0; const failed = [];
+    for (const key of keys) {
+      try { ops.perform(action, key, args, { via: 'web bulk' }); ok++; }
+      catch (e) {
+        if (!(e instanceof ops.AdminError)) throw e;
+        if (e.status === 400) return json(res, 400, { error: e.message, field: 'days' }); // same bad input for every key
+        failed.push({ key, error: e.message });
+      }
+    }
+    return json(res, 200, { ok, failed });
+  }
+
+  try {
+    switch (pathname) {
+      case '/admin/api/product-create': {
+        const p = db.createProduct({ id: body.id, name: body.name || null, keyPrefix: body.prefix || null });
+        db.log('admin_product_create', { product: p.id, ip, detail: 'web' });
+        return json(res, 200, { ok: true, product: p.id });
+      }
+      case '/admin/api/product-rename':
+        if (!db.getProduct(String(body.product))) return json(res, 404, { error: 'No such app.' });
+        db.renameProduct(String(body.product), body.name);
+        db.log('admin_product_rename', { product: String(body.product), ip, detail: String(body.name).slice(0, 80) });
+        return json(res, 200, { ok: true });
+      case '/admin/api/product-default':
+        db.setDefaultProduct(String(body.product));
+        db.log('admin_product_default', { product: String(body.product), ip, detail: 'web' });
+        return json(res, 200, { ok: true });
+      case '/admin/api/policy-save': {
+        const product = String(body.product || '');
+        const pol = db.createPolicy(product, {
+          name: body.name, kind: body.kind, days: body.days === '' || body.days == null ? null : Number(body.days),
+          maxMachines: Number(body.maxMachines), maxConcurrent: Number(body.maxConcurrent) || 0,
+          features: body.features || [], offlineDays: Number(body.offlineDays) || 0,
+        });
+        db.log('admin_policy_save', { product, ip, detail: pol.name });
+        return json(res, 200, { ok: true, policy: pol });
+      }
+      case '/admin/api/policy-delete': {
+        const n = db.deletePolicy(String(body.product), String(body.name));
+        if (!n) return json(res, 404, { error: 'No such plan.' });
+        db.log('admin_policy_delete', { product: String(body.product), ip, detail: String(body.name) });
+        return json(res, 200, { ok: true });
+      }
+      case '/admin/api/pro': {
+        const r = pro.install(body.license);
+        if (!r.ok) return json(res, 400, { error: r.reason, field: 'license' });
+        db.log('admin_pro_installed', { ip, detail: `${r.info.id} ${r.info.email}`.slice(0, 120) });
+        return json(res, 200, proStatus());
+      }
+      case '/admin/api/pro/remove':
+        pro.remove();
+        db.log('admin_pro_removed', { ip, detail: 'web' });
+        return json(res, 200, proStatus());
+      case '/admin/api/settings': {
+        if (Object.keys(body.settings || {}).some((k) => db.runtimeSpec(k) && db.runtimeSpec(k).pro) && needPro(res)) return;
+        const saved = {};
+        for (const [k, v] of Object.entries(body.settings || {})) {
+          try { saved[k] = db.setRuntime(k, v); } catch (e) { return json(res, 400, { error: e.message, field: k }); }
+        }
+        db.log('admin_settings', { ip, detail: Object.keys(saved).join(', ').slice(0, 200) });
+        return json(res, 200, { ok: true, settings: db.runtimeAll() });
+      }
+    }
+  } catch (e) {
+    if (e instanceof Error && /^(product|policy|no such|a (trial|subscription)|kind must|name required)/i.test(e.message)) return json(res, 400, { error: e.message });
+    throw e;
+  }
+
+  switch (pathname) {
+    case '/admin/api/product-lock':
+      db.setProductLocked(String(body.product), !!body.on);
+      db.log('admin_product_lock', { product: String(body.product), ip, detail: body.on ? 'LOCKED' : 'unlocked' });
+      return json(res, 200, { ok: true });
+    case '/admin/api/lockdown': {
+      const on = !!body.on;
+      db.setSetting('lockdown', on ? '1' : '0');
+      db.setSetting('lockdown_changed', String(db.now()));
+      db.log('admin_lockdown', { ip, detail: on ? 'ENABLED - all logins refused' : 'disabled' });
+      return json(res, 200, { lockdown: on });
+    }
+  }
+
+  // Credential changes: re-check the password even inside a session.
+  const recheck = async () => {
+    if (await auth.verifyPassword(body.password)) return true;
+    const locked = auth.noteFail(ip);
+    db.log('admin_reauth_fail', { ip, detail: locked ? 'web, locked out' : 'web' });
+    json(res, 401, { error: 'Wrong password.', field: 'password' });
+    return false;
+  };
+  if (auth.throttleState(ip).locked) return json(res, 429, { error: 'Too many wrong passwords. Wait a few minutes.' });
+
+  switch (pathname) {
+    case '/admin/api/security/password': {
+      if (!(await recheck())) return;
+      const problem = auth.passwordProblem(body.next);
+      if (problem) return json(res, 400, { error: problem, field: 'next' });
+      await auth.setPassword(body.next);
+      auth.destroyAllSessions(sess.idHash);
+      db.log('admin_password_set', { ip, detail: 'web change; other sessions signed out' });
+      return json(res, 200, { ok: true });
+    }
+    case '/admin/api/security/totp/start': {
+      if (auth.totpEnabled()) return json(res, 409, { error: '2FA is already on. Turn it off first (that needs a current code), then set it up again.' });
+      if (!(await recheck())) return;
+      sess.pendingTotp = auth.newTotpSecret();
+      return json(res, 200, { secret: sess.pendingTotp, uri: auth.otpauthUri(sess.pendingTotp) });
+    }
+    case '/admin/api/security/totp/enable': {
+      if (!sess.pendingTotp) return json(res, 400, { error: 'Start 2FA setup again.' });
+      if (auth.totpEnabled()) { delete sess.pendingTotp; return json(res, 409, { error: '2FA is already on. Turn it off first, then set it up again.' }); }
+      if (!auth.enableTotp(sess.pendingTotp, body.code)) return json(res, 400, { error: 'That code is not right. Check the time on your phone and try the next code.', field: 'code' });
+      delete sess.pendingTotp;
+      db.log('admin_2fa_on', { ip, detail: 'web' });
+      return json(res, 200, { ok: true });
+    }
+    case '/admin/api/security/totp/disable': {
+      if (!(await recheck())) return;
+      if (!auth.useTotp(body.code)) return json(res, 400, { error: 'That code is not right.', field: 'code' });
+      auth.disableTotp();
+      db.log('admin_2fa_off', { ip, detail: 'web' });
+      return json(res, 200, { ok: true });
+    }
+    case '/admin/api/backup': {
+      if (!(await recheck())) return;
+      // A private (0700) directory made before anything is written, so no other local account can
+      // open the copy while it exists.
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keystamp-backup-'));
+      const tmp = path.join(dir, 'backup.db');
+      try {
+        await db.backupTo(tmp);
+        const buf = fs.readFileSync(tmp);
+        db.setSetting('last_backup', db.now());
+        db.log('admin_backup', { ip, detail: `web, ${buf.length} bytes` });
+        return send(res, 200, 'application/vnd.sqlite3', buf, { 'content-disposition': `attachment; filename="keystamp-backup-${new Date().toISOString().slice(0, 10)}.db"` });
+      } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }
+    case '/admin/api/security/signout-others':
+      auth.destroyAllSessions(sess.idHash);
+      db.log('admin_signout_others', { ip, detail: 'web' });
+      return json(res, 200, { ok: true });
+    case '/admin/api/token/rotate': {
+      if (adminToken.fromEnv()) return json(res, 409, { error: 'The admin token comes from the KEYSTAMP_ADMIN_TOKEN setting, which overrides the token file. Change that setting (everywhere the server runs) and restart instead.' });
+      if (!(await recheck())) return;
+      TOKEN = adminToken.rotate();
+      db.log('admin_token_rotate', { ip, detail: 'web' });
+      return json(res, 200, { token: TOKEN });
+    }
+  }
+  return json(res, 404, { error: 'not found' });
+}
+
+// ---- server ----------------------------------------------------------------
+const server = http.createServer(async (req, res) => {
+  // Behind `tailscale serve`, everyone arrives from 127.0.0.1; the tunnel's header says who it really is,
+  // so one person's wrong passwords don't lock everyone else out.
+  const ip = clientIp(req, cfg.trustProxy);
+  let u; try { u = new URL(req.url, 'http://localhost'); } catch { return send(res, 400, 'text/plain', 'bad request'); }
+  try {
+    const asset = req.method === 'GET' && Object.hasOwn(ASSETS, u.pathname) && ASSETS[u.pathname];
+    if (asset) return send(res, 200, asset.type, asset.body);
+    if (u.pathname.startsWith('/admin/api/')) return await api(req, res, u.pathname, Object.fromEntries(u.searchParams), ip);
+    send(res, 404, 'text/plain', 'not found');
+  } catch (e) {
+    console.error('[webadmin]', e && e.message);
+    if (!res.headersSent) json(res, 500, { error: 'server error' });
+  }
+});
+
+if (require.main === module) {
+  db.open();
+  server.listen(cfg.adminPort, cfg.adminHost, () => {
+    console.log(`${cfg.BRAND} web admin on http://${cfg.adminHost}:${cfg.adminPort}  (localhost only - reach via tailnet or ssh -L)`);
+    if (!auth.isSetUp()) console.log(`First visit: paste the admin token (${cfg.env('ADMIN_TOKEN', null) ? 'KEYSTAMP_ADMIN_TOKEN' : adminToken.tokenFile()}) and choose a password.`);
+    console.log('Keep this port OFF `tailscale funnel`. Use `tailscale serve` or an SSH tunnel.');
+  });
+}
+
+module.exports = { server };

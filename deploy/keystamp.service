@@ -1,0 +1,25 @@
+# systemd unit for the Keystamp license server. Copy to /etc/systemd/system/keystamp.service on the Pi,
+# edit User= and the two paths if you didn't put the project at /home/pi/keystamp, then:
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now keystamp
+[Unit]
+Description=Keystamp license server
+After=network.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/keystamp
+ExecStart=/usr/bin/node src/server.js
+# Listen only on localhost; the Tailscale Funnel (or Cloudflare Tunnel) is the only way in.
+Environment=PORT=8787
+Environment=HOST=127.0.0.1
+# Only tunnels on this machine can connect, so believe their X-Forwarded-For (src/client-ip.js).
+Environment=KEYSTAMP_TRUST_PROXY=1
+Restart=always
+RestartSec=3
+# Keep data/keys on the working dir by default; override with KEYSTAMP_DB / KEYSTAMP_KEYS (old UNITY_* names still work) if you
+# move them to a persistent disk.
+
+[Install]
+WantedBy=multi-user.target

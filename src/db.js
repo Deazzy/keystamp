@@ -1,0 +1,813 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const Database = require('better-sqlite3');
+const cfg = require('./config');
+const kc = require('./crypto');
+const rules = require('./licensing');
+const { now, parseFeatures, keyKind, keyStatus, seatLimit, activeWindowSec } = rules;
+
+let db = null;
+
+function open() {
+  if (db) return db;
+  fs.mkdirSync(path.dirname(cfg.dbPath), { recursive: true, mode: 0o700 });
+  precreatePrivate(cfg.dbPath);
+  db = new Database(cfg.dbPath);
+  db.pragma('journal_mode = WAL');
+  migrate();
+  lockDown(cfg.dbPath);
+  return db;
+}
+
+// Create the database file owner-only BEFORE SQLite opens it, so there is no moment where another
+// local account could open it and keep reading after the later chmod. SQLite gives the -wal and
+// -shm files the same mode as the main file. Fails startup if the mode can't be set.
+function precreatePrivate(file) {
+  if (process.platform === 'win32' || file === ':memory:' || String(file).startsWith('file:')) return;
+  const fd = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_CREAT, 0o600);
+  try { fs.fchmodSync(fd, 0o600); } finally { fs.closeSync(fd); }
+}
+
+// The database holds every license key, customer email, machine ID and IP address. Make it (and
+// SQLite's -wal/-shm side files) readable by the server's own user only. No-op on Windows.
+function lockDown(file) {
+  for (const f of [file, file + '-wal', file + '-shm']) {
+    try { fs.chmodSync(f, 0o600); } catch { /* missing side file or unsupported FS */ }
+  }
+  // Same for keys/ (signing keys, secret K, admin token) on installs made before this was added.
+  try { fs.chmodSync(cfg.keysDir, 0o700); } catch { /* not created yet */ }
+}
+
+function close() { if (db) { db.close(); db = null; stmts.clear(); } }
+
+// Every query goes through q(sql): it opens the database the first time it's needed, and keeps
+// each prepared statement so the same SQL is only compiled once.
+const stmts = new Map();
+function q(sql) {
+  let st = stmts.get(sql);
+  if (!st) { st = open().prepare(sql); stmts.set(sql, st); }
+  return st;
+}
+
+// ---- schema ----------------------------------------------------------------
+// products  one row per app being licensed (its own signing key, secret K, key prefix)
+// keys      license keys; each belongs to exactly one product
+// machines  which machines (HWIDs) a key has been activated on - the "seats" it uses
+// sessions  one-time login challenges
+// logs      every license/heartbeat event
+// settings  small key/value store (global lockdown, default product)
+
+function migrate() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS products (
+      id          TEXT PRIMARY KEY,                -- short slug used in URLs: /v1/products/<id>/...
+      name        TEXT    NOT NULL,
+      key_prefix  TEXT    NOT NULL,                -- keys look like PREFIX-XXXXX-XXXXX-XXXXX-XXXXX
+      keys_dir    TEXT    NOT NULL DEFAULT '',     -- folder under keys/ ('' = keys/ itself, legacy)
+      seal_magic  TEXT    NOT NULL,                -- tag constant for the sealed-blob format
+      epoch       INTEGER NOT NULL DEFAULT 1,      -- bumped on every secret rotation
+      locked      INTEGER NOT NULL DEFAULT 0,      -- per-product kill switch
+      created     INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS keys (
+      key         TEXT PRIMARY KEY,
+      plan        TEXT    NOT NULL DEFAULT 'default',
+      created     INTEGER NOT NULL,
+      expires     INTEGER,                       -- unix sec; NULL = lifetime
+      hwid        TEXT,                          -- first machine bound (kept for the dashboards)
+      hwid_locked INTEGER NOT NULL DEFAULT 1,    -- legacy flag; max_machines supersedes it
+      banned      INTEGER NOT NULL DEFAULT 0,
+      note        TEXT,
+      uses        INTEGER NOT NULL DEFAULT 0,
+      last_seen   INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS machines (
+      key        TEXT NOT NULL,
+      hwid       TEXT NOT NULL,
+      first_seen INTEGER NOT NULL,
+      last_seen  INTEGER,
+      PRIMARY KEY (key, hwid)
+    );
+    CREATE TABLE IF NOT EXISTS sessions (
+      id        TEXT PRIMARY KEY,
+      challenge TEXT    NOT NULL,
+      nonce     TEXT,                          -- client-chosen freshness, echoed signed (anti-replay)
+      created   INTEGER NOT NULL,
+      expires   INTEGER NOT NULL,
+      used      INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS logs (
+      id     INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts     INTEGER NOT NULL,
+      event  TEXT    NOT NULL,
+      key    TEXT,
+      hwid   TEXT,
+      ip     TEXT,
+      detail TEXT
+    );
+    CREATE TABLE IF NOT EXISTS settings (
+      k TEXT PRIMARY KEY,
+      v TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_logs_ts ON logs(ts);
+    CREATE INDEX IF NOT EXISTS idx_logs_key ON logs(key);
+    CREATE INDEX IF NOT EXISTS idx_logs_event_ip ON logs(event, ip, ts);
+  `);
+  // additive migrations for databases created before a column existed
+  addColumnIfMissing('sessions', 'nonce', 'TEXT');
+  addColumnIfMissing('sessions', 'product', 'TEXT');
+  addColumnIfMissing('keys', 'product', 'TEXT');
+  addColumnIfMissing('keys', 'max_machines', 'INTEGER'); // NULL = derive from hwid_locked; 0 = unlimited
+  addColumnIfMissing('logs', 'product', 'TEXT');
+  // Phase 2: licensing models, floating seats, billing
+  addColumnIfMissing('keys', 'policy', 'TEXT');            // name of the policy it was minted from
+  addColumnIfMissing('keys', 'kind', 'TEXT');              // perpetual | subscription | trial
+  addColumnIfMissing('keys', 'features', 'TEXT');          // JSON array of feature flags
+  addColumnIfMissing('keys', 'max_concurrent', 'INTEGER'); // floating seats: machines running at once (0 = no limit)
+  addColumnIfMissing('keys', 'offline_days', 'INTEGER');   // how long an offline license file may last (0 = not allowed)
+  addColumnIfMissing('keys', 'email', 'TEXT');             // customer email (from checkout)
+  addColumnIfMissing('keys', 'order_ref', 'TEXT');         // e.g. Stripe checkout session id
+  addColumnIfMissing('keys', 'payment_ref', 'TEXT');       // e.g. Stripe payment intent id
+  addColumnIfMissing('keys', 'subscription_ref', 'TEXT');  // e.g. Stripe subscription id
+  addColumnIfMissing('keys', 'ban_source', 'TEXT');        // who banned it: 'admin', 'refund' or 'dispute' (NULL on old rows = admin)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS policies (
+      product        TEXT    NOT NULL,
+      name           TEXT    NOT NULL,             -- e.g. trial, pro-yearly, team-floating, lifetime
+      kind           TEXT    NOT NULL DEFAULT 'perpetual',
+      days           INTEGER,                      -- validity length; NULL = never expires
+      max_machines   INTEGER NOT NULL DEFAULT 1,   -- 0 = unlimited
+      max_concurrent INTEGER NOT NULL DEFAULT 0,   -- 0 = no limit on machines running at once
+      features       TEXT    NOT NULL DEFAULT '[]',
+      offline_days   INTEGER NOT NULL DEFAULT 0,
+      created        INTEGER NOT NULL,
+      PRIMARY KEY (product, name)
+    );
+    CREATE TABLE IF NOT EXISTS trials (
+      product TEXT NOT NULL,
+      hwid    TEXT NOT NULL,
+      key     TEXT NOT NULL,
+      created INTEGER NOT NULL,
+      PRIMARY KEY (product, hwid)
+    );
+    CREATE TABLE IF NOT EXISTS webhook_events (
+      id       TEXT PRIMARY KEY,
+      source   TEXT NOT NULL,
+      type     TEXT,
+      received INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS subscriptions (
+      ref        TEXT PRIMARY KEY,
+      period_end INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_keys_sub ON keys(subscription_ref);
+    CREATE INDEX IF NOT EXISTS idx_keys_order ON keys(order_ref);
+    CREATE INDEX IF NOT EXISTS idx_keys_payment ON keys(payment_ref);
+  `);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_keys_product ON keys(product)');
+  // Self-service seat releases, for the monthly limit. They used to be counted from the logs,
+  // which meant clearing old logs would quietly reset everyone's limit.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS releases (key TEXT NOT NULL, ts INTEGER NOT NULL);
+    -- Money events from the payment webhooks, for the Sales page. amount is in the currency's
+    -- smallest unit (cents) and negative for refunds and chargebacks.
+    CREATE TABLE IF NOT EXISTS sales (
+      id       INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts       INTEGER NOT NULL,
+      kind     TEXT    NOT NULL,             -- sale | renewal | refund | dispute
+      amount   INTEGER NOT NULL,
+      currency TEXT    NOT NULL,
+      product  TEXT,
+      key      TEXT,
+      email    TEXT,
+      ref      TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_sales_ts ON sales(ts);
+    CREATE INDEX IF NOT EXISTS idx_releases_key ON releases(key, ts);
+  `);
+  if (db.prepare('SELECT COUNT(*) c FROM releases').get().c === 0) {
+    db.prepare(`INSERT INTO releases (key, ts) SELECT key, ts FROM logs
+                WHERE event = 'machine_released' AND key IS NOT NULL AND ts >= ?`).run(now() - 30 * 86_400);
+  }
+  adoptLegacyInstall();
+  // The machines table is the only record of which machines use a key. keys.hwid is an old copy
+  // of the first one; adoptLegacyInstall already moved it into machines, so empty it once.
+  if (getSetting('seats_in_machines_only') !== '1') {
+    db.prepare('UPDATE keys SET hwid = NULL').run();
+    setSetting('seats_in_machines_only', '1');
+  }
+}
+
+function addColumnIfMissing(table, col, decl) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${decl}`);
+}
+
+// Upgrading a single-app install (from before products existed): its keys already live in keys/ and its
+// license keys have no product. Wrap all of that into product #1 so nothing changes for the
+// client that is already shipped: same signing key, same secret, same seal format, same routes.
+function adoptLegacyInstall() {
+  if (getSetting('legacy_adopted') === '1') return;
+  const hasProducts = db.prepare('SELECT COUNT(*) c FROM products').get().c > 0;
+  const orphanKeys = db.prepare('SELECT COUNT(*) c FROM keys WHERE product IS NULL').get().c;
+  const legacyKeyFiles = kc.keysExist({ keys_dir: '' });
+  if (!hasProducts && (orphanKeys > 0 || legacyKeyFiles)) {
+    const id = slug(cfg.legacyAppName) || 'app';
+    db.prepare(`INSERT INTO products (id, name, key_prefix, keys_dir, seal_magic, epoch, created)
+                VALUES (?,?,?,?,?,?,?)`)
+      .run(id, cfg.legacyAppName, id.toUpperCase(), '', kc.LEGACY_SEAL_MAGIC, cfg.epochOverride || 1, now());
+    setSetting('default_product', id);
+  }
+  const def = getSetting('default_product');
+  if (def) {
+    db.prepare('UPDATE keys SET product = ? WHERE product IS NULL').run(def);
+    db.prepare('UPDATE logs SET product = ? WHERE product IS NULL').run(def);
+  }
+  // Keys bound to a machine before seats existed: record that machine as their first seat.
+  db.prepare(`INSERT OR IGNORE INTO machines (key, hwid, first_seen, last_seen)
+              SELECT key, hwid, created, last_seen FROM keys WHERE hwid IS NOT NULL`).run();
+  setSetting('legacy_adopted', '1');
+}
+
+function slug(s) { return String(s || '').toLowerCase().replaceAll(/[^a-z0-9_]+/g, '_').replaceAll(/^_+|_+$/g, '').slice(0, 32); }
+
+// ---- products --------------------------------------------------------------
+
+const PRODUCT_ID_RE = /^[a-z][a-z0-9_]{1,31}$/;
+
+function getProduct(id) {
+  return q('SELECT * FROM products WHERE id = ?').get(String(id || '')) || null;
+}
+
+function listProducts() {
+  return q('SELECT * FROM products ORDER BY created').all();
+}
+
+// The product the old /api/* routes serve (the original app). Falls back to the only product.
+function defaultProduct() {
+  const id = getSetting('default_product');
+  if (id) { const p = getProduct(id); if (p) return p; }
+  const all = listProducts();
+  return all.length === 1 ? all[0] : null;
+}
+
+function setDefaultProduct(id) {
+  if (!getProduct(id)) throw new Error('no such product: ' + id);
+  setSetting('default_product', id);
+}
+
+// Creates the product row AND its key material (keys/<id>/), and writes its public-key header.
+function createProduct({ id, name = null, keyPrefix = null } = {}) {
+  id = String(id || '').trim().toLowerCase();
+  if (!PRODUCT_ID_RE.test(id)) throw new Error('product id must be 2-32 chars: a-z, 0-9, _ , starting with a letter');
+  if (getProduct(id)) throw new Error('product already exists: ' + id);
+  const prefix = String(keyPrefix || id).toUpperCase().replaceAll(/[^A-Z0-9]/g, '').slice(0, 12) || 'KEY';
+  const row = { id, name: name || id, key_prefix: prefix, keys_dir: id, seal_magic: kc.DEFAULT_SEAL_MAGIC, epoch: 1 };
+  kc.genKeys(row, false);
+  q(`INSERT INTO products (id, name, key_prefix, keys_dir, seal_magic, epoch, created)
+              VALUES (@id, @name, @key_prefix, @keys_dir, @seal_magic, @epoch, @created)`)
+    .run({ ...row, created: now() });
+  if (!getSetting('default_product')) setSetting('default_product', id);
+  return getProduct(id);
+}
+
+// The epoch the client sees. The original product honours the old UNITY_EPOCH / KEYSTAMP_EPOCH
+// env var if it is set, so an existing systemd unit keeps working.
+function productEpoch(p) {
+  if (!p.keys_dir && cfg.epochOverride != null) return cfg.epochOverride;
+  return p.epoch;
+}
+
+function bumpEpoch(id) {
+  q('UPDATE products SET epoch = epoch + 1 WHERE id = ?').run(id);
+  return getProduct(id);
+}
+
+function setProductLocked(id, locked) {
+  return q('UPDATE products SET locked = ? WHERE id = ?').run(locked ? 1 : 0, id).changes;
+}
+
+// ---- policies (licensing models) ------------------------------------------
+// A policy is a template for keys: "trial = 14 days, 1 machine", "pro-yearly = subscription,
+// 365 days, 2 machines, features [export, sync]", "team = floating, 5 running at once".
+// Minting from a policy copies its values onto the key, so editing a policy later never
+// silently changes licenses you already sold.
+
+const KINDS = ['perpetual', 'subscription', 'trial'];
+
+
+function createPolicy(product, { name, kind = 'perpetual', days = null, maxMachines = 1, maxConcurrent = 0, features = [], offlineDays = 0 } = {}) {
+  if (!getProduct(product)) throw new Error('no such product: ' + product);
+  name = String(name || '').trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(name)) throw new Error('policy name: 1-32 chars of a-z 0-9 _ -');
+  if (!KINDS.includes(kind)) throw new Error('kind must be one of ' + KINDS.join(', '));
+  if ((kind === 'trial' || kind === 'subscription') && !(Number(days) > 0)) throw new Error(`a ${kind} policy needs --days`);
+  q(`INSERT INTO policies (product, name, kind, days, max_machines, max_concurrent, features, offline_days, created)
+              VALUES (?,?,?,?,?,?,?,?,?)
+              ON CONFLICT(product, name) DO UPDATE SET kind=excluded.kind, days=excluded.days,
+                max_machines=excluded.max_machines, max_concurrent=excluded.max_concurrent,
+                features=excluded.features, offline_days=excluded.offline_days`)
+    .run(product, name, kind, days == null ? null : Number(days), Math.max(0, Number(maxMachines) || 0),
+         Math.max(0, Number(maxConcurrent) || 0), JSON.stringify(parseFeatures(features)), Math.max(0, Number(offlineDays) || 0), now());
+  return getPolicy(product, name);
+}
+
+function getPolicy(product, name) {
+  const r = q('SELECT * FROM policies WHERE product = ? AND name = ?').get(product, String(name || '').toLowerCase());
+  return r ? { ...r, features: parseFeatures(r.features) } : null;
+}
+
+function listPolicies(product = null) {
+  const rows = product ? q('SELECT * FROM policies WHERE product = ? ORDER BY created').all(product)
+                       : q('SELECT * FROM policies ORDER BY product, created').all();
+  return rows.map((r) => ({ ...r, features: parseFeatures(r.features) }));
+}
+
+function deletePolicy(product, name) {
+  return q('DELETE FROM policies WHERE product = ? AND name = ?').run(product, name).changes;
+}
+
+// ---- sessions (one-time challenge) ----------------------------------------
+
+function createSession(product, nonce = null) {
+  const id = crypto.randomBytes(16).toString('hex');
+  const challenge = crypto.randomBytes(32).toString('base64');
+  const t = now();
+  q('INSERT INTO sessions (id, challenge, nonce, product, created, expires, used) VALUES (?,?,?,?,?,?,0)')
+    .run(id, challenge, nonce, product.id, t, t + cfg.sessionTtlSec);
+  return { id, challenge };
+}
+
+// Atomically verify + consume a session. Returns the session's { nonce, challenge }
+// exactly once, and only if it belongs to this product, the challenge matches and it has
+// not expired; else null.
+function consumeSession(product, id, challenge) {
+  const tx = open().transaction(() => {
+    const row = q('SELECT * FROM sessions WHERE id = ?').get(id);
+    if (!row) return null;
+    if (row.used) return null;
+    if (row.expires < now()) return null;
+    if (row.challenge !== challenge) return null;
+    if ((row.product || product.id) !== product.id) return null;
+    q('UPDATE sessions SET used = 1 WHERE id = ?').run(id);
+    return { nonce: row.nonce, challenge: row.challenge };
+  });
+  return tx();
+}
+
+function sweepSessions() {
+  q('DELETE FROM sessions WHERE expires < ?').run(now() - 3600);
+  q('DELETE FROM releases WHERE ts < ?').run(now() - 31 * 86_400);
+  forgetOldIps();
+}
+
+// Erases IP addresses older than KEYSTAMP_IP_RETENTION_DAYS from the event log. The stored data
+// isn't encrypted, so keeping less is the simplest protection. Returns how many rows changed.
+function forgetOldIps(days = runtime('ipRetentionDays')) {
+  if (!(days > 0)) return 0;
+  return q('UPDATE logs SET ip = NULL WHERE ip IS NOT NULL AND ts < ?').run(now() - days * 86_400).changes;
+}
+
+// ---- keys + seats ----------------------------------------------------------
+
+function getKey(key) {
+  return q('SELECT * FROM keys WHERE key = ?').get(key);
+}
+
+function machinesOf(key) {
+  return q('SELECT hwid, first_seen, last_seen FROM machines WHERE key = ? ORDER BY first_seen').all(key);
+}
+
+// Other machines on this key that are running right now.
+function runningOthers(key, hwid) {
+  return q('SELECT COUNT(*) c FROM machines WHERE key = ? AND hwid <> ? AND last_seen IS NOT NULL AND last_seen >= ?')
+    .get(key, hwid, now() - activeWindowSec()).c;
+}
+
+function seatsUsed(key) {
+  return q('SELECT COUNT(*) c FROM machines WHERE key = ?').get(key).c;
+}
+
+// The full license decision for a fresh login: gather the facts, let licensing.js decide,
+// then write what it decided. Activates a new machine if a seat is free.
+// Returns { ok, reason, plan, expires, kind, features, seats, seats_used, concurrent }.
+function evaluateKey(product, key, hwid) {
+  return open().transaction(() => {
+    const t = now();
+    const row = q('SELECT * FROM keys WHERE key = ?').get(key);
+    const known = !!(row && q('SELECT 1 FROM machines WHERE key = ? AND hwid = ?').get(key, hwid));
+    let used = row ? seatsUsed(key) : 0;
+    const d = rules.decideLogin({ row, productId: product.id, known, seatsUsed: used,
+                                   running: row ? runningOthers(key, hwid) : 0, at: t });
+    if (!d.ok) return d;
+    if (d.activate) {
+      q('INSERT INTO machines (key, hwid, first_seen, last_seen) VALUES (?,?,?,?)').run(key, hwid, t, t);
+      used++;
+    } else {
+      q('UPDATE machines SET last_seen = ? WHERE key = ? AND hwid = ?').run(t, key, hwid);
+    }
+    q('UPDATE keys SET uses = uses + 1, last_seen = ? WHERE key = ?').run(t, key);
+    return rules.grantOf(row, { seats: d.limit, seats_used: used, concurrent: d.conc });
+  })();
+}
+
+// A lightweight re-check for heartbeats. It never activates a new machine and doesn't bump
+// the use counter (a heartbeat is not a fresh login).
+function heartbeatCheck(product, key, hwid) {
+  const t = now();
+  const row = q('SELECT * FROM keys WHERE key = ?').get(key);
+  const machine = row ? q('SELECT last_seen FROM machines WHERE key = ? AND hwid = ?').get(key, hwid) || null : null;
+  const d = rules.decideHeartbeat({ row, productId: product.id, machine,
+                                    seatsUsed: row ? seatsUsed(key) : 0,
+                                    running: row ? runningOthers(key, hwid) : 0, at: t });
+  if (!d.ok) return d;
+  q('UPDATE keys SET last_seen = ? WHERE key = ?').run(t, key);
+  q('UPDATE machines SET last_seen = ? WHERE key = ? AND hwid = ?').run(t, key, hwid);
+  return rules.grantOf(row);
+}
+
+// The app is closing (or the user moves it to another PC): give the seat back.
+function deactivate(product, key, hwid, via = 'app') {
+  return transaction(() => deactivateNow(product, key, hwid, via));
+}
+function deactivateNow(product, key, hwid, via) {
+  const row = getKey(key);
+  const known = !!(row && q('SELECT 1 FROM machines WHERE key = ? AND hwid = ?').get(key, hwid));
+  const releasesLast30d = row ? q('SELECT COUNT(*) c FROM releases WHERE key = ? AND ts >= ?').get(key, now() - 30 * 86_400).c : 0;
+  const d = rules.decideDeactivate({ row, productId: product.id, known, releasesLast30d });
+  if (!d.ok) return d;
+  if (d.released === 'running_slot') {
+    q('UPDATE machines SET last_seen = NULL WHERE key = ? AND hwid = ?').run(key, hwid);
+  } else {
+    releaseMachine(key, hwid);
+    q('INSERT INTO releases (key, ts) VALUES (?, ?)').run(key, now());
+    log('machine_released', { key, hwid, detail: via, product: product.id });
+  }
+  return d;
+}
+
+// ---- trials ----------------------------------------------------------------
+// One free trial per machine per product. Asking again returns the same (possibly expired) key,
+// so reinstalling the app doesn't restart the clock.
+// Loopback means "came through a tunnel we can't see past" (KEYSTAMP_TRUST_PROXY is off), so
+// every visitor shares that address. Capping it would block everyone, so it isn't capped.
+const UNCOUNTABLE_IPS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1', '']);
+
+function startTrial(product, hwid, policyName = null, ip = null, maxPerIpPerDay = runtime('trialsPerIpPerDay')) {
+  // One transaction, so a failure can never leave a minted trial key with no trials row.
+  return open().transaction(() => {
+    const existing = q('SELECT key FROM trials WHERE product = ? AND hwid = ?').get(product.id, hwid);
+    if (existing) return { ok: true, key: existing.key, existing: true };
+    // A new machine ID is free to make up, so without this one person could take endless trials.
+    if (ip && maxPerIpPerDay > 0 && !UNCOUNTABLE_IPS.has(ip)) {
+      const recent = q(`SELECT COUNT(*) AS n FROM logs WHERE event = 'trial_start' AND product = ? AND ip = ? AND ts >= ?`)
+        .get(product.id, ip, now() - 86_400).n;
+      if (recent >= maxPerIpPerDay) return { ok: false, reason: 'trial_limit' };
+    }
+    const pol = policyName ? getPolicy(product.id, policyName)
+                           : listPolicies(product.id).find((p) => p.kind === 'trial');
+    if (!pol || pol.kind !== 'trial') return { ok: false, reason: 'no_trial' };
+    const row = mintKey({ product: product.id, policy: pol.name, note: 'self-serve trial' });
+    q('INSERT INTO trials (product, hwid, key, created) VALUES (?,?,?,?)').run(product.id, hwid, row.key, now());
+    // Logged inside the transaction so the count above always sees every trial handed out.
+    log('trial_start', { key: row.key, hwid, ip, product: product.id });
+    return { ok: true, key: row.key, existing: false };
+  })();
+}
+
+// ---- billing helpers (used by the payment webhooks) ------------------------
+
+function findKeyBy(field, value) {
+  if (!['order_ref', 'payment_ref', 'subscription_ref'].includes(field) || !value) return [];
+  return q(`SELECT * FROM keys WHERE ${field} = ?`).all(String(value));
+}
+
+function setBilling(key, { email, orderRef, paymentRef, subscriptionRef } = {}) {
+  q(`UPDATE keys SET email = COALESCE(?, email), order_ref = COALESCE(?, order_ref),
+              payment_ref = COALESCE(?, payment_ref), subscription_ref = COALESCE(?, subscription_ref) WHERE key = ?`)
+    .run(email || null, orderRef || null, paymentRef || null, subscriptionRef || null, key);
+}
+
+function setExpires(key, unixSec) {
+  return q('UPDATE keys SET expires = ? WHERE key = ?').run(unixSec, key).changes;
+}
+
+// Returns true the first time an event id is seen, false for a retry/duplicate.
+function firstTimeEvent(source, id, type) {
+  return q('INSERT OR IGNORE INTO webhook_events (id, source, type, received) VALUES (?,?,?,?)')
+    .run(`${source}:${id}`, source, type || null, now()).changes === 1;
+}
+
+function forgetEvent(source, id) {
+  q('DELETE FROM webhook_events WHERE id = ?').run(`${source}:${id}`);
+}
+
+function rememberPeriodEnd(ref, periodEnd) {
+  q('INSERT INTO subscriptions (ref, period_end) VALUES (?, ?) ON CONFLICT(ref) DO UPDATE SET period_end = MAX(period_end, excluded.period_end)')
+    .run(ref, periodEnd);
+}
+function periodEndOf(ref) {
+  const r = q('SELECT period_end FROM subscriptions WHERE ref = ?').get(ref);
+  return r ? r.period_end : null;
+}
+
+// ---- admin operations ------------------------------------------------------
+
+// Mint a key. With `policy`, the policy supplies kind, length, seats, floating limit and
+// features (explicit arguments still win). Without one it works like before: maxMachines
+// (0 = unlimited), or the old hwidLocked flag (locked = 1 machine, unlocked = unlimited).
+function mintKey({ product = null, policy = null, plan = null, days, key = null, hwidLocked = true, maxMachines = null,
+                   maxConcurrent = null, features = null, kind = null, offlineDays = null, note = null, email = null } = {}) {
+  const p = product ? getProduct(product) : defaultProduct();
+  if (!p) throw new Error(product ? 'no such product: ' + product : 'no product yet - create one with: npm run admin -- product create <id>');
+  let pol = null;
+  if (policy) {
+    pol = getPolicy(p.id, policy);
+    if (!pol) throw new Error(`no policy "${policy}" on product ${p.id}`);
+  }
+  const pick = (v, fromPol, def) => (v != null ? v : pol ? fromPol : def);
+  const seats = maxMachines != null ? Math.max(0, Math.floor(Number(maxMachines)))
+              : pol ? pol.max_machines : (hwidLocked ? 1 : 0);
+  if (!Number.isFinite(seats)) throw new Error('maxMachines must be a number');
+  const d = days !== undefined && days !== null ? days : pol ? pol.days : null;
+  const expires = d == null ? null : now() + Math.round(d * 86_400);
+  const k = key || genKeyString(p.key_prefix);
+  q(`INSERT INTO keys (key, product, plan, created, expires, hwid_locked, max_machines, note,
+                                policy, kind, features, max_concurrent, offline_days, email)
+              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(k, p.id, plan || (pol ? pol.name : 'default'), now(), expires, seats === 0 ? 0 : 1, seats, note,
+         pol ? pol.name : null,
+         pick(kind, pol && pol.kind, d == null ? 'perpetual' : 'subscription'),
+         JSON.stringify(parseFeatures(pick(features, pol && pol.features, []))),
+         Math.max(0, Number(pick(maxConcurrent, pol && pol.max_concurrent, 0)) || 0),
+         Math.max(0, Number(pick(offlineDays, pol && pol.offline_days, 0)) || 0),
+         email);
+  return getKey(k);
+}
+
+function setFeatures(key, features) { return q('UPDATE keys SET features = ? WHERE key = ?').run(JSON.stringify(parseFeatures(features)), key).changes; }
+function setMaxConcurrent(key, n) { return q('UPDATE keys SET max_concurrent = ? WHERE key = ?').run(Math.max(0, Math.floor(Number(n)) || 0), key).changes; }
+
+// `source` records who banned the key, so billing can lift only the bans billing made:
+// 'admin' (the default: CLI, web panel, admin API), 'refund' or 'dispute' (the Stripe webhook).
+// Only a 'refund' ban is lifted by a later renewal; a chargeback stays banned until you unban it.
+function setBanned(key, banned, source = 'admin') {
+  return q('UPDATE keys SET banned = ?, ban_source = ? WHERE key = ?')
+    .run(banned ? 1 : 0, banned ? source : null, key).changes;
+}
+
+// Runs fn inside one database transaction: either every write in it lands, or none do.
+function transaction(fn) {
+  return open().transaction(fn)();
+}
+
+// Frees every seat: the key can be activated on fresh machines again.
+function resetHwid(key) {
+  return q('DELETE FROM machines WHERE key = ?').run(key).changes;
+}
+
+// Frees one seat (a user replaced one of their PCs).
+function releaseMachine(key, hwid) {
+  return q('DELETE FROM machines WHERE key = ? AND hwid = ?').run(key, hwid).changes;
+}
+
+function setMaxMachines(key, n) {
+  const seats = Math.max(0, Math.floor(Number(n)));
+  return q('UPDATE keys SET max_machines = ?, hwid_locked = ? WHERE key = ?').run(seats, seats === 0 ? 0 : 1, key).changes;
+}
+
+// Add days to a key's expiry (from now if lapsed/lifetime-less, else from its current expiry).
+function extendExpiry(key, days) {
+  const row = getKey(key);
+  if (!row) return 0;
+  const base = (row.expires && row.expires > now()) ? row.expires : now();
+  return q('UPDATE keys SET expires = ? WHERE key = ?').run(base + Math.round(days * 86_400), key).changes;
+}
+function makeLifetime(key) { return q('UPDATE keys SET expires = NULL WHERE key = ?').run(key).changes; }
+function setPlan(key, plan) { return q('UPDATE keys SET plan = ? WHERE key = ?').run(String(plan), key).changes; }
+function setNote(key, note) { return q('UPDATE keys SET note = ? WHERE key = ?').run(note == null ? null : String(note), key).changes; }
+
+// Per-day license_ok counts for the last `days` days, oldest first (for the overview sparkline).
+function loginsPerDay(days = 7) {
+  const today = Math.floor(now() / 86_400);
+  const rows = q(
+    "SELECT ts/86400 AS d, COUNT(*) c FROM logs WHERE event='license_ok' AND ts >= ? GROUP BY d"
+  ).all((today - days + 1) * 86_400);
+  const map = new Map(rows.map((r) => [r.d, r.c]));
+  const out = [];
+  for (let i = days - 1; i >= 0; i--) out.push(map.get(today - i) || 0);
+  return out;
+}
+
+// Users for the overview chart, one entry per day for the last `days` days, oldest first.
+// A user is one machine that has activated a key (a row in machines).
+//   total:  users that existed by the end of that day (machines that were released are not counted)
+//   active: distinct machines that passed a license check or heartbeat that day
+function usersPerDay(days = 30) {
+  const today = Math.floor(now() / 86_400);
+  const first = today - days + 1;
+  const before = q('SELECT COUNT(*) AS n FROM machines WHERE first_seen < ?').get(first * 86_400).n;
+  const added = new Map(q('SELECT first_seen/86400 AS d, COUNT(*) AS c FROM machines WHERE first_seen >= ? GROUP BY d')
+    .all(first * 86_400).map((r) => [r.d, r.c]));
+  const active = new Map(q(`SELECT ts/86400 AS d, COUNT(DISTINCT key || '|' || hwid) AS c FROM logs
+    WHERE event IN ('license_ok', 'heartbeat_ok') AND hwid IS NOT NULL AND ts >= ? GROUP BY d`)
+    .all(first * 86_400).map((r) => [r.d, r.c]));
+  const out = [];
+  let total = before;
+  for (let d = first; d <= today; d++) {
+    const a = added.get(d) || 0;
+    total += a;
+    out.push({ day: d * 86_400, total, added: a, active: active.get(d) || 0 });
+  }
+  return out;
+}
+
+function deleteKey(key) {
+  q('DELETE FROM machines WHERE key = ?').run(key);
+  q('DELETE FROM trials WHERE key = ?').run(key);
+  return q('DELETE FROM keys WHERE key = ?').run(key).changes;
+}
+
+function listKeys(filter = {}) {
+  let sql = 'SELECT k.*, (SELECT COUNT(*) FROM machines m WHERE m.key = k.key) AS machines_used FROM keys k';
+  const where = [];
+  const args = [];
+  if (filter.product) { where.push('product = ?'); args.push(filter.product); }
+  if (filter.plan) { where.push('plan = ?'); args.push(filter.plan); }
+  if (filter.banned != null) { where.push('banned = ?'); args.push(filter.banned ? 1 : 0); }
+  if (where.length) sql += ' WHERE ' + where.join(' AND ');
+  sql += ' ORDER BY created DESC';
+  return q(sql).all(...args);
+}
+
+function recentLogs(limit = 50, product = null) {
+  if (product) return q('SELECT * FROM logs WHERE product = ? ORDER BY id DESC LIMIT ?').all(product, limit);
+  return q('SELECT * FROM logs ORDER BY id DESC LIMIT ?').all(limit);
+}
+
+function log(event, { key = null, hwid = null, ip = null, detail = null, product = null } = {}) {
+  q('INSERT INTO logs (ts, event, key, hwid, ip, detail, product) VALUES (?,?,?,?,?,?,?)')
+    .run(now(), event, key, hwid, ip, detail, product);
+}
+
+// ---- settings (key/value) + lockdown --------------------------------------
+
+// ---- settings you can change from the web panel ------------------------------------------
+// Each one starts from its KEYSTAMP_* environment value (src/config.js). A value saved in the
+// panel is stored in the settings table and wins, so both servers see it without a restart.
+const RUNTIME = {
+  trialsPerIpPerDay: { type: 'int', min: 0, max: 1000, def: () => cfg.trialsPerIpPerDay },
+  ipRetentionDays: { type: 'int', min: 0, max: 3650, def: () => cfg.ipRetentionDays },
+};
+// The Pro add-on adds its own settings here (spec.pro = true: saving one needs a Pro license).
+function registerRuntime(name, spec) {
+  if (Object.hasOwn(RUNTIME, name)) throw new Error('setting already exists: ' + name);
+  if (!['int', 'url'].includes(spec.type) || typeof spec.def !== 'function') throw new Error('bad setting spec: ' + name);
+  RUNTIME[name] = spec;
+}
+function runtimeSpec(name) { return Object.hasOwn(RUNTIME, name) ? RUNTIME[name] : null; }
+function runtime(name) {
+  const spec = runtimeSpec(name);
+  if (!spec) throw new Error('unknown setting: ' + name);
+  const v = getSetting('rt:' + name, null);
+  if (v == null) return spec.def();
+  return spec.type === 'int' ? Number(v) : v;
+}
+function runtimeAll() {
+  return Object.fromEntries(Object.keys(RUNTIME).map((k) => [k, runtime(k)]));
+}
+// Throws Error with a plain message on a bad value.
+function setRuntime(name, value) {
+  const spec = Object.hasOwn(RUNTIME, name) ? RUNTIME[name] : null;
+  if (!spec) throw new Error('unknown setting: ' + name);
+  if (spec.type === 'int') {
+    const n = Number(value);
+    if (!Number.isInteger(n) || n < spec.min || n > spec.max) throw new Error(`${name} must be a whole number from ${spec.min} to ${spec.max}`);
+    setSetting('rt:' + name, n);
+    return n;
+  }
+  const v = String(value || '').trim();
+  if (v) {
+    let u; try { u = new URL(v); } catch { throw new Error('That is not a valid web address.'); }
+    if (u.protocol !== 'https:') throw new Error('The address must start with https://');
+    if (u.username || u.password) throw new Error('Leave the user name and password out of the address.');
+  }
+  setSetting('rt:' + name, v);
+  return v;
+}
+
+// ---- sales -------------------------------------------------------------------------------------
+function recordSale({ kind, amount, currency, product = null, key = null, email = null, ref = null, ts = now() }) {
+  if (!Number.isFinite(Number(amount)) || !currency) return;
+  q('INSERT INTO sales (ts, kind, amount, currency, product, key, email, ref) VALUES (?,?,?,?,?,?,?,?)')
+    .run(ts, kind, Math.round(Number(amount)), String(currency).toLowerCase(), product, key, email, ref);
+}
+// Stripe reports a charge's refunds as a running total, so a refund row is replaced, not added.
+function replaceRefund(ref, sale) {
+  transaction(() => {
+    q("DELETE FROM sales WHERE kind = 'refund' AND ref = ?").run(ref);
+    recordSale({ ...sale, kind: 'refund', ref });
+  });
+}
+// Sales are recorded by the free core (from the Stripe webhook) so that the history is complete
+// whenever the Pro add-on is installed; reading them back is the add-on's job.
+
+function renameProduct(id, name) {
+  name = String(name || '').trim().slice(0, 80);
+  if (!name) throw new Error('name required');
+  return q('UPDATE products SET name = ? WHERE id = ?').run(name, id).changes;
+}
+
+// A consistent copy of the whole database, safe to take while the servers are running.
+function backupTo(file) { return open().backup(file); }
+
+function getSetting(k, def = null) {
+  const r = q('SELECT v FROM settings WHERE k = ?').get(k);
+  return r ? r.v : def;
+}
+
+function setSetting(k, v) {
+  q('INSERT INTO settings (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v')
+    .run(k, String(v));
+}
+
+// Lockdown: when on, the server refuses every license + heartbeat, so nobody can sign in and every
+// running client is torn down at its next beat. Global switch, or per product via products.locked.
+function isLockedDown(product = null) {
+  if (getSetting('lockdown', '0') === '1') return true;
+  return !!(product && product.locked);
+}
+
+// ---- reporting (for the web admin: who's logging in) ----------------------
+
+// Keys seen (login or heartbeat) within the last `sec` seconds, with their last-seen time.
+function onlineKeys(sec = 300) {
+  return q(
+    `SELECT key, MAX(ts) last, COUNT(*) beats FROM logs
+     WHERE event IN ('heartbeat_ok','license_ok') AND ts >= ? AND key IS NOT NULL
+     GROUP BY key ORDER BY last DESC`
+  ).all(now() - sec);
+}
+
+// Everything the admin wants to know about one key's usage.
+function keyStats(key) {
+  const row = getKey(key);
+  if (!row) return null;
+  const one = (sql) => q(sql).get(key).c;
+  const okCount = one("SELECT COUNT(*) c FROM logs WHERE key=? AND event='license_ok'");
+  const failCount = one("SELECT COUNT(*) c FROM logs WHERE key=? AND event='license_fail'");
+  const hbCount = one("SELECT COUNT(*) c FROM logs WHERE key=? AND event='heartbeat_ok'");
+  const hwids = q("SELECT DISTINCT hwid FROM logs WHERE key=? AND hwid IS NOT NULL AND hwid<>''").all(key).map((r) => r.hwid);
+  const ips = q("SELECT DISTINCT ip FROM logs WHERE key=? AND ip IS NOT NULL AND ip<>''").all(key).map((r) => r.ip);
+  const first = q('SELECT MIN(ts) t FROM logs WHERE key=?').get(key).t;
+  const lastHb = q("SELECT MAX(ts) t FROM logs WHERE key=? AND event='heartbeat_ok'").get(key).t;
+  const events = q('SELECT ts,event,hwid,ip,detail FROM logs WHERE key=? ORDER BY id DESC LIMIT 80').all(key);
+  return { key: row.key, product: row.product, plan: row.plan, banned: !!row.banned, hwid_locked: !!row.hwid_locked,
+           bound_hwid: (machinesOf(key)[0] || {}).hwid || null, max_machines: seatLimit(row), machines: machinesOf(key),
+           kind: keyKind(row), policy: row.policy, features: parseFeatures(row.features),
+           max_concurrent: row.max_concurrent || 0, offline_days: row.offline_days || 0, email: row.email,
+           expires: row.expires, created: row.created, last_seen: row.last_seen,
+           uses: row.uses, note: row.note,
+           okCount, failCount, hbCount, distinctHwids: hwids, distinctIps: ips,
+           firstSeen: first, lastHeartbeat: lastHb, events };
+}
+
+// ---- web admin read-outs -------------------------------------------------------------
+function countEvents(event, sinceTs) {
+  return q('SELECT COUNT(*) c FROM logs WHERE event = ? AND ts >= ?').get(event, sinceTs).c;
+}
+function totalEvents() { return q('SELECT COUNT(*) c FROM logs').get().c; }
+function topFailReasons(sinceTs, limit = 8) {
+  return q("SELECT detail reason, COUNT(*) c FROM logs WHERE event='license_fail' AND ts>=? GROUP BY detail ORDER BY c DESC LIMIT ?").all(sinceTs, limit);
+}
+function eventsSince(id, limit = 60) {
+  return q('SELECT id,ts,event,key,ip,detail FROM logs WHERE id > ? ORDER BY id DESC LIMIT ?').all(id, limit);
+}
+
+// Crockford base32, grouped: PREFIX-XXXXX-XXXXX-XXXXX-XXXXX
+function genKeyString(prefix = 'KEY') {
+  const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+  const bytes = crypto.randomBytes(20);
+  let out = '';
+  for (let i = 0; i < 20; i++) {
+    out += alphabet[bytes[i] & 31];
+    if (i % 5 === 4 && i !== 19) out += '-';
+  }
+  return prefix + '-' + out;
+}
+
+module.exports = {
+  now, open, close,
+  getProduct, listProducts, defaultProduct, setDefaultProduct, createProduct, productEpoch, bumpEpoch, setProductLocked,
+  createSession, consumeSession, sweepSessions, forgetOldIps,
+  getKey, seatLimit, machinesOf, evaluateKey, heartbeatCheck, deactivate, activeWindowSec,
+  createPolicy, getPolicy, listPolicies, deletePolicy, keyKind, keyStatus, parseFeatures, setFeatures, setMaxConcurrent,
+  usersPerDay, startTrial, findKeyBy, setBilling, setExpires, firstTimeEvent, forgetEvent, rememberPeriodEnd, periodEndOf,
+  mintKey, setBanned, transaction, resetHwid, releaseMachine, setMaxMachines, deleteKey, listKeys, recentLogs, log,
+  extendExpiry, makeLifetime, setPlan, setNote, loginsPerDay,
+  getSetting, setSetting, runtime, runtimeAll, setRuntime, registerRuntime, runtimeSpec, recordSale, replaceRefund,
+  renameProduct, backupTo, isLockedDown, onlineKeys, keyStats,
+  countEvents, totalEvents, topFailReasons, eventsSince,
+};

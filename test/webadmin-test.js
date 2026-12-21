@@ -1,0 +1,157 @@
+'use strict';
+// Web admin panel: first-run setup, password sign-in, sessions, CSRF, lockout and TOTP 2FA.
+const { check, done } = require('./_tmpenv'); // must load first: throwaway DB + keys
+process.env.KEYSTAMP_ADMIN_TOKEN = 'test-admin-token-xyz';
+
+const db = require('../src/db');
+const auth = require('../src/webadmin-auth');
+const { server } = require('../bin/webadmin');
+
+const PW = 'correct horse battery staple';
+
+async function main() {
+  db.open();
+  db.createProduct({ id: 'app', name: 'App' });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const req = async (p, { method = 'GET', body, cookie, csrf, origin, ip } = {}) => {
+    const headers = {};
+    if (body !== undefined) headers['content-type'] = 'application/json';
+    if (cookie) headers.cookie = cookie;
+    if (csrf) headers['x-csrf-token'] = csrf;
+    if (origin) headers.origin = origin;
+    const r = await fetch(base + p, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    let data = {}; try { data = await r.json(); } catch {}
+    return { status: r.status, data, setCookie: r.headers.get('set-cookie'), headers: r.headers };
+  };
+  const cookieOf = (sc) => sc && sc.split(';')[0];
+
+  // page + headers
+  const page = await fetch(base + '/');
+  check('panel page loads', page.status === 200);
+  check('page sends a strict CSP', /script-src 'self'/.test(page.headers.get('content-security-policy') || ''));
+  check('page refuses framing', page.headers.get('x-frame-options') === 'DENY');
+
+  const s = await req('/admin/api/session');
+  check('fresh install needs setup', s.data.setup === false && s.data.authed === false);
+  check('API is closed without a session', (await req('/admin/api/overview')).status === 401);
+
+  // setup
+  check('setup rejects a wrong token', (await req('/admin/api/auth/setup', { method: 'POST', body: { token: 'nope', password: PW } })).status === 401);
+  check('setup rejects a short password', (await req('/admin/api/auth/setup', { method: 'POST', body: { token: 'test-admin-token-xyz', password: 'short' } })).status === 400);
+  check('setup refuses a cross-origin request', (await req('/admin/api/auth/setup', { method: 'POST', origin: 'https://evil.example', body: { token: 'test-admin-token-xyz', password: PW } })).status === 403);
+  const setup = await req('/admin/api/auth/setup', { method: 'POST', body: { token: 'test-admin-token-xyz', password: PW } });
+  check('setup with the admin token works', setup.status === 200 && !!setup.data.csrf);
+  check('session cookie is HttpOnly + SameSite=Strict', /HttpOnly/.test(setup.setCookie) && /SameSite=Strict/.test(setup.setCookie));
+  const stored = JSON.stringify(auth.loadStore());
+  check('password is stored hashed (scrypt), never in plain text', !stored.includes(PW) && auth.loadStore().password.alg === 'scrypt');
+  check('setup cannot run twice', (await req('/admin/api/auth/setup', { method: 'POST', body: { token: 'test-admin-token-xyz', password: PW } })).status === 409);
+
+  let cookie = cookieOf(setup.setCookie), csrf = setup.data.csrf;
+  check('session opens the API', (await req('/admin/api/overview', { cookie })).status === 200);
+  check('the admin token alone no longer opens the API', (await fetch(base + '/admin/api/overview', { headers: { authorization: 'Bearer test-admin-token-xyz' } })).status === 401);
+
+  // CSRF
+  const mintNoCsrf = await req('/admin/api/mint', { method: 'POST', cookie, body: { product: 'app' } });
+  check('mutation without CSRF token is refused', mintNoCsrf.status === 403);
+  const mint = await req('/admin/api/mint', { method: 'POST', cookie, csrf, body: { product: 'app', plan: 'pro' } });
+  check('mutation with CSRF token works and returns the row', mint.status === 200 && mint.data.row && mint.data.row.plan === 'pro');
+  const ban = await req('/admin/api/ban', { method: 'POST', cookie, csrf, body: { key: mint.data.key, banned: true } });
+  check('key actions return the updated key', ban.data.key && ban.data.key.status === 'banned');
+  check('wrong Origin on a mutation is refused', (await req('/admin/api/ban', { method: 'POST', cookie, csrf, origin: 'https://evil.example', body: { key: mint.data.key, banned: false } })).status === 403);
+
+  // logout
+  await req('/admin/api/auth/logout', { method: 'POST', cookie });
+  check('logout ends the session', (await req('/admin/api/overview', { cookie })).status === 401);
+
+  // login + throttling
+  const ok = await req('/admin/api/auth/login', { method: 'POST', body: { password: PW } });
+  check('password sign-in works', ok.status === 200 && !!ok.data.csrf);
+  cookie = cookieOf(ok.setCookie); csrf = ok.data.csrf;
+  let last;
+  for (let i = 0; i < 5; i++) last = await req('/admin/api/auth/login', { method: 'POST', body: { password: 'wrong password!!' } });
+  check('5 wrong passwords lock the address out', last.status === 429);
+  check('lockout holds even for the right password', (await req('/admin/api/auth/login', { method: 'POST', body: { password: PW } })).status === 429);
+  check('failed sign-ins are logged', db.recentLogs(50).some((l) => l.event === 'admin_login_fail'));
+  auth.noteSuccess('127.0.0.1'); auth.noteSuccess('::ffff:127.0.0.1');
+
+  // 2FA
+  check('2FA start needs the password', (await req('/admin/api/security/totp/start', { method: 'POST', cookie, csrf, body: { password: 'nope nope nope' } })).status === 401);
+  auth.noteSuccess('127.0.0.1'); auth.noteSuccess('::ffff:127.0.0.1');
+  const start = await req('/admin/api/security/totp/start', { method: 'POST', cookie, csrf, body: { password: PW } });
+  check('2FA start returns a secret and otpauth URI', /^[A-Z2-7]{32}$/.test(start.data.secret) && start.data.uri.startsWith('otpauth://totp/'));
+  const secret = auth.b32decode(start.data.secret);
+  const step = Math.floor(Date.now() / 30_000);
+  check('2FA enable rejects a bad code', (await req('/admin/api/security/totp/enable', { method: 'POST', cookie, csrf, body: { code: '000000' === auth.hotp(secret, step) ? '111111' : '000000' } })).status === 400);
+  check('2FA enable accepts the current code', (await req('/admin/api/security/totp/enable', { method: 'POST', cookie, csrf, body: { code: auth.hotp(secret, step) } })).status === 200);
+  check('a used code cannot be replayed', auth.checkTotp(start.data.secret, auth.hotp(secret, step), auth.loadStore().totp.lastStep) === -1);
+
+  const pw = await req('/admin/api/auth/login', { method: 'POST', body: { password: PW } });
+  check('with 2FA on, the password alone gives no session', pw.data.step === 'totp' && !pw.setCookie);
+  const bad = await req('/admin/api/auth/totp', { method: 'POST', body: { ticket: pw.data.ticket, code: '12345' } });
+  check('a wrong 2FA code is refused', bad.status === 401);
+  const good = await req('/admin/api/auth/totp', { method: 'POST', body: { ticket: pw.data.ticket, code: auth.hotp(secret, step + 1) } });
+  check('the right 2FA code signs in', good.status === 200 && !!good.data.csrf);
+  check('a 2FA ticket cannot be reused', (await req('/admin/api/auth/totp', { method: 'POST', body: { ticket: pw.data.ticket, code: auth.hotp(secret, step + 1) } })).status === 401);
+  auth.noteSuccess('127.0.0.1'); auth.noteSuccess('::ffff:127.0.0.1');
+
+  // A ticket wrapped in an array used to be found by lookup but never deleted, so it could be reused.
+  const pw2 = await req('/admin/api/auth/login', { method: 'POST', body: { password: PW } });
+  const arr = await req('/admin/api/auth/totp', { method: 'POST', body: { ticket: [pw2.data.ticket], code: '000000' } });
+  check('a 2FA ticket that is not a plain string is refused', arr.status === 401 && arr.data.restart === true);
+  // Once its tries are used up, a ticket is gone even if something kept it around.
+  const tk = [...['127.0.0.1', '::ffff:127.0.0.1']].map((ip) => auth.takeTicket(pw2.data.ticket, ip)).find(Boolean);
+  check('the string ticket is still usable after the array attempt', !!tk);
+  if (tk) { tk.tries = auth.TICKET_TRIES; check('a ticket with no tries left is refused', ['127.0.0.1', '::ffff:127.0.0.1'].every((ip) => !auth.takeTicket(pw2.data.ticket, ip))); }
+  auth.noteSuccess('127.0.0.1'); auth.noteSuccess('::ffff:127.0.0.1');
+
+  // 2FA can't be silently replaced while it is on: that needs the current code (turn off first).
+  const restart = await req('/admin/api/security/totp/start', { method: 'POST', cookie, csrf, body: { password: PW } });
+  check('2FA setup is refused while 2FA is already on', restart.status === 409);
+  check('enableTotp will not overwrite an active factor', auth.enableTotp(auth.newTotpSecret(), '000000') === false && auth.loadStore().totp.secret === start.data.secret);
+
+  // The admin token comes from KEYSTAMP_ADMIN_TOKEN here, so rotating the file would change nothing.
+  const rot = await req('/admin/api/token/rotate', { method: 'POST', cookie, csrf, body: { password: PW } });
+  check('token rotation is refused while the env token overrides the file', rot.status === 409 && /KEYSTAMP_ADMIN_TOKEN/.test(rot.data.error || ''));
+
+  // Backups are written into a private temp folder and cleaned up.
+  const bk = await fetch(base + '/admin/api/backup', { method: 'POST', headers: { cookie, 'x-csrf-token': csrf, 'content-type': 'application/json' }, body: JSON.stringify({ password: PW }) });
+  const bkBody = Buffer.from(await bk.arrayBuffer());
+  check('backup still downloads a SQLite file', bk.status === 200 && bkBody.subarray(0, 15).toString() === 'SQLite format 3');
+  const leftovers = require('node:fs').readdirSync(require('node:os').tmpdir()).filter((f) => f.startsWith('keystamp-backup-'));
+  check('backup leaves no temp copy behind', leftovers.length === 0);
+
+  // Parallel sign-in attempts share the per-address limit while their password checks run.
+  let got = 0;
+  for (let i = 0; i < 8; i++) if (auth.reserve('203.0.113.9')) got++;
+  check('in-flight sign-in attempts are capped per address', got === 5);
+  for (let i = 0; i < got; i++) auth.release('203.0.113.9');
+  check('finished attempts give their slot back', auth.reserve('203.0.113.9'));
+  auth.release('203.0.113.9');
+
+  // A password-stage ticket proved the OLD password; after a change it must not finish a sign-in.
+  const pw3 = await req('/admin/api/auth/login', { method: 'POST', body: { password: PW } });
+  check('a fresh ticket is issued before the change', pw3.data.step === 'totp' && typeof pw3.data.ticket === 'string');
+
+  // password change signs out other sessions
+  const c2 = cookieOf(good.setCookie);
+  const ch = await req('/admin/api/security/password', { method: 'POST', cookie, csrf, body: { password: PW, next: 'an even longer new passphrase' } });
+  check('password change works', ch.status === 200);
+  check('a ticket from before the password change is cancelled', ['127.0.0.1', '::ffff:127.0.0.1'].every((ip) => !auth.takeTicket(pw3.data.ticket, ip)));
+  check('the 2FA factor survives the password change', auth.totpEnabled());
+  check('password change signs out other sessions', (await req('/admin/api/overview', { cookie: c2 })).status === 401);
+  check('and keeps the current one', (await req('/admin/api/overview', { cookie })).status === 200);
+
+  // idle timeout: background polls don't keep a session alive
+  const sess = auth.getSession(decodeURIComponent(cookie.split('=')[1]), { touch: false });
+  sess.seen -= auth.IDLE_MS + 1000;
+  check('idle sessions expire', (await req('/admin/api/overview', { cookie })).status === 401);
+
+  check('CLI reset turns 2FA off', auth.resetTwoFactor() === true && !auth.totpEnabled());
+
+  server.close();
+  db.close();
+  done();
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });
