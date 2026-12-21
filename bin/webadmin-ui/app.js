@@ -125,6 +125,7 @@
     const t = ev.replace(/^admin_/, 'admin ').replaceAll('_', ' ');
     return [c, t.charAt(0).toUpperCase() + t.slice(1)];
   }
+  const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']); // the server won't block these: behind a tunnel they are every visitor
   const REASONS = { ip_limit: t('reason.ip_limit'), hwid_mismatch: t('reason.hwid_mismatch'), seat_limit: t('reason.seat_limit'), blocked: t('reason.blocked'), banned: t('keys.banned'), expired: t('reason.expired'), invalid_key: t('reason.invalid_key'),
     concurrent_limit: t('reason.concurrent_limit'), not_activated: t('reason.not_activated'), locked: t('reason.locked'), bad_request: t('reason.bad_request'), tampered: t('reason.tampered') };
   const reasonText = (r) => REASONS[r] || r || '';
@@ -539,7 +540,8 @@
       const row = (ttl, s, ctl, sid) => '<div class="setting"><div class="set-txt"><div class="t">' + esc(ttl) + '</div><div class="s"' + (sid ? ' id="' + sid + '"' : '') + '>' + (s == null ? '&nbsp;' : esc(s)) + '</div></div>' + ctl + '</div>';
       const PALS = [['mono', t('set.palMono')], ['ocean', t('set.palOcean')], ['sage', t('set.palSage')], ['stamp', t('set.palStamp')]];
       const CHECK = '<svg class="ck" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8.5l2.5 2.5L12 5.5"/></svg>';
-      const SECTIONS = [['appearance', t('set.appearance')], ['security', t('set.security')], ['server', t('set.server')], ['pro', 'Keystamp Pro'], ['limits', t('set.limits')], ['alerts', t('set.alerts')], ['webhooks', t('set.webhooks')], ['backups', t('set.backups')]];
+      const SECTIONS = [['appearance', t('set.appearance')], ['security', t('set.security')], ['server', t('set.server')], ['pro', 'Keystamp Pro'], ['limits', t('set.limits')], ['alerts', t('set.alerts')], ['webhooks', t('set.webhooks')]]
+        .concat(S.role === 'owner' ? [['users', t('team.logins')], ['apikeys', t('team.apiKeys')]] : [], [['backups', t('set.backups')]]);
       el.innerHTML = '<div class="settings set-layout">' +
         '<nav class="set-index" aria-label="' + esc(t('set.sections')) + '">' + SECTIONS.map(([id, l]) => '<button type="button" data-action="set-jump" data-to="set-' + id + '">' + esc(l) + '</button>').join('') + '</nav>' +
         '<div class="set-cards">' +
@@ -1019,7 +1021,7 @@
       [t('keys.k.machineTimeout'), s.machine_timeout_days ? esc(t('keys.seatFreed', { days: pl(s.machine_timeout_days, 'n.idleDay') })) : '<span class="faint">' + tx('common.off') + '</span>'],
       [t('keys.k.machinesSeen'), s.distinctHwids.length + shared],
       [t('keys.k.bound'), s.bound_hwid ? '<span class="mono">' + esc(s.bound_hwid) + '</span>' : '<span class="faint">' + tx('keys.notBound') + '</span>'],
-      [t('keys.k.ips'), s.distinctIps.length ? s.distinctIps.map((ip) => '<span class="mono">' + esc(ip) + '</span> <button class="btn ghost sm" data-action="block" data-kind="ip" data-value="' + esc(ip) + '">' + tx('common.block') + '</button>').join('<br>') : '<span class="faint">' + tx('common.none') + '</span>'],
+      [t('keys.k.ips'), s.distinctIps.length ? s.distinctIps.map((ip) => '<span class="mono">' + esc(ip) + '</span>' + (LOOPBACK.has(ip) ? '' : ' <button class="btn ghost sm" data-action="block" data-kind="ip" data-value="' + esc(ip) + '">' + tx('common.block') + '</button>')).join('<br>') : '<span class="faint">' + tx('common.none') + '</span>'],
       [t('keys.metadata'), Object.keys(s.metadata || {}).length ? '<span class="mono">' + esc(JSON.stringify(s.metadata)) + '</span>' : '<span class="faint">' + tx('common.none') + '</span>'],
       [t('keys.k.created'), esc(fmtFull(s.created))],
       [t('keys.k.lastCheck'), s.last_seen ? esc(ago(s.last_seen, now)) + ' <span class="faint">' + esc(fmtFull(s.last_seen)) + '</span>' : '<span class="faint">' + tx('common.never') + '</span>'],
@@ -1322,11 +1324,11 @@
     const tbl = (head, rows, empty) => rows.length ? '<div class="table-wrap"><table><thead><tr>' + head.map((h) => '<th>' + esc(h) + '</th>').join('') + '<th></th></tr></thead><tbody>' + rows.join('') + '</tbody></table></div>' : '<div class="empty">' + esc(empty) + '</div>';
     const b = (act, label, data, cls = '') => '<button class="btn sm ' + cls + '" data-action="' + act + '" ' + data + '>' + esc(label) + '</button>';
     host.innerHTML =
-      '<section class="panel set-card" id="set-users"><div class="panel-head set-head"><div><h2>' + tx('team.logins') + '</h2><p class="sub">' + tx('team.loginsSub') + '</p></div>' + b('team-user-add', t('team.addUser'), '', 'primary') + '</div>' +
+      '<section class="panel set-card" id="set-users"><div class="panel-head set-head"><div><h2>' + tx('team.logins') + '</h2><p class="sub">' + tx('team.loginsSub') + '</p></div><span class="spacer"></span>' + b('team-user-add', t('team.addUser'), '', 'primary') + '</div>' +
       tbl([t('common.name'), t('team.role'), t('common.status')], u.users.map((x) => '<tr><td>' + esc(x.name) + '</td><td>' + esc(x.role) + '</td><td>' + esc(x.disabled ? t('team.disabled') : t('status.active')) + '</td><td class="num">' +
         b('team-user-disable', x.disabled ? t('team.enable') : t('team.disable'), 'data-name="' + esc(x.name) + '" data-on="' + !x.disabled + '"') + b('team-user-password', t('team.resetPw'), 'data-name="' + esc(x.name) + '"') +
         b('team-user-remove', t('common.delete'), 'data-name="' + esc(x.name) + '"', 'ghost danger') + '</td></tr>'), t('team.noUsers')) + '</section>' +
-      '<section class="panel set-card" id="set-apikeys"><div class="panel-head set-head"><div><h2>' + tx('team.apiKeys') + '</h2><p class="sub">' + tx('team.apiKeysSub') + '</p></div>' + b('team-key-add', t('keys.create'), '', 'primary') + '</div>' +
+      '<section class="panel set-card" id="set-apikeys"><div class="panel-head set-head"><div><h2>' + tx('team.apiKeys') + '</h2><p class="sub">' + tx('team.apiKeysSub') + '</p></div><span class="spacer"></span>' + b('team-key-add', t('keys.create'), '', 'primary') + '</div>' +
       tbl([t('common.name'), t('team.id'), t('team.scope'), t('team.lastUsed')], k.keys.map((x) => '<tr><td>' + esc(x.name) + '</td><td class="mono">' + esc(x.id) + '</td><td>' + esc(x.scope) + '</td><td>' + esc(x.revoked ? t('team.revoked') : x.last_used ? ago(x.last_used) : t('common.never')) + '</td><td class="num">' +
         (x.revoked ? '' : b('team-key-revoke', t('team.revoke'), 'data-id="' + esc(x.id) + '"', 'ghost danger')) + '</td></tr>'), t('team.noKeys')) + '</section>';
   }
