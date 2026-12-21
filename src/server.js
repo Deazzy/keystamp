@@ -275,6 +275,7 @@ async function handleOffline(ctx) {
   const r = db.evaluateKey(product, key, hwid);
   if (!r.ok) return fail(r.reason);
   const { file, validUntil } = offline.issue(product, db.getKey(key), hwid, row.offline_days);
+  db.noteOfflineIssue(key, hwid, validUntil);
   db.log('offline_issue', { key, hwid, ip, detail: `until ${validUntil}`, product: product.id });
   res.writeHead(200, { 'content-type': 'application/json', 'content-disposition': `attachment; filename="${product.id}.lic"` });
   res.end(file);

@@ -145,11 +145,15 @@ function disableTotp() { const s = loadStore(); delete s.totp; saveStore(s); }
 const sessions = new Map(); // sha256(id) -> session
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
+// The store's session epoch. The CLI recovery commands change it, so sessions held by a running
+// panel (a different process) end at their next request after a password or 2FA reset.
+function sessionEpoch() { return loadStore().sessionEpoch || null; }
+
 function createSession(meta = {}) {
   const id = crypto.randomBytes(32).toString('base64url');
   const t = Date.now();
   const sess = { idHash: sha(id), created: t, seen: t, csrf: crypto.randomBytes(24).toString('base64url'),
-                 ip: meta.ip || '', ua: String(meta.ua || '').slice(0, 160) };
+                 ip: meta.ip || '', ua: String(meta.ua || '').slice(0, 160), epoch: sessionEpoch() };
   sessions.set(sess.idHash, sess);
   return { id, sess };
 }
@@ -164,9 +168,12 @@ function sweep() {
 function getSession(id, { touch = true } = {}) {
   if (!id) return null;
   sweep();
-  const s = sessions.get(sha(id));
-  if (s && touch) s.seen = Date.now();
-  return s || null;
+  const key = sha(id);
+  const s = sessions.get(key);
+  if (!s) return null;
+  if (s.epoch !== sessionEpoch()) { sessions.delete(key); return null; }
+  if (touch) s.seen = Date.now();
+  return s;
 }
 function destroySession(id) { if (id) sessions.delete(sha(id)); }
 function destroyAllSessions(exceptHash = null) {
@@ -282,8 +289,11 @@ function takeTicket(id, ip) {
 function dropTicket(t) { if (t && typeof t.id === 'string') tickets.delete(t.id); }
 
 // ---- CLI recovery ----------------------------------------------------------
-function resetTwoFactor() { const s = loadStore(); const had = !!s.totp; delete s.totp; saveStore(s); return had; }
-function resetPassword() { const s = loadStore(); delete s.password; delete s.totp; saveStore(s); tickets.clear(); }
+// Both also change the session epoch, which signs out every web admin session, including those
+// held by a panel that is still running.
+const newEpoch = () => crypto.randomBytes(12).toString('base64url');
+function resetTwoFactor() { const s = loadStore(); const had = !!s.totp; delete s.totp; s.sessionEpoch = newEpoch(); saveStore(s); return had; }
+function resetPassword() { const s = loadStore(); delete s.password; delete s.totp; s.sessionEpoch = newEpoch(); saveStore(s); tickets.clear(); }
 
 module.exports = {
   IDLE_MS, ABSOLUTE_MS, MIN_PASSWORD, authFile,

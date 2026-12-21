@@ -431,8 +431,12 @@ async function api(req, res, pathname, query, ip) {
   }
 
   // Credential changes: re-check the password even inside a session.
+  // The attempt is reserved before scrypt runs, so parallel requests share the attempt limit.
   const recheck = async () => {
-    if (await auth.verifyPassword(body.password)) return true;
+    if (!auth.reserve(ip)) { json(res, 429, { error: 'Too many attempts at once. Wait a moment and try again.', retryAfter: 5 }); return false; }
+    let ok;
+    try { ok = await auth.verifyPassword(body.password); } finally { auth.release(ip); }
+    if (ok) return true;
     const locked = auth.noteFail(ip);
     db.log('admin_reauth_fail', { ip, detail: locked ? 'web, locked out' : 'web' });
     json(res, 401, { error: 'Wrong password.', field: 'password' });
@@ -461,12 +465,19 @@ async function api(req, res, pathname, query, ip) {
       if (auth.totpEnabled()) { delete sess.pendingTotp; return json(res, 409, { error: '2FA is already on. Turn it off first, then set it up again.' }); }
       if (!auth.enableTotp(sess.pendingTotp, body.code)) return json(res, 400, { error: 'That code is not right. Check the time on your phone and try the next code.', field: 'code' });
       delete sess.pendingTotp;
-      db.log('admin_2fa_on', { ip, detail: 'web' });
+      // A session opened without the new factor must not outlive its arrival.
+      auth.destroyAllSessions(sess.idHash);
+      db.log('admin_2fa_on', { ip, detail: 'web; other sessions signed out' });
       return json(res, 200, { ok: true });
     }
     case '/admin/api/security/totp/disable': {
       if (!(await recheck())) return;
-      if (!auth.useTotp(body.code)) return json(res, 400, { error: 'That code is not right.', field: 'code' });
+      if (!auth.useTotp(body.code)) {
+        // Wrong codes count toward the same lockout as wrong passwords, so the code can't be guessed.
+        const locked = auth.noteFail(ip);
+        db.log('admin_reauth_fail', { ip, detail: locked ? 'web 2FA code, locked out' : 'web 2FA code' });
+        return json(res, 400, { error: 'That code is not right.', field: 'code' });
+      }
       auth.disableTotp();
       db.log('admin_2fa_off', { ip, detail: 'web' });
       return json(res, 200, { ok: true });

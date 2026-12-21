@@ -75,6 +75,10 @@ async function main() {
   check('failed sign-ins are logged', db.recentLogs(50).some((l) => l.event === 'admin_login_fail'));
   auth.noteSuccess('127.0.0.1'); auth.noteSuccess('::ffff:127.0.0.1');
 
+  // a second session, opened before 2FA exists
+  const pre2fa = await req('/admin/api/auth/login', { method: 'POST', body: { password: PW } });
+  const cPre = cookieOf(pre2fa.setCookie);
+
   // 2FA
   check('2FA start needs the password', (await req('/admin/api/security/totp/start', { method: 'POST', cookie, csrf, body: { password: 'nope nope nope' } })).status === 401);
   auth.noteSuccess('127.0.0.1'); auth.noteSuccess('::ffff:127.0.0.1');
@@ -84,6 +88,8 @@ async function main() {
   const step = Math.floor(Date.now() / 30_000);
   check('2FA enable rejects a bad code', (await req('/admin/api/security/totp/enable', { method: 'POST', cookie, csrf, body: { code: '000000' === auth.hotp(secret, step) ? '111111' : '000000' } })).status === 400);
   check('2FA enable accepts the current code', (await req('/admin/api/security/totp/enable', { method: 'POST', cookie, csrf, body: { code: auth.hotp(secret, step) } })).status === 200);
+  check('turning 2FA on signs out other sessions', (await req('/admin/api/overview', { cookie: cPre })).status === 401);
+  check('and keeps the one that turned it on', (await req('/admin/api/overview', { cookie })).status === 200);
   check('a used code cannot be replayed', auth.checkTotp(start.data.secret, auth.hotp(secret, step), auth.loadStore().totp.lastStep) === -1);
 
   const pw = await req('/admin/api/auth/login', { method: 'POST', body: { password: PW } });
@@ -113,6 +119,12 @@ async function main() {
   // The admin token comes from KEYSTAMP_ADMIN_TOKEN here, so rotating the file would change nothing.
   const rot = await req('/admin/api/token/rotate', { method: 'POST', cookie, csrf, body: { password: PW } });
   check('token rotation is refused while the env token overrides the file', rot.status === 409 && /KEYSTAMP_ADMIN_TOKEN/.test(rot.data.error || ''));
+
+  // Wrong codes when turning 2FA off count toward the lockout.
+  const before = Math.min(auth.failsLeft('127.0.0.1'), auth.failsLeft('::ffff:127.0.0.1'));
+  const wrongOff = await req('/admin/api/security/totp/disable', { method: 'POST', cookie, csrf, body: { password: PW, code: '000000' === auth.hotp(secret, Math.floor(Date.now() / 30_000)) ? '111111' : '000000' } });
+  check('a wrong code when turning 2FA off is refused and counted', wrongOff.status === 400 && Math.min(auth.failsLeft('127.0.0.1'), auth.failsLeft('::ffff:127.0.0.1')) === before - 1 && auth.totpEnabled());
+  auth.noteSuccess('127.0.0.1'); auth.noteSuccess('::ffff:127.0.0.1');
 
   // Backups are written into a private temp folder and cleaned up.
   const bk = await fetch(base + '/admin/api/backup', { method: 'POST', headers: { cookie, 'x-csrf-token': csrf, 'content-type': 'application/json' }, body: JSON.stringify({ password: PW }) });
@@ -147,7 +159,13 @@ async function main() {
   sess.seen -= auth.IDLE_MS + 1000;
   check('idle sessions expire', (await req('/admin/api/overview', { cookie })).status === 401);
 
+  const live = auth.createSession({ ip: '127.0.0.1' });
   check('CLI reset turns 2FA off', auth.resetTwoFactor() === true && !auth.totpEnabled());
+  check('CLI reset ends live web admin sessions', auth.getSession(live.id) === null);
+  const live2 = auth.createSession({ ip: '127.0.0.1' });
+  check('sessions made after a reset work', !!auth.getSession(live2.id));
+  auth.resetPassword();
+  check('CLI password reset ends live web admin sessions', auth.getSession(live2.id) === null);
 
   server.close();
   db.close();

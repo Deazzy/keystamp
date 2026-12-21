@@ -3,7 +3,7 @@ import type { EventEmitter } from 'node:events';
 
 export type Reason =
   | 'no_key' | 'invalid_key' | 'banned' | 'expired' | 'hwid_mismatch' | 'seat_limit' | 'concurrent_limit'
-  | 'not_activated' | 'release_limit' | 'locked' | 'no_trial' | 'offline_not_allowed' | 'offline'
+  | 'not_activated' | 'release_limit' | 'offline_active' | 'locked' | 'no_trial' | 'offline_not_allowed' | 'offline'
   | 'grace_expired' | 'rate_limited' | 'clock' | 'bad_signature' | 'bad_file' | 'bad_response' | 'replay'
   | (string & {});
 

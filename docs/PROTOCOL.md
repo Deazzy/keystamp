@@ -92,7 +92,8 @@ Request: `{ "key", "hwid", "nonce" }`. Signed data: `{ v:1, t:"deactivate", prod
 
 Floating keys: frees this machine's "running" slot (call it when the app exits). Node-locked keys:
 removes the machine so the seat can be used elsewhere; limited to 3 per key per 30 days
-(`release_limit`) so a shared key can't hop between endless machines.
+(`release_limit`) so a shared key can't hop between endless machines. A machine that holds a
+still-valid offline license file can't give its seat back until the file expires (`offline_active`).
 
 ## Trial: `POST /v1/products/<id>/trial`
 

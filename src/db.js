@@ -132,6 +132,7 @@ function migrate() {
   addColumnIfMissing('keys', 'payment_ref', 'TEXT');       // e.g. Stripe payment intent id
   addColumnIfMissing('keys', 'subscription_ref', 'TEXT');  // e.g. Stripe subscription id
   addColumnIfMissing('keys', 'ban_source', 'TEXT');        // who banned it: 'admin', 'refund' or 'dispute' (NULL on old rows = admin)
+  addColumnIfMissing('machines', 'offline_until', 'INTEGER'); // latest valid_until of an offline file issued to this machine
   db.exec(`
     CREATE TABLE IF NOT EXISTS policies (
       product        TEXT    NOT NULL,
@@ -428,15 +429,24 @@ function heartbeatCheck(product, key, hwid) {
   return rules.grantOf(row);
 }
 
+// Remember the latest offline file issued to a machine, so its seat stays taken until it runs out.
+function noteOfflineIssue(key, hwid, validUntil) {
+  q('UPDATE machines SET offline_until = MAX(COALESCE(offline_until, 0), ?) WHERE key = ? AND hwid = ?').run(validUntil, key, hwid);
+}
+
 // The app is closing (or the user moves it to another PC): give the seat back.
 function deactivate(product, key, hwid, via = 'app') {
   return transaction(() => deactivateNow(product, key, hwid, via));
 }
 function deactivateNow(product, key, hwid, via) {
   const row = getKey(key);
-  const known = !!(row && q('SELECT 1 FROM machines WHERE key = ? AND hwid = ?').get(key, hwid));
+  const m = row ? q('SELECT offline_until FROM machines WHERE key = ? AND hwid = ?').get(key, hwid) : null;
+  const known = !!m;
   const releasesLast30d = row ? q('SELECT COUNT(*) c FROM releases WHERE key = ? AND ts >= ?').get(key, now() - 30 * 86_400).c : 0;
-  const d = rules.decideDeactivate({ row, productId: product.id, known, releasesLast30d });
+  // A machine holding an offline file keeps working without the server until the file runs out,
+  // so the app can't give its seat back before then. (An admin can still release it.)
+  const offlineActive = !!(m && m.offline_until != null && m.offline_until > now());
+  const d = rules.decideDeactivate({ row, productId: product.id, known, releasesLast30d, offlineActive });
   if (!d.ok) return d;
   if (d.released === 'running_slot') {
     q('UPDATE machines SET last_seen = NULL WHERE key = ? AND hwid = ?').run(key, hwid);
@@ -799,6 +809,7 @@ function genKeyString(prefix = 'KEY') {
 }
 
 module.exports = {
+  noteOfflineIssue,
   now, open, close,
   getProduct, listProducts, defaultProduct, setDefaultProduct, createProduct, productEpoch, bumpEpoch, setProductLocked,
   createSession, consumeSession, sweepSessions, forgetOldIps,

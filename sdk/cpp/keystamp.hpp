@@ -79,6 +79,7 @@ inline std::string explain(const std::string& reason) {
         {"seat_limit", "This license key is already activated on the maximum number of computers. Free one up in the customer portal, or contact support."},
         {"concurrent_limit", "Too many computers are using this license key right now. Close the app on another computer and try again."},
         {"not_activated", "This computer's activation has ended. Restart the app to activate again."},
+        {"offline_active", "This computer has an offline license file that is still valid, so its seat can't be released until the file expires."},
         {"release_limit", "This license has been moved between computers too often recently. Please try again later or contact support."},
         {"locked", "Licensing for this app is paused for the moment. Please try again later."},
         {"no_trial", "Free trials aren't available for this app."},

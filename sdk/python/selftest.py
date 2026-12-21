@@ -16,13 +16,19 @@ def main():
     print("activate ok plan=%s kind=%s export=%s" % (lic["plan"], lic["kind"], "export" in lic["features"]))
     c.heartbeat(key, machine)
     print("heartbeat ok")
-    text = c.request_offline_license(key, machine)
-    c.verify_license_file(text, machine)
+    air = machine + "-offline"
+    text = c.request_offline_license(key, air)
+    c.verify_license_file(text, air)
     try:
         c.verify_license_file(text, "someone-else")
         sys.exit("FAIL: offline file accepted on another machine")
     except LicenseError as e:
         assert e.reason == "hwid_mismatch"
+    try:
+        c.deactivate(key, air)
+        sys.exit("FAIL: seat released while its offline file is valid")
+    except LicenseError as e:
+        assert e.reason == "offline_active", e.reason
     print("offline ok")
     try:
         c.activate("NOPE-NOPE", machine)

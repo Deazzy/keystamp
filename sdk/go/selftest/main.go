@@ -26,12 +26,20 @@ func main() {
 	_, err = c.Heartbeat(key, machine)
 	must(err)
 	fmt.Println("heartbeat ok")
-	file, err := c.RequestOfflineLicense(key, machine)
+	air := machine + "-offline"
+	file, err := c.RequestOfflineLicense(key, air)
 	must(err)
-	_, err = c.VerifyLicenseFile(file, machine, time.Now())
+	_, err = c.VerifyLicenseFile(file, air, time.Now())
 	must(err)
 	if _, err := c.VerifyLicenseFile(file, "someone-else", time.Now()); err == nil {
 		fmt.Println("FAIL: offline file accepted on another machine")
+		os.Exit(1)
+	}
+	if err := c.Deactivate(key, air); err == nil {
+		fmt.Println("FAIL: seat released while its offline file is valid")
+		os.Exit(1)
+	} else if le, ok := err.(*keystamp.LicenseError); !ok || le.Reason != "offline_active" {
+		fmt.Println("FAIL: wrong error", err)
 		os.Exit(1)
 	}
 	fmt.Println("offline ok")

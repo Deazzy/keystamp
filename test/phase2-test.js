@@ -89,6 +89,7 @@ async function main() {
   check('offline file is rejected after valid_until', (await refused(Promise.resolve().then(() => c.verifyLicenseFile(file, 'AIRGAP-1', new Date(Date.now() + 31 * 86_400_000)))))  === 'expired');
   check('keys without offline_days cannot get a file', (await refused(c.requestOfflineLicense(life.key, 'X'))) === 'offline_not_allowed');
   const floatOff = db.mintKey({ product: 'editor', policy: 'team', offlineDays: 30 });
+  check('a machine with a valid offline file cannot give its seat back', (await refused(c.deactivate(off.key, 'AIRGAP-1'))) === 'offline_active');
   check('floating keys cannot get a file, even with offline_days', (await refused(c.requestOfflineLicense(floatOff.key, 'FLOAT-1'))) === 'offline_not_allowed');
 
   // ---- billing and the portal are in the Pro add-on, not this build -------------------

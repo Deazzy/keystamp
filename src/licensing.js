@@ -117,10 +117,11 @@ function decideHeartbeat({ row, productId, machine, seatsUsed, running, at }) {
 // Node-locked keys: the machine is removed ('seat'), but only SELF_RELEASES_PER_30D times a month,
 // so one shared key can't hop between endless machines.
 const SELF_RELEASES_PER_30D = 3;
-function decideDeactivate({ row, productId, known, releasesLast30d }) {
+function decideDeactivate({ row, productId, known, releasesLast30d, offlineActive = false }) {
   if (!row || row.product !== productId) return fail('invalid_key');
   if (!known) return fail('not_activated');
   if (concurrencyLimit(row) > 0) return { ok: true, released: 'running_slot' };
+  if (offlineActive) return fail('offline_active');
   if (releasesLast30d >= SELF_RELEASES_PER_30D) return fail('release_limit');
   return { ok: true, released: 'seat' };
 }
