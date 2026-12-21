@@ -48,6 +48,7 @@ async function main() {
   check('setup cannot run twice', (await req('/admin/api/auth/setup', { method: 'POST', body: { token: 'test-admin-token-xyz', password: PW } })).status === 409);
 
   let cookie = cookieOf(setup.setCookie), csrf = setup.data.csrf;
+  check('a stray % in another cookie does not break the session', (await req('/admin/api/overview', { cookie: 'other=100%; ' + cookie })).status === 200);
   check('session opens the API', (await req('/admin/api/overview', { cookie })).status === 200);
   check('the admin token alone no longer opens the API', (await fetch(base + '/admin/api/overview', { headers: { authorization: 'Bearer test-admin-token-xyz' } })).status === 401);
 
@@ -71,9 +72,21 @@ async function main() {
   let last;
   for (let i = 0; i < 5; i++) last = await req('/admin/api/auth/login', { method: 'POST', body: { password: 'wrong password!!' } });
   check('5 wrong passwords lock the address out', last.status === 429);
+  const errors = [], realError = console.error;
+  console.error = (...a) => errors.push(a.join(' '));
   check('lockout holds even for the right password', (await req('/admin/api/auth/login', { method: 'POST', body: { password: PW } })).status === 429);
+  console.error = realError;
+  check('a locked-out sign-in gets one reply and logs no server error', errors.length === 0);
   check('failed sign-ins are logged', db.recentLogs(50).some((l) => l.event === 'admin_login_fail'));
   auth.noteSuccess('127.0.0.1'); auth.noteSuccess('::ffff:127.0.0.1');
+
+  // A lockout that starts while the password is being checked stops the sign-in: no session is made.
+  const realThrottle = auth.throttleState, sessionsBefore = auth.listSessions().length;
+  let looks = 0;
+  auth.throttleState = () => ({ locked: ++looks > 2, retryAfter: 60 });
+  const mid = await req('/admin/api/auth/login', { method: 'POST', body: { password: PW } });
+  auth.throttleState = realThrottle;
+  check('a lockout during the password check creates no session', mid.status === 429 && looks === 3 && auth.listSessions().length === sessionsBefore);
 
   // a second session, opened before 2FA exists
   const pre2fa = await req('/admin/api/auth/login', { method: 'POST', body: { password: PW } });

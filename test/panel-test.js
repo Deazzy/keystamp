@@ -44,6 +44,14 @@ async function main() {
   await req('/admin/api/policy-save', { method: 'POST', body: { product: 'photoflow', name: 'old', kind: 'perpetual', maxMachines: 1 } });
   check('delete a plan', (await req('/admin/api/policy-delete', { method: 'POST', body: { product: 'photoflow', name: 'old' } })).status === 200 && !db.getPolicy('photoflow', 'old'));
 
+  // ---- new keys -------------------------------------------------------------------
+  const custom = await req('/admin/api/mint', { method: 'POST', body: { product: 'photoflow', plan: 'vip', email: 'buyer@example.com' } });
+  check('a custom key keeps the customer email', custom.status === 200 && db.getKey(custom.data.key).email === 'buyer@example.com');
+  const nKeys = db.listKeys().length;
+  check('a key with a mistyped length is refused', (await req('/admin/api/mint', { method: 'POST', body: { product: 'photoflow', days: '3O' } })).status === 400 && db.listKeys().length === nKeys);
+  check('a plan with a mistyped length is refused', (await req('/admin/api/policy-save', { method: 'POST', body: { product: 'photoflow', name: 'typo', kind: 'perpetual', days: '3O' } })).status === 400 && !db.getPolicy('photoflow', 'typo'));
+  check('the panel never says "ago" twice', !/ago\([^)]*\) \+ ' ago/.test((await req('/assets/app.js')).text));
+
   // ---- bulk actions ---------------------------------------------------------------
   const ks = [1, 2, 3].map(() => db.mintKey({ product: 'photoflow', policy: 'pro', email: 'Ann@Example.com' }).key);
   const b1 = await req('/admin/api/bulk', { method: 'POST', body: { action: 'ban', keys: [...ks, 'NOPE-KEY'] } });

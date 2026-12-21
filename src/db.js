@@ -303,6 +303,7 @@ function createPolicy(product, { name, kind = 'perpetual', days = null, maxMachi
   name = String(name || '').trim().toLowerCase();
   if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(name)) throw new Error('policy name: 1-32 chars of a-z 0-9 _ -');
   if (!KINDS.includes(kind)) throw new Error('kind must be one of ' + KINDS.join(', '));
+  if (days != null && !Number.isFinite(Number(days))) throw new Error('policy days must be a number'); // NaN would be stored as NULL = lifetime
   if ((kind === 'trial' || kind === 'subscription') && !(Number(days) > 0)) throw new Error(`a ${kind} policy needs --days`);
   q(`INSERT INTO policies (product, name, kind, days, max_machines, max_concurrent, features, offline_days, created)
               VALUES (?,?,?,?,?,?,?,?,?)
@@ -540,6 +541,7 @@ function mintKey({ product = null, policy = null, plan = null, days, key = null,
               : pol ? pol.max_machines : (hwidLocked ? 1 : 0);
   if (!Number.isFinite(seats)) throw new Error('maxMachines must be a number');
   const d = days !== undefined && days !== null ? days : pol ? pol.days : null;
+  if (d != null && !Number.isFinite(Number(d))) throw new Error('days must be a number'); // NaN would be stored as NULL = lifetime
   const expires = d == null ? null : now() + Math.round(d * 86_400);
   const k = key || genKeyString(p.key_prefix);
   q(`INSERT INTO keys (key, product, plan, created, expires, hwid_locked, max_machines, note,

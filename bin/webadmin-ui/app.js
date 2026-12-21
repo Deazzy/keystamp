@@ -990,7 +990,7 @@
   // ---- settings: limits, alerts, backups -------------------------------------------------
   function fillRuntime(rt) {
     for (const [k, v] of Object.entries(rt.settings)) { const i = $('#f-' + k); if (i && !i.dataset.dirty) i.value = v; }
-    setText($('#backupInfo'), rt.lastBackup ? 'Last downloaded ' + ago(rt.lastBackup, rt.now) + ' ago (' + fmtFull(rt.lastBackup) + ').' : 'No backup downloaded from this panel yet.');
+    setText($('#backupInfo'), rt.lastBackup ? 'Last downloaded ' + ago(rt.lastBackup, rt.now) + ' (' + fmtFull(rt.lastBackup) + ').' : 'No backup downloaded from this panel yet.');
   }
   async function saveRuntime(form, names) {
     const vals = Object.fromEntries(new FormData(form));

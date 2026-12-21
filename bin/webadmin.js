@@ -199,7 +199,8 @@ async function authRoutes(req, res, pathname, ip) {
 
   const lockedOut = () => {
     const st = auth.throttleState(ip);
-    return st.locked ? tooMany(res, st) : null;
+    if (st.locked) tooMany(res, st);
+    return st.locked;
   };
   if (lockedOut()) return;
   let body; try { body = await readBody(req); } catch { return json(res, 400, { error: 'bad request' }); }
@@ -326,7 +327,7 @@ async function api(req, res, pathname, query, ip) {
       const row = body.policy
         ? ops.mint({ product: body.product || null, policy: String(body.policy), note: body.note || null, email: body.email || null }, { via: 'web' })
         : ops.mint({ product: body.product || null, plan: body.plan || 'default', days: body.days ? Number(body.days) : null,
-            hwidLocked: body.lock !== false, note: body.note || null }, { via: 'web' });
+            hwidLocked: body.lock !== false, note: body.note || null, email: body.email || null }, { via: 'web' });
       return json(res, 200, { key: row.key, row: oneKey(row.key) });
     }
     if (Object.hasOwn(KEY_ACTIONS, pathname)) {

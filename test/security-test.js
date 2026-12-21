@@ -97,6 +97,16 @@ async function main() {
     check('admin machines escapes newlines in a hardware ID', out.status === 0 && out.stdout.includes(String.raw`EVIL\n2026`) && out.stdout.trim().split('\n').length === 2);
   }
 
+  // ---- a mistyped --days must never make a key that lasts forever -----------
+  {
+    const { spawnSync } = require('node:child_process');
+    const admin = (...args) => spawnSync(process.execPath, [require('node:path').join(__dirname, '..', 'bin', 'admin.js'), ...args], { encoding: 'utf8', env: process.env });
+    const before = db.listKeys().length;
+    check('admin mint refuses --days 3O and --days with no value', admin('mint', '--days', '3O').status === 1 && admin('mint', '--days').status === 1 && db.listKeys().length === before);
+    check('admin policy create refuses them too', admin('policy', 'create', 'typo', '--days', '3O').status === 1 && admin('policy', 'create', 'typo', '--days').status === 1 && !db.getPolicy(app.id, 'typo'));
+    check('...while a real length and a lifetime key still work', admin('mint', '--days', '30').status === 0 && admin('mint').status === 0 && db.listKeys().length === before + 2);
+  }
+
   // ---- offline license files written by the CLI are owner-only -------------
   if (process.platform !== 'win32') {
     const { spawnSync } = require('node:child_process');

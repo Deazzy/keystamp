@@ -23,6 +23,8 @@ function parse(argv) {
   return out;
 }
 const str = (v) => (v != null && v !== true ? String(v) : null);
+// null when --days is absent. A bare --days becomes NaN, which db.js refuses, never a lifetime key.
+const daysOf = (a) => (a.days == null ? null : Number(str(a.days) ?? Number.NaN));
 
 function fmtExpiry(e) {
   if (e == null) return 'lifetime';
@@ -100,7 +102,7 @@ const policy = {
     const p = pickProduct(a);
     if (!name) throw new Error('usage: policy create <name> [--product id] --kind perpetual|subscription|trial [--days N] [--seats N] [--concurrent N] [--features a,b] [--offline-days N]');
     const pol = db.createPolicy(p.id, {
-      name, kind: str(a.kind) || 'perpetual', days: str(a.days) != null ? Number(a.days) : null,
+      name, kind: str(a.kind) || 'perpetual', days: daysOf(a),
       maxMachines: str(a.seats) != null ? Number(a.seats) : 1, maxConcurrent: str(a.concurrent) != null ? Number(a.concurrent) : 0,
       features: str(a.features) || [], offlineDays: str(a['offline-days']) != null ? Number(a['offline-days']) : 0,
     });
@@ -169,7 +171,7 @@ const commands = {
       product: p.id,
       policy: pol,
       plan: str(a.plan),
-      days: str(a.days) != null ? Number(a.days) : (pol ? undefined : null),
+      days: daysOf(a),
       key: str(a.key),
       maxMachines: str(a.seats) != null ? Number(a.seats) : pol ? null : (a['no-hwid-lock'] ? 0 : 1),
       maxConcurrent: str(a.concurrent) != null ? Number(a.concurrent) : null,
