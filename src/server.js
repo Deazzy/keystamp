@@ -6,10 +6,13 @@ const { clientIp: clientIpOf } = require('./client-ip');
 const db = require('./db');
 const kc = require('./crypto');
 const adminToken = require('./admin-token');
+const team = require('./team');
 const offline = require('./offline');
 const ops = require('./admin-ops');
 const pro = require('./pro');
 const addon = require('./addon');
+const releases = require('./releases');
+const webhooks = require('./webhooks');
 
 // Routes
 //   GET  /healthz                              liveness
@@ -19,6 +22,7 @@ const addon = require('./addon');
 //   POST /v1/products/<id>/deactivate          give a seat back (app closing / moving PC)
 //   POST /v1/products/<id>/trial               start (or resume) this machine's free trial -> a key
 //   POST /v1/products/<id>/offline             activate + get a signed offline license file
+//   POST /v1/products/<id>/download            the product's latest (or named) release file, for activated keys
 //   GET  /v1/products/<id>/public-key          the product's public key (for setup only; ship it pinned)
 //   Pro add-on only (src/addon.js), 402 without a Pro license:
 //   GET  /portal, POST /v1/portal/lookup|release   customer self-service page (KEYSTAMP_PORTAL=0 to turn off)
@@ -112,6 +116,8 @@ setInterval(() => {
   }
   for (const [ip, arr] of adminFails) if (!arr.some((x) => t - x < 60_000)) adminFails.delete(ip);
   db.sweepSessions();
+  webhooks.deliverDue().catch(() => {});
+  webhooks.prune();
   addon.emit('sweep', { n: ++sweeps });
 }, 60 * 1000).unref();
 
@@ -120,7 +126,7 @@ setInterval(() => {
 // The old /api/* routes (legacy = true) go through reply(), which removes the fields that the
 // original client never had, so its replies keep their exact original shape. This is the only
 // place that knows the two shapes differ.
-const LEGACY_DROPS = ['product', 'kind', 'features', 'seats', 'seats_used', 'concurrent', 'hb_interval'];
+const LEGACY_DROPS = ['product', 'kind', 'features', 'seats', 'seats_used', 'concurrent', 'hb_interval', 'meta', 'update'];
 function reply(ctx, obj) {
   if (ctx.legacy) for (const f of LEGACY_DROPS) delete obj[f];
   signedResponse(ctx.res, ctx.product, obj);
@@ -158,12 +164,13 @@ async function handleLicense(ctx) {
 
   if (db.isLockedDown(product)) return fail('locked'); // kill switch: no one signs in
   if (!key || !hwid || !sessionid || !challenge) return fail('bad_request');
+  if (db.blocked(hwid, ip)) return fail('blocked');
   // The challenge must match the session we just issued, and is single-use. We also recover
   // the client nonce stored at init, to echo it (signed) so a replayed reply is caught.
   const sess = db.consumeSession(product, sessionid, challenge);
   if (!sess) return fail('bad_session');
 
-  const r = db.evaluateKey(product, key, hwid);
+  const r = db.evaluateKey(product, key, hwid, ip);
   if (!r.ok) return fail(r.reason);
 
   db.log('license_ok', { key, hwid, ip, detail: r.plan, product: product.id });
@@ -179,7 +186,8 @@ async function handleLicense(ctx) {
     expires: r.expires == null ? 0 : r.expires, // 0 = lifetime
     secret: kc.loadSecret(product).toString('base64'), // the server-gated secret K
     epoch: db.productEpoch(product),
-    kind: r.kind, features: r.features, seats: r.seats, seats_used: r.seats_used, concurrent: r.concurrent, hb_interval: cfg.hbIntervalSec,
+    kind: r.kind, features: r.features, meta: r.meta, seats: r.seats, seats_used: r.seats_used, concurrent: r.concurrent, hb_interval: cfg.hbIntervalSec,
+    ...releases.updateField(product.id, db.getKey(key), body),
     ts: db.now(),
   });
 }
@@ -198,7 +206,8 @@ async function handleHeartbeat(ctx) {
 
   if (db.isLockedDown(product)) return fail('locked'); // kill switch also kicks everyone running
   if (!key || !hwid || !nonce) return fail('bad_request');
-  const r = db.heartbeatCheck(product, key, hwid);
+  if (db.blocked(hwid, ip)) return fail('blocked');
+  const r = db.heartbeatCheck(product, key, hwid, ip);
   if (!r.ok) return fail(r.reason);
 
   // Optional integrity proof = base64( SHA256( K || expected .text hash || nonce ) ). This is client
@@ -228,7 +237,8 @@ async function handleHeartbeat(ctx) {
     expires: r.expires == null ? 0 : r.expires,
     secret: kc.loadSecret(product).toString('base64'),
     epoch: db.productEpoch(product),
-    kind: r.kind, features: r.features,
+    kind: r.kind, features: r.features, meta: r.meta,
+    ...releases.updateField(product.id, db.getKey(key), body),
     ts: db.now(),
   });
 }
@@ -253,6 +263,7 @@ async function handleTrial(ctx) {
   const fail = (reason) => reply(ctx, { ...base, status: 'fail', reason, ts: db.now() });
   if (db.isLockedDown(product)) return fail('locked');
   if (!hwid) return fail('bad_request');
+  if (db.blocked(hwid, ip)) return fail('blocked');
   const r = db.startTrial(product, hwid, body.policy ? String(body.policy) : null, ip);
   if (!r.ok) return fail(r.reason);
   const row = db.getKey(r.key);
@@ -268,12 +279,13 @@ async function handleOffline(ctx) {
                                          reason, hwid, nonce, ts: db.now() });
   if (db.isLockedDown(product)) return fail('locked');
   if (!key || !hwid) return fail('bad_request');
+  if (db.blocked(hwid, ip)) return fail('blocked');
   const row = db.getKey(key);
   if (row && row.product === product.id && !(row.offline_days > 0)) return fail('offline_not_allowed');
   // Floating seats are freed when an app logs out, but an offline file keeps working until it
   // expires. Handing files to a floating key would let it run on more machines than it paid for.
   if (row && row.product === product.id && row.max_concurrent > 0) return fail('offline_not_allowed');
-  const r = db.evaluateKey(product, key, hwid);
+  const r = db.evaluateKey(product, key, hwid, ip);
   if (!r.ok) return fail(r.reason);
   const { file, validUntil } = offline.issue(product, db.getKey(key), hwid, row.offline_days);
   db.noteOfflineIssue(key, hwid, validUntil);
@@ -286,6 +298,7 @@ async function handleOffline(ctx) {
 const CLIENT_ACTIONS = {
   init: handleInit, license: handleLicense, heartbeat: handleHeartbeat,
   deactivate: handleDeactivate, trial: handleTrial, offline: handleOffline,
+  download: async (ctx) => releases.download(ctx, await readClientBody(ctx.req)),
 };
 
 // ---- admin API (for a developer's own shop/backend) -------------------------
@@ -293,12 +306,16 @@ const CLIENT_ACTIONS = {
 //   GET    /v1/admin/products
 //   GET    /v1/admin/products/<id>/keys
 //   GET    /v1/admin/products/<id>/policies
-//   POST   /v1/admin/products/<id>/policies      { name, kind, days, max_machines, max_concurrent, features, offline_days }
+//   POST   /v1/admin/products/<id>/policies      { name, kind, days, max_machines, max_concurrent, features, offline_days,
+//                                                  max_ips, ip_timeout_days, machine_timeout_days, expiry_start, metadata }
 //   POST   /v1/admin/products/<id>/keys          { policy } or { plan, days, max_machines, max_concurrent, features, note, email, key }
+//                                                  (+ the same limit fields as policies, to override them)
 //   POST   /v1/admin/keys/<key>/offline           { hwid, days } -> signed offline license file
 //   GET    /v1/admin/keys/<key>
 //   POST   /v1/admin/keys/<key>/ban | /unban | /reset-machines | /extend {days}
 //   POST   /v1/admin/keys/<key>/release           { hwid }
+//   POST   /v1/admin/keys/<key>/ips {ips} | /metadata {metadata}
+//   GET    /v1/admin/blocklist   POST /v1/admin/blocklist { kind: hwid|ip, value, note }   DELETE /v1/admin/blocklist/<kind>/<value>
 //   DELETE /v1/admin/keys/<key>
 
 const adminFails = new Map();
@@ -313,22 +330,28 @@ function publicKeyRow(k) {
            created: k.created, expires: k.expires, banned: !!k.banned,
            max_machines: db.seatLimit(k), max_concurrent: k.max_concurrent || 0, features: db.parseFeatures(k.features),
            offline_days: k.offline_days || 0, machines: db.machinesOf(k.key),
+           max_ips: k.max_ips, ip_timeout_days: k.ip_timeout_days, machine_timeout_days: k.machine_timeout_days,
+           pending_days: k.pending_days, metadata: db.metaOf(k),
            uses: k.uses, last_seen: k.last_seen, note: k.note, email: k.email };
 }
 
 async function handleAdmin(req, res, ip, parts) {
   if (!cfg.adminApi) return plainError(res, 404, 'not found');
   if (adminThrottled(ip)) return plainError(res, 429, 'slow down');
-  if (!adminToken.matches(adminToken.fromRequest(req), adminToken.load())) {
-    adminFails.get(ip).push(Date.now());
-    return plainError(res, 401, 'unauthorized');
+  // The admin token, or a named API key (src/team.js). Failures of either feed the same throttle.
+  const bearer = adminToken.fromRequest(req);
+  let by = 'admin_api';
+  if (!adminToken.matches(bearer, adminToken.load())) {
+    const k = team.apiKeyAuth(bearer);
+    if (!k) { adminFails.get(ip).push(Date.now()); return plainError(res, 401, 'unauthorized'); }
+    if (k.scope === 'read' && req.method !== 'GET') return plainError(res, 403, 'this API key is read-only');
+    by = `api:${k.name}`;
   }
   let body = {};
   if (req.method === 'POST') {
     try { body = await readJson(req); } catch { return plainError(res, 400, 'bad request'); }
   }
   const [a, b, c, d] = parts; // segments after /v1/admin/
-  const by = 'admin_api';
 
   if (a === 'products' && !b && req.method === 'GET') {
     return json(res, 200, { products: db.listProducts().map((p) => ({ id: p.id, name: p.name, key_prefix: p.key_prefix, epoch: db.productEpoch(p), locked: !!p.locked })) });
@@ -341,7 +364,7 @@ async function handleAdmin(req, res, ip, parts) {
       try {
         const pol = db.createPolicy(p.id, { name: body.name, kind: body.kind || 'perpetual', days: body.days,
           maxMachines: body.max_machines == null ? 1 : body.max_machines, maxConcurrent: body.max_concurrent || 0,
-          features: body.features || [], offlineDays: body.offline_days || 0 });
+          features: body.features || [], offlineDays: body.offline_days || 0, ...ops.limitOpts(body) });
         return json(res, 201, pol);
       } catch (e) { return plainError(res, 400, e.message); }
     }
@@ -363,6 +386,7 @@ async function handleAdmin(req, res, ip, parts) {
         offlineDays: body.offline_days != null ? Number(body.offline_days) : null,
         key: body.key ? String(body.key) : null, note: body.note == null ? null : String(body.note),
         email: body.email ? String(body.email) : null,
+        ...ops.limitOpts(body),
       }, { via: by });
       return json(res, 201, publicKeyRow(row));
     }
@@ -383,11 +407,24 @@ async function handleAdmin(req, res, ip, parts) {
       return res.end(file);
     }
     // The other key actions go through src/admin-ops.js (same checks and audit log as the web panel).
-    const API_ACTIONS = { ban: 'ban', unban: 'unban', 'reset-machines': 'reset-hwid', release: 'release', extend: 'extend' };
+    const API_ACTIONS = { ban: 'ban', unban: 'unban', 'reset-machines': 'reset-hwid', release: 'release', extend: 'extend', ips: 'ips', metadata: 'metadata' };
     if (req.method === 'POST' && API_ACTIONS[c]) {
       if (c === 'extend' && !(Number(body.days) > 0)) return plainError(res, 400, 'days must be a positive number');
       ops.perform(API_ACTIONS[c], key, body, { via: by });
       return json(res, 200, publicKeyRow(db.getKey(key)));
+    }
+  }
+  if (a === 'blocklist') {
+    if (!b && req.method === 'GET') return json(res, 200, { blocklist: db.listBlocks() });
+    if (!b && req.method === 'POST') {
+      try { db.blockAdd(String(body.kind || ''), body.value, body.note); } catch (e) { return plainError(res, 400, e.message); }
+      db.log('admin_block', { ip, detail: `via=${by} ${body.kind}` });
+      return json(res, 201, { ok: true });
+    }
+    if (b && c && req.method === 'DELETE') {
+      if (!db.blockRemove(b, decodeURIComponent(c))) return plainError(res, 404, 'not on the blocklist');
+      db.log('admin_unblock', { ip, detail: `via=${by} ${b}` });
+      return json(res, 200, { ok: true });
     }
   }
   return plainError(res, 404, 'not found');
@@ -422,7 +459,7 @@ const server = http.createServer(async (req, res) => {
       return await extRoute({ req, res, ip, url });
     }
 
-    const v1 = /^\/v1\/products\/([a-z][a-z0-9_]{1,31})\/(init|license|heartbeat|deactivate|trial|offline|public-key)$/.exec(p);
+    const v1 = /^\/v1\/products\/([a-z][a-z0-9_]{1,31})\/(init|license|heartbeat|deactivate|trial|offline|download|public-key)$/.exec(p);
     if (v1) {
       if (rateLimited(ip)) return plainError(res, 429, 'slow down');
       const product = db.getProduct(v1[1]);

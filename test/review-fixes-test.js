@@ -1,0 +1,118 @@
+'use strict';
+// Regression checks for the security review of the Lukittu-gap features: each block reproduces
+// one finding and checks it is fixed.
+const { check, done } = require('./_tmpenv'); // must load first: throwaway DB + keys
+const fs = require('node:fs');
+const { Readable } = require('node:stream');
+const L = require('../src/licensing');
+const db = require('../src/db');
+const ops = require('../src/admin-ops');
+const offline = require('../src/offline');
+const team = require('../src/team');
+const webhooks = require('../src/webhooks');
+const releases = require('../src/releases');
+
+const T = 1_800_000_000, DAY = 86_400;
+let t = T;
+L.setClock(() => t);
+db.open();
+const p = db.createProduct({ id: 'rev' });
+const throws = (fn) => { try { fn(); return false; } catch { return true; } };
+
+async function main() {
+  // 1. Auto-cleanup must not hand the same machine a second free trial, or drop billing records.
+  db.createPolicy('rev', { name: 'trial', kind: 'trial', days: 7 });
+  const tr = db.startTrial(p, 'HWID-1');
+  const banned = db.mintKey({ product: 'rev', days: 1 }).key; db.setBanned(banned, true, 'dispute');
+  const sub = db.mintKey({ product: 'rev', days: 1 }).key; db.setBilling(sub, { subscriptionRef: 'sub_1' });
+  const plain = db.mintKey({ product: 'rev', days: 1 }).key;
+  t += 30 * DAY;
+  db.setRuntime('deleteExpiredAfterDays', 10);
+  db.purgeExpiredKeys();
+  check('cleanup: the trial machine still gets its old trial back', db.startTrial(p, 'HWID-1').existing === true && !!db.getKey(tr.key));
+  check('cleanup: banned and subscription keys are kept', !!db.getKey(banned) && !!db.getKey(sub));
+  check('cleanup: an ordinary expired key is removed', !db.getKey(plain));
+
+  // 4. A password reset or remove + re-add from another process ends the old web session.
+  await team.addUser('sam', 'support', 'correct horse battery staple 1');
+  const sess = { user: 'sam', stamp: team.sessionStamp('sam') };
+  check('session: valid before the reset', team.liveRole(sess) === 'support');
+  await team.resetPassword('sam', 'correct horse battery staple 2');
+  check('session: ends after a password reset', team.liveRole(sess) === null);
+  const s2 = { user: 'sam', stamp: team.sessionStamp('sam') };
+  team.removeUser('sam');
+  await team.addUser('sam', 'support', 'correct horse battery staple 3');
+  check('session: does not come back when the name is reused', team.liveRole(s2) === null);
+
+  // 5. Named users can't be owners (they have no 2FA step).
+  let refused = false;
+  try { await team.addUser('boss', 'owner', 'correct horse battery staple 4'); } catch { refused = true; }
+  check('team: named owner accounts are refused', refused);
+
+  // 6. An admin-issued offline file starts a first-use key's clock and can't outlive it.
+  db.createPolicy('rev', { name: 'bundle', kind: 'subscription', days: 30, expiryStart: 'first_use' });
+  const fu = db.mintKey({ product: 'rev', policy: 'bundle' });
+  const { validUntil } = offline.issue(p, fu, 'PC', 365);
+  check('offline: the clock starts', db.getKey(fu.key).pending_days === null && db.getKey(fu.key).expires === t + 30 * DAY);
+  check('offline: the file ends with the key', validUntil === t + 30 * DAY);
+
+  // 7. IPv6 counts per /64, and IPv4 behind an IPv6 socket matches plain IPv4.
+  check('ip: ::ffff:1.2.3.4 is 1.2.3.4', db.ipKey('::ffff:1.2.3.4') === '1.2.3.4');
+  check('ip: IPv6 is grouped by /64', db.ipKey('2001:db8:0:1::5') === db.ipKey('2001:db8:0:1:aaaa:bbbb:cccc:dddd'));
+  check('ip: another /64 is another address', db.ipKey('2001:db8:0:2::5') !== db.ipKey('2001:db8:0:1::5'));
+  const k6 = db.mintKey({ product: 'rev', maxMachines: 0, maxIps: 1 }).key;
+  check('ip: rotating privacy addresses use one slot', db.evaluateKey(p, k6, 'A', '2001:db8:0:1::5').ok && db.evaluateKey(p, k6, 'A', '2001:db8:0:1::9').ok);
+  db.blockAdd('ip', '9.9.9.9');
+  check('block: plain IPv4 entry matches the IPv4-mapped form', db.blocked('X', '::ffff:9.9.9.9') === 'ip');
+  db.blockAdd('ip', '2001:db8:dead:beef::1');
+  check('block: an IPv6 entry covers its /64', db.blocked('X', '2001:db8:dead:beef::77') === 'ip');
+  check('block: removing by the typed address works', db.blockRemove('ip', '2001:db8:dead:beef::1') === 1);
+
+  // Code review: a full reset frees IP slots too; loopback can't be blocked (behind a tunnel it is everyone).
+  const kr = db.mintKey({ product: 'rev', maxMachines: 0, maxIps: 1 }).key;
+  db.evaluateKey(p, kr, 'A', '5.5.5.5');
+  check('reset: a second IP is refused before the reset', db.evaluateKey(p, kr, 'A', '6.6.6.6').reason === 'ip_limit');
+  ops.perform('reset-hwid', kr, {}, { via: 'test' });
+  check('reset: after "reset machines" the customer\'s new IP works', db.evaluateKey(p, kr, 'A', '6.6.6.6').ok);
+  check('block: loopback is refused', throws(() => db.blockAdd('ip', '127.0.0.1')) && throws(() => db.blockAdd('ip', '::ffff:127.0.0.1')));
+  db.open().prepare("INSERT INTO blocklist (kind, value, created) VALUES ('ip', '127.0.0.1', 0)").run(); // e.g. from an older version
+  check('block: a stored loopback entry never blocks tunnel traffic', db.blocked('X', '127.0.0.1') === null);
+
+  // 8. The remaining private IPv6 forms are refused as webhook targets.
+  for (const ip of ['::127.0.0.1', 'fec0::1', '2002:7f00:1::1', '::ffff:7f00:1', '169.254.169.254'])
+    check(`ssrf: ${ip} refused`, webhooks.isPrivateIp(ip));
+  check('ssrf: a public address is allowed', !webhooks.isPrivateIp('93.184.216.34'));
+  check('ssrf: http:// refused', throws(() => webhooks.checkUrl('http://example.com/hook')));
+
+  // 11. Saving a policy without the new fields keeps them; metadata needs a value.
+  db.createPolicy('rev', { name: 'gold', maxIps: 3, machineTimeoutDays: 9, metadata: { tier: 'gold' } });
+  const g = db.createPolicy('rev', { name: 'gold', kind: 'perpetual' }); // like an older API client
+  check('policy: an old-style save keeps the new fields', g.max_ips === 3 && g.machine_timeout_days === 9 && g.metadata.tier === 'gold');
+  const km = db.mintKey({ product: 'rev', policy: 'gold' }).key;
+  check('metadata: a request without metadata is refused, not a silent wipe',
+    throws(() => ops.perform('metadata', km, {}, { via: 'test' })) && db.metaOf(db.getKey(km)).tier === 'gold');
+
+  // 12. One key can't pull the same file over and over.
+  await releases.add({ product: 'rev', version: '1.0.0', name: 'app.zip' }, Readable.from([Buffer.from('payload')]));
+  releases.setPublished('rev', 'stable', '1.0.0', true);
+  const kd = db.mintKey({ product: 'rev', maxMachines: 1 }).key;
+  db.evaluateKey(p, kd, 'DL');
+  const fake = () => { const r = { code: 0, writeHead(c) { r.code = c; }, end() {}, on() { return r; }, once() { return r; }, emit() {}, write() { return true; }, destroy() {} }; return r; };
+  let last = 0;
+  for (let i = 0; i < 21; i++) {
+    const res = fake();
+    await releases.download({ res, ip: '8.8.8.8', product: p }, { body: {}, key: kd, hwid: 'DL' });
+    last = res.code;
+  }
+  check('download: the 21st download in a day is refused', last === 429);
+
+  // 10. Two uploads of the same version: the loser must not delete the winner's file.
+  const up = (body) => releases.add({ product: 'rev', version: '2.0.0', name: 'a.zip' }, Readable.from([Buffer.from(body)]));
+  const res2 = await Promise.allSettled([up('first'), up('second')]);
+  const won = releases.list('rev').find((r) => r.version === '2.0.0');
+  check('upload race: one wins, one gets 409', res2.filter((r) => r.status === 'fulfilled').length === 1);
+  check('upload race: the winner\'s file is still on disk', !!won && fs.existsSync(releases.filePath(won)));
+
+  done();
+}
+main().catch((e) => { console.error(e); process.exit(1); });

@@ -91,6 +91,8 @@ inline std::string explain(const std::string& reason) {
         {"clock", "Your computer's date and time look wrong. Correct them and try again."},
         {"bad_signature", "The license server's reply could not be verified. Something may be intercepting the connection."},
         {"bad_file", "That isn't a valid license file for this app."},
+        {"ip_limit", "This key is being used from too many places."},
+        {"blocked", "This computer or network has been blocked."},
     };
     auto it = m.find(reason);
     return it != m.end() ? it->second : "The license check failed (" + reason + "). Please try again or contact support.";

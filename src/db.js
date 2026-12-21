@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const net = require('node:net');
 const Database = require('better-sqlite3');
 const cfg = require('./config');
 const kc = require('./crypto');
@@ -159,6 +160,28 @@ function migrate() {
       type     TEXT,
       received INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS webhooks (          -- OUTGOING webhooks (see src/webhooks.js)
+      id      TEXT PRIMARY KEY,
+      url     TEXT NOT NULL,
+      secret  TEXT NOT NULL,
+      events  TEXT NOT NULL,                       -- JSON array of event names, or '*'
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS webhook_deliveries (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      webhook    TEXT NOT NULL,
+      event      TEXT NOT NULL,
+      payload    TEXT NOT NULL,
+      attempts   INTEGER NOT NULL DEFAULT 0,
+      next_at    INTEGER NOT NULL,
+      status     TEXT NOT NULL DEFAULT 'pending',  -- pending | ok | failed
+      last_code  INTEGER,
+      last_error TEXT,
+      created    INTEGER NOT NULL,
+      done_at    INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_wh_due ON webhook_deliveries (status, next_at);
     CREATE TABLE IF NOT EXISTS subscriptions (
       ref        TEXT PRIMARY KEY,
       period_end INTEGER
@@ -187,7 +210,48 @@ function migrate() {
     );
     CREATE INDEX IF NOT EXISTS idx_sales_ts ON sales(ts);
     CREATE INDEX IF NOT EXISTS idx_releases_key ON releases(key, ts);
+    -- Addresses a key was used from, for max_ips (one row per key + IP).
+    CREATE TABLE IF NOT EXISTS key_ips (
+      key        TEXT NOT NULL,
+      ip         TEXT NOT NULL,
+      first_seen INTEGER NOT NULL,
+      last_seen  INTEGER NOT NULL,
+      PRIMARY KEY (key, ip)
+    );
+    -- Machines and addresses refused on every key, whatever key they use.
+    CREATE TABLE IF NOT EXISTS blocklist (
+      kind    TEXT    NOT NULL,                -- hwid | ip
+      value   TEXT    NOT NULL,
+      note    TEXT,
+      hits    INTEGER NOT NULL DEFAULT 0,
+      created INTEGER NOT NULL,
+      PRIMARY KEY (kind, value)
+    );
+    -- Downloadable versions of a product (src/releases.js). Not the seat-release table above.
+    CREATE TABLE IF NOT EXISTS versions (
+      product     TEXT NOT NULL,
+      version     TEXT NOT NULL,
+      branch      TEXT NOT NULL DEFAULT 'stable',
+      status      TEXT NOT NULL DEFAULT 'draft',   -- draft | published
+      notes       TEXT,
+      file_name   TEXT,
+      file_size   INTEGER,
+      file_sha256 TEXT,
+      feature     TEXT,                            -- only keys with this feature flag may download it
+      created     INTEGER NOT NULL,
+      published   INTEGER,
+      PRIMARY KEY (product, branch, version)
+    );
   `);
+  // Lukittu-gap limits. On policies they are templates; minting copies them onto the key.
+  for (const t of ['policies', 'keys']) {
+    addColumnIfMissing(t, 'max_ips', 'INTEGER NOT NULL DEFAULT 0');              // 0 = no IP limit
+    addColumnIfMissing(t, 'ip_timeout_days', 'INTEGER NOT NULL DEFAULT 0');      // unseen this long: the IP stops counting
+    addColumnIfMissing(t, 'machine_timeout_days', 'INTEGER NOT NULL DEFAULT 0'); // unseen this long: the machine frees its seat
+    addColumnIfMissing(t, 'metadata', "TEXT NOT NULL DEFAULT '{}'");             // JSON object added to the signed reply as meta
+  }
+  addColumnIfMissing('policies', 'expiry_start', "TEXT NOT NULL DEFAULT 'created'"); // created | first_use
+  addColumnIfMissing('keys', 'pending_days', 'INTEGER'); // first_use keys: days to grant at first activation (expires stays NULL until then)
   if (db.prepare('SELECT COUNT(*) c FROM releases').get().c === 0) {
     db.prepare(`INSERT INTO releases (key, ts) SELECT key, ts FROM logs
                 WHERE event = 'machine_released' AND key IS NOT NULL AND ts >= ?`).run(now() - 30 * 86_400);
@@ -271,6 +335,7 @@ function createProduct({ id, name = null, keyPrefix = null } = {}) {
               VALUES (@id, @name, @key_prefix, @keys_dir, @seal_magic, @epoch, @created)`)
     .run({ ...row, created: now() });
   if (!getSetting('default_product')) setSetting('default_product', id);
+  require('./webhooks').emit('product.created', { id, name: row.name }); // lazy: webhooks.js needs this module
   return getProduct(id);
 }
 
@@ -298,32 +363,59 @@ function setProductLocked(id, locked) {
 
 const KINDS = ['perpetual', 'subscription', 'trial'];
 
-function createPolicy(product, { name, kind = 'perpetual', days = null, maxMachines = 1, maxConcurrent = 0, features = [], offlineDays = 0 } = {}) {
+const EXPIRY_STARTS = new Set(['created', 'first_use']);
+
+// Custom fields a seller adds to every signed reply (tier name, seat count, ...). Kept small
+// because it rides along on every heartbeat.
+function parseMetadata(m) {
+  if (m == null || m === '') return {};
+  let v = m;
+  if (typeof m === 'string') { try { v = JSON.parse(m); } catch { throw new Error('metadata must be a JSON object'); } }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('metadata must be a JSON object');
+  if (JSON.stringify(v).length > 2048) throw new Error('metadata is limited to 2 KB');
+  return v;
+}
+const metaOf = (row) => { try { return parseMetadata(row.metadata); } catch { return {}; } };
+const count = (v) => Math.max(0, Math.floor(Number(v)) || 0);
+
+function createPolicy(product, { name, kind = 'perpetual', days = null, maxMachines = 1, maxConcurrent = 0, features = [], offlineDays = 0,
+                                 maxIps = null, ipTimeoutDays = null, machineTimeoutDays = null, expiryStart = null, metadata = null } = {}) {
   if (!getProduct(product)) throw new Error('no such product: ' + product);
   name = String(name || '').trim().toLowerCase();
   if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(name)) throw new Error('policy name: 1-32 chars of a-z 0-9 _ -');
   if (!KINDS.includes(kind)) throw new Error('kind must be one of ' + KINDS.join(', '));
   if (days != null && !Number.isFinite(Number(days))) throw new Error('policy days must be a number'); // NaN would be stored as NULL = lifetime
   if ((kind === 'trial' || kind === 'subscription') && !(Number(days) > 0)) throw new Error(`a ${kind} policy needs --days`);
-  q(`INSERT INTO policies (product, name, kind, days, max_machines, max_concurrent, features, offline_days, created)
-              VALUES (?,?,?,?,?,?,?,?,?)
+  // Fields left out keep the policy's current values, so an older client saving it doesn't reset them.
+  const prev = getPolicy(product, name) || {};
+  maxIps ??= prev.max_ips; ipTimeoutDays ??= prev.ip_timeout_days; machineTimeoutDays ??= prev.machine_timeout_days;
+  metadata ??= prev.metadata;
+  expiryStart = expiryStart || prev.expiry_start || 'created';
+  if (!EXPIRY_STARTS.has(expiryStart)) throw new Error('expiry start must be one of ' + [...EXPIRY_STARTS].join(', '));
+  if (expiryStart === 'first_use' && !(Number(days) > 0)) throw new Error('expiry from first use needs --days');
+  q(`INSERT INTO policies (product, name, kind, days, max_machines, max_concurrent, features, offline_days,
+                           max_ips, ip_timeout_days, machine_timeout_days, expiry_start, metadata, created)
+              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
               ON CONFLICT(product, name) DO UPDATE SET kind=excluded.kind, days=excluded.days,
                 max_machines=excluded.max_machines, max_concurrent=excluded.max_concurrent,
-                features=excluded.features, offline_days=excluded.offline_days`)
-    .run(product, name, kind, days == null ? null : Number(days), Math.max(0, Number(maxMachines) || 0),
-         Math.max(0, Number(maxConcurrent) || 0), JSON.stringify(parseFeatures(features)), Math.max(0, Number(offlineDays) || 0), now());
+                features=excluded.features, offline_days=excluded.offline_days, max_ips=excluded.max_ips,
+                ip_timeout_days=excluded.ip_timeout_days, machine_timeout_days=excluded.machine_timeout_days,
+                expiry_start=excluded.expiry_start, metadata=excluded.metadata`)
+    .run(product, name, kind, days == null ? null : Number(days), count(maxMachines), count(maxConcurrent),
+         JSON.stringify(parseFeatures(features)), count(offlineDays), count(maxIps), count(ipTimeoutDays),
+         count(machineTimeoutDays), expiryStart, JSON.stringify(parseMetadata(metadata)), now());
   return getPolicy(product, name);
 }
 
 function getPolicy(product, name) {
   const r = q('SELECT * FROM policies WHERE product = ? AND name = ?').get(product, String(name || '').toLowerCase());
-  return r ? { ...r, features: parseFeatures(r.features) } : null;
+  return r ? { ...r, features: parseFeatures(r.features), metadata: metaOf(r) } : null;
 }
 
 function listPolicies(product = null) {
   const rows = product ? q('SELECT * FROM policies WHERE product = ? ORDER BY created').all(product)
                        : q('SELECT * FROM policies ORDER BY product, created').all();
-  return rows.map((r) => ({ ...r, features: parseFeatures(r.features) }));
+  return rows.map((r) => ({ ...r, features: parseFeatures(r.features), metadata: metaOf(r) }));
 }
 
 function deletePolicy(product, name) {
@@ -361,12 +453,29 @@ function sweepSessions() {
   q('DELETE FROM sessions WHERE expires < ?').run(now() - 3600);
   q('DELETE FROM releases WHERE ts < ?').run(now() - 31 * 86_400);
   forgetOldIps();
+  purgeExpiredKeys();
+}
+
+// Deletes keys that ran out more than `days` days ago (0 = keep them forever). Keeps the SQLite
+// file small on a Pi. Returns how many keys went.
+function purgeExpiredKeys(days = runtime('deleteExpiredAfterDays')) {
+  if (!(days > 0)) return 0;
+  return transaction(() => {
+    // Kept: trial keys (their trials row is what stops a second free trial on that machine), banned
+    // keys (the ban is the record) and subscription keys (a late payment can still renew them).
+    const old = q(`SELECT key, product FROM keys WHERE expires IS NOT NULL AND expires < ? AND banned = 0
+                   AND subscription_ref IS NULL AND key NOT IN (SELECT key FROM trials)`).all(now() - days * 86_400);
+    for (const r of old) { deleteKey(r.key); log('key_purged', { key: r.key, product: r.product, detail: `expired over ${days}d ago` }); }
+    return old.length;
+  });
 }
 
 // Erases IP addresses older than KEYSTAMP_IP_RETENTION_DAYS from the event log. The stored data
 // isn't encrypted, so keeping less is the simplest protection. Returns how many rows changed.
 function forgetOldIps(days = runtime('ipRetentionDays')) {
   if (!(days > 0)) return 0;
+  // key_ips (for max_ips) follows the same rule, so an IP limit's memory never outlasts retention.
+  q('DELETE FROM key_ips WHERE last_seen < ?').run(now() - days * 86_400);
   return q('UPDATE logs SET ip = NULL WHERE ip IS NOT NULL AND ts < ?').run(now() - days * 86_400).changes;
 }
 
@@ -393,15 +502,19 @@ function seatsUsed(key) {
 // The full license decision for a fresh login: gather the facts, let licensing.js decide,
 // then write what it decided. Activates a new machine if a seat is free.
 // Returns { ok, reason, plan, expires, kind, features, seats, seats_used, concurrent }.
-function evaluateKey(product, key, hwid) {
+function evaluateKey(product, key, hwid, ip = null) {
   return transaction(() => {
     const t = now();
-    const row = getKey(key);
+    let row = getKey(key);
+    if (row) dropTimedOut(row, t);
     const known = !!(row && q('SELECT 1 FROM machines WHERE key = ? AND hwid = ?').get(key, hwid));
     let used = row ? seatsUsed(key) : 0;
     const d = rules.decideLogin({ row, productId: product.id, known, seatsUsed: used,
                                    running: row ? runningOthers(key, hwid) : 0, at: t });
     if (!d.ok) return d;
+    const ipFail = trackIp(row, ip, t);
+    if (ipFail) return ipFail;
+    row = startClock(row, t);
     if (d.activate) {
       q('INSERT INTO machines (key, hwid, first_seen, last_seen) VALUES (?,?,?,?)').run(key, hwid, t, t);
       used++;
@@ -409,23 +522,75 @@ function evaluateKey(product, key, hwid) {
       q('UPDATE machines SET last_seen = ? WHERE key = ? AND hwid = ?').run(t, key, hwid);
     }
     q('UPDATE keys SET uses = uses + 1, last_seen = ? WHERE key = ?').run(t, key);
-    return rules.grantOf(row, { seats: d.limit, seats_used: used, concurrent: d.conc });
+    return rules.grantOf(row, { seats: d.limit, seats_used: used, concurrent: d.conc, meta: metaOf(row) });
   });
+}
+
+// Machine and IP timeouts: anything this key hasn't seen for N days stops counting against its
+// limits. A machine holding an unexpired offline file is kept, since it may still be running.
+function dropTimedOut(row, t) {
+  if (row.machine_timeout_days > 0) {
+    q('DELETE FROM machines WHERE key = ? AND COALESCE(last_seen, first_seen) < ? AND COALESCE(offline_until, 0) <= ?')
+      .run(row.key, t - row.machine_timeout_days * 86_400, t);
+  }
+  if (row.ip_timeout_days > 0) q('DELETE FROM key_ips WHERE key = ? AND last_seen < ?').run(row.key, t - row.ip_timeout_days * 86_400);
+}
+
+// Records the address a key is used from and enforces max_ips. Returns a failure, or null.
+// Loopback (a tunnel we can't see past) is never counted: every visitor would share it.
+function trackIp(row, ip, t) {
+  if (!ip || UNCOUNTABLE_IPS.has(ip)) return null;
+  ip = ipKey(ip);
+  const knownIp = !!q('SELECT 1 FROM key_ips WHERE key = ? AND ip = ?').get(row.key, ip);
+  const used = q('SELECT COUNT(*) c FROM key_ips WHERE key = ?').get(row.key).c;
+  const d = rules.decideIp({ row, knownIp, ipsUsed: used });
+  if (!d.ok) return d;
+  q(`INSERT INTO key_ips (key, ip, first_seen, last_seen) VALUES (?,?,?,?)
+     ON CONFLICT(key, ip) DO UPDATE SET last_seen = excluded.last_seen`).run(row.key, ip, t, t);
+  return null;
+}
+
+// The form an address is counted and blocked in: IPv4 as is (also when it arrives as
+// ::ffff:a.b.c.d), IPv6 by its /64, since one home or phone rotates through many addresses in it.
+function ipKey(ip) {
+  ip = String(ip || '').toLowerCase().replace(/%.*$/, '');
+  const v4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
+  if (v4) return v4[1];
+  if (!net.isIPv6(ip)) return ip;
+  const [head, tail = ''] = ip.split('::');
+  const h = head ? head.split(':') : [], tl = tail ? tail.split(':') : [];
+  const full = [...h, ...Array.from({ length: Math.max(0, 8 - h.length - tl.length) }, () => '0'), ...tl];
+  return full.slice(0, 4).map((x) => Number.parseInt(x, 16).toString(16)).join(':') + '::/64';
+}
+
+// Keys sold to start on first use: the clock starts at the first successful check.
+function startKeyClock(row) { return startClock(row, now()); }
+function startClock(row, t) {
+  if (row.pending_days == null) return row;
+  q('UPDATE keys SET expires = ?, pending_days = NULL WHERE key = ?').run(t + Math.round(row.pending_days * 86_400), row.key);
+  return getKey(row.key);
 }
 
 // A lightweight re-check for heartbeats. It never activates a new machine and doesn't bump
 // the use counter (a heartbeat is not a fresh login).
-function heartbeatCheck(product, key, hwid) {
+function heartbeatCheck(product, key, hwid, ip = null) {
+  return transaction(() => heartbeatNow(product, key, hwid, ip));
+}
+function heartbeatNow(product, key, hwid, ip) {
   const t = now();
-  const row = getKey(key);
+  let row = getKey(key);
+  if (row) dropTimedOut(row, t);
   const machine = row ? q('SELECT last_seen FROM machines WHERE key = ? AND hwid = ?').get(key, hwid) || null : null;
   const d = rules.decideHeartbeat({ row, productId: product.id, machine,
                                     seatsUsed: row ? seatsUsed(key) : 0,
                                     running: row ? runningOthers(key, hwid) : 0, at: t });
   if (!d.ok) return d;
+  const ipFail = trackIp(row, ip, t);
+  if (ipFail) return ipFail;
+  row = startClock(row, t);
   q('UPDATE keys SET last_seen = ? WHERE key = ?').run(t, key);
   q('UPDATE machines SET last_seen = ? WHERE key = ? AND hwid = ?').run(t, key, hwid);
-  return rules.grantOf(row);
+  return rules.grantOf(row, { meta: metaOf(row) });
 }
 
 // Remember the latest offline file issued to a machine, so its seat stays taken until it runs out.
@@ -482,6 +647,7 @@ function startTrial(product, hwid, policyName = null, ip = null, maxPerIpPerDay 
     q('INSERT INTO trials (product, hwid, key, created) VALUES (?,?,?,?)').run(product.id, hwid, row.key, now());
     // Logged inside the transaction so the count above always sees every trial handed out.
     log('trial_start', { key: row.key, hwid, ip, product: product.id });
+    require('./webhooks').emit('trial.started', { key: row.key, product: product.id });
     return { ok: true, key: row.key, existing: false };
   });
 }
@@ -500,7 +666,7 @@ function setBilling(key, { email, orderRef, paymentRef, subscriptionRef } = {}) 
 }
 
 function setExpires(key, unixSec) {
-  return q('UPDATE keys SET expires = ? WHERE key = ?').run(unixSec, key).changes;
+  return q('UPDATE keys SET expires = ?, pending_days = NULL WHERE key = ?').run(unixSec, key).changes;
 }
 
 // Returns true the first time an event id is seen, false for a retry/duplicate.
@@ -528,7 +694,8 @@ function periodEndOf(ref) {
 // features (explicit arguments still win). Without one it works like before: maxMachines
 // (0 = unlimited), or the old hwidLocked flag (locked = 1 machine, unlocked = unlimited).
 function mintKey({ product = null, policy = null, plan = null, days, key = null, hwidLocked = true, maxMachines = null,
-                   maxConcurrent = null, features = null, kind = null, offlineDays = null, note = null, email = null } = {}) {
+                   maxConcurrent = null, features = null, kind = null, offlineDays = null, note = null, email = null,
+                   maxIps = null, ipTimeoutDays = null, machineTimeoutDays = null, expiryStart = null, metadata = null } = {}) {
   const p = product ? getProduct(product) : defaultProduct();
   if (!p) throw new Error(product ? 'no such product: ' + product : 'no product yet - create one with: npm run admin -- product create <id>');
   let pol = null;
@@ -542,18 +709,27 @@ function mintKey({ product = null, policy = null, plan = null, days, key = null,
   if (!Number.isFinite(seats)) throw new Error('maxMachines must be a number');
   const d = days !== undefined && days !== null ? days : pol ? pol.days : null;
   if (d != null && !Number.isFinite(Number(d))) throw new Error('days must be a number'); // NaN would be stored as NULL = lifetime
-  const expires = d == null ? null : now() + Math.round(d * 86_400);
+  const start = pick(expiryStart, pol && pol.expiry_start, 'created');
+  if (!EXPIRY_STARTS.has(start)) throw new Error('expiry start must be one of ' + [...EXPIRY_STARTS].join(', '));
+  if (start === 'first_use' && d == null) throw new Error('expiry from first use needs days');
+  const firstUse = start === 'first_use';
+  const expires = d == null || firstUse ? null : now() + Math.round(d * 86_400);
   const k = key || genKeyString(p.key_prefix);
   q(`INSERT INTO keys (key, product, plan, created, expires, hwid_locked, max_machines, note,
-                                policy, kind, features, max_concurrent, offline_days, email)
-              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+                                policy, kind, features, max_concurrent, offline_days, email,
+                                max_ips, ip_timeout_days, machine_timeout_days, metadata, pending_days)
+              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     .run(k, p.id, plan || (pol ? pol.name : 'default'), now(), expires, seats === 0 ? 0 : 1, seats, note,
          pol ? pol.name : null,
          pick(kind, pol && pol.kind, d == null ? 'perpetual' : 'subscription'),
          JSON.stringify(parseFeatures(pick(features, pol && pol.features, []))),
          Math.max(0, Number(pick(maxConcurrent, pol && pol.max_concurrent, 0)) || 0),
          Math.max(0, Number(pick(offlineDays, pol && pol.offline_days, 0)) || 0),
-         email);
+         email,
+         count(pick(maxIps, pol && pol.max_ips, 0)), count(pick(ipTimeoutDays, pol && pol.ip_timeout_days, 0)),
+         count(pick(machineTimeoutDays, pol && pol.machine_timeout_days, 0)),
+         JSON.stringify(parseMetadata(pick(metadata, pol && pol.metadata, {}))),
+         firstUse ? Number(d) : null);
   return getKey(k);
 }
 
@@ -575,6 +751,7 @@ function transaction(fn) {
 
 // Frees every seat: the key can be activated on fresh machines again.
 function resetHwid(key) {
+  q('DELETE FROM key_ips WHERE key = ?').run(key); // a full reset also frees the key's IP slots
   return q('DELETE FROM machines WHERE key = ?').run(key).changes;
 }
 
@@ -592,10 +769,14 @@ function setMaxMachines(key, n) {
 function extendExpiry(key, days) {
   const row = getKey(key);
   if (!row) return 0;
+  // Clock not started yet: lengthen what it will get at first use instead.
+  if (row.pending_days != null) return q('UPDATE keys SET pending_days = MAX(1, pending_days + ?) WHERE key = ?').run(days, key).changes;
   const base = (row.expires && row.expires > now()) ? row.expires : now();
   return q('UPDATE keys SET expires = ? WHERE key = ?').run(base + Math.round(days * 86_400), key).changes;
 }
-function makeLifetime(key) { return q('UPDATE keys SET expires = NULL WHERE key = ?').run(key).changes; }
+function makeLifetime(key) { return q('UPDATE keys SET expires = NULL, pending_days = NULL WHERE key = ?').run(key).changes; }
+function setMaxIps(key, n) { return q('UPDATE keys SET max_ips = ? WHERE key = ?').run(count(n), key).changes; }
+function setMetadata(key, m) { return q('UPDATE keys SET metadata = ? WHERE key = ?').run(JSON.stringify(parseMetadata(m)), key).changes; }
 function setPlan(key, plan) { return q('UPDATE keys SET plan = ? WHERE key = ?').run(String(plan), key).changes; }
 function setNote(key, note) { return q('UPDATE keys SET note = ? WHERE key = ?').run(note == null ? null : String(note), key).changes; }
 
@@ -609,6 +790,29 @@ function loginsPerDay(days = 7) {
   const out = [];
   for (let i = days - 1; i >= 0; i--) out.push(map.get(today - i) || 0);
   return out;
+}
+
+// Requests per day for the analytics chart, oldest first: license_ok, license_fail and heartbeat_ok.
+function requestsPerDay(days = 30) {
+  const today = Math.floor(now() / 86_400);
+  const rows = q(`SELECT ts/86400 AS d, event, COUNT(*) c FROM logs
+    WHERE event IN ('license_ok', 'license_fail', 'heartbeat_ok') AND ts >= ? GROUP BY d, event`).all((today - days + 1) * 86_400);
+  const out = Array.from({ length: days }, (_, i) => ({ day: (today - days + 1 + i) * 86_400, ok: 0, fail: 0, heartbeat: 0 }));
+  for (const r of rows) {
+    const o = out[r.d - (today - days + 1)];
+    if (o) o[{ license_ok: 'ok', license_fail: 'fail', heartbeat_ok: 'heartbeat' }[r.event]] = r.c;
+  }
+  return out;
+}
+
+// Keys with the most failed checks lately. Many IPs or machines on one key is the sharing signal.
+function topFailingKeys(days = 30, limit = 10) {
+  const since = now() - days * 86_400;
+  return q(`SELECT key, COUNT(*) fails, COUNT(DISTINCT ip) ips, COUNT(DISTINCT hwid) machines, MAX(ts) last,
+      (SELECT l2.detail FROM logs l2 WHERE l2.key = logs.key AND l2.event IN ('license_fail', 'heartbeat_fail') AND l2.ts >= @since
+        GROUP BY l2.detail ORDER BY COUNT(*) DESC LIMIT 1) reason
+    FROM logs WHERE event IN ('license_fail', 'heartbeat_fail') AND key IN (SELECT key FROM keys) AND ts >= @since
+    GROUP BY key ORDER BY fails DESC, last DESC LIMIT @limit`).all({ since, limit });
 }
 
 // Successful checks for the overview heatmap: 168 UTC hour-of-week buckets (Monday 00:00 UTC
@@ -646,6 +850,7 @@ function usersPerDay(days = 30) {
 
 function deleteKey(key) {
   q('DELETE FROM machines WHERE key = ?').run(key);
+  q('DELETE FROM key_ips WHERE key = ?').run(key);
   q('DELETE FROM trials WHERE key = ?').run(key);
   return q('DELETE FROM keys WHERE key = ?').run(key).changes;
 }
@@ -668,6 +873,8 @@ function recentLogs(limit = 50, product = null) {
 }
 
 function log(event, { key = null, hwid = null, ip = null, detail = null, product = null } = {}) {
+  const who = require('./actor').getStore();
+  if (who) detail = (detail ? detail + ' ' : '') + `by=${who}`;
   q('INSERT INTO logs (ts, event, key, hwid, ip, detail, product) VALUES (?,?,?,?,?,?,?)')
     .run(now(), event, key, hwid, ip, detail, product);
 }
@@ -678,6 +885,7 @@ function log(event, { key = null, hwid = null, ip = null, detail = null, product
 const RUNTIME = {
   trialsPerIpPerDay: { type: 'int', min: 0, max: 1000, def: () => cfg.trialsPerIpPerDay },
   ipRetentionDays: { type: 'int', min: 0, max: 3650, def: () => cfg.ipRetentionDays },
+  deleteExpiredAfterDays: { type: 'int', min: 0, max: 3650, def: () => cfg.deleteExpiredAfterDays },
 };
 // The Pro add-on adds its own settings here (spec.pro = true: saving one needs a Pro license).
 function registerRuntime(name, spec) {
@@ -714,6 +922,31 @@ function setRuntime(name, value) {
   }
   setSetting('rt:' + name, v);
   return v;
+}
+
+// ---- blocklist -----------------------------------------------------------------------------
+const BLOCK_KINDS = new Set(['hwid', 'ip']);
+function blockAdd(kind, value, note = null) {
+  if (!BLOCK_KINDS.has(kind)) throw new Error('block kind must be hwid or ip');
+  value = String(value || '').trim().slice(0, 256);
+  if (!value) throw new Error('value required');
+  if (kind === 'ip') value = ipKey(value);
+  // Behind a tunnel every visitor arrives as loopback: blocking it would block every customer.
+  if (kind === 'ip' && UNCOUNTABLE_IPS.has(value)) throw new Error('value required: loopback stands for every visitor behind a tunnel and cannot be blocked');
+  q('INSERT INTO blocklist (kind, value, note, created) VALUES (?,?,?,?) ON CONFLICT(kind, value) DO UPDATE SET note = excluded.note')
+    .run(kind, value, note == null ? null : String(note).slice(0, 200), now());
+}
+function blockRemove(kind, value) {
+  value = String(value);
+  return q('DELETE FROM blocklist WHERE kind = ? AND value IN (?, ?)').run(String(kind), value, kind === 'ip' ? ipKey(value) : value).changes;
+}
+function listBlocks() { return q('SELECT * FROM blocklist ORDER BY created DESC').all(); }
+// Is this machine or address blocked? Counts the hit. Returns 'hwid', 'ip' or null.
+function blocked(hwid, ip) {
+  for (const [kind, value] of [['hwid', hwid], ['ip', ip && !UNCOUNTABLE_IPS.has(ip) && ipKey(ip)]]) {
+    if (value && q('UPDATE blocklist SET hits = hits + 1 WHERE kind = ? AND value = ?').run(kind, value).changes) return kind;
+  }
+  return null;
 }
 
 // ---- sales -------------------------------------------------------------------------------------
@@ -787,6 +1020,8 @@ function keyStats(key) {
            bound_hwid: machines[0]?.hwid || null, max_machines: seatLimit(row), machines,
            kind: keyKind(row), policy: row.policy, features: parseFeatures(row.features),
            max_concurrent: row.max_concurrent || 0, offline_days: row.offline_days || 0, email: row.email,
+           max_ips: row.max_ips, ip_timeout_days: row.ip_timeout_days, machine_timeout_days: row.machine_timeout_days,
+           pending_days: row.pending_days, metadata: metaOf(row),
            expires: row.expires, created: row.created, last_seen: row.last_seen,
            uses: row.uses, note: row.note,
            okCount, failCount, hbCount, distinctHwids: hwids, distinctIps: ips,
@@ -818,15 +1053,17 @@ function genKeyString(prefix = 'KEY') {
 }
 
 module.exports = {
+  q,
   noteOfflineIssue,
   now, open, close,
   getProduct, listProducts, defaultProduct, setDefaultProduct, createProduct, productEpoch, bumpEpoch, setProductLocked,
   createSession, consumeSession, sweepSessions, forgetOldIps,
-  getKey, seatLimit, machinesOf, evaluateKey, heartbeatCheck, deactivate, activeWindowSec,
+  getKey, seatLimit, machinesOf, setMaxIps, setMetadata, metaOf, parseMetadata, purgeExpiredKeys,
+  blockAdd, blockRemove, listBlocks, blocked, ipKey, startKeyClock, evaluateKey, heartbeatCheck, deactivate, activeWindowSec,
   createPolicy, getPolicy, listPolicies, deletePolicy, keyKind, keyStatus, parseFeatures, setFeatures, setMaxConcurrent,
   usersPerDay, startTrial, findKeyBy, setBilling, setExpires, firstTimeEvent, forgetEvent, rememberPeriodEnd, periodEndOf,
   mintKey, setBanned, transaction, resetHwid, releaseMachine, setMaxMachines, deleteKey, listKeys, recentLogs, log,
-  extendExpiry, makeLifetime, setPlan, setNote, loginsPerDay, checksByHourOfWeek,
+  extendExpiry, makeLifetime, setPlan, setNote, loginsPerDay, requestsPerDay, topFailingKeys, checksByHourOfWeek,
   getSetting, setSetting, runtime, runtimeAll, setRuntime, registerRuntime, runtimeSpec, recordSale, replaceRefund,
   renameProduct, backupTo, isLockedDown, onlineKeys, keyStats,
   countEvents, totalEvents, topFailReasons, eventsSince,

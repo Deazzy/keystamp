@@ -23,8 +23,12 @@ func main() {
 	lic, err := c.Activate(key, machine)
 	must(err)
 	fmt.Printf("activate ok plan=%s kind=%s export=%v\n", lic.Plan, lic.Kind, lic.HasFeature("export"))
-	_, err = c.Heartbeat(key, machine)
+	hb, err := c.Heartbeat(key, machine)
 	must(err)
+	if lic.Meta["tier"] != "gold" || hb.Meta["tier"] != "gold" {
+		fmt.Println("FAIL: signed metadata missing from activate or heartbeat")
+		os.Exit(1)
+	}
 	fmt.Println("heartbeat ok")
 	air := machine + "-offline"
 	file, err := c.RequestOfflineLicense(key, air)

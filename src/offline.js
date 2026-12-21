@@ -10,6 +10,7 @@ const cfg = require('./config');
 // Build the signed file for an already-validated key + machine. `days` caps how long it lasts;
 // it never outlives the key itself.
 function issue(product, row, hwid, days) {
+  row = db.startKeyClock(row); // a first-use key starts its clock here too, so the file can't outlive it
   const issued = db.now();
   let validUntil = issued + Math.round(days * 86_400);
   if (row.expires != null) validUntil = Math.min(validUntil, row.expires);
@@ -22,6 +23,7 @@ function issue(product, row, hwid, days) {
     plan: row.plan,
     kind: db.keyKind(row),
     features: db.parseFeatures(row.features),
+    meta: db.metaOf(row),
     expires: row.expires == null ? 0 : row.expires,
     issued,
     valid_until: validUntil,

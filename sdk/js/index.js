@@ -50,8 +50,121 @@ const MESSAGES = {
   clock: "Your computer's date and time look wrong. Correct them and try again.",
   bad_signature: "The license server's reply could not be verified. Something may be intercepting the connection.",
   bad_file: "That isn't a valid license file for this app.",
+  ip_limit: 'This key is being used from too many places.',
+  blocked: 'This computer or network has been blocked.',
 };
-function explain(reason) { return MESSAGES[reason] || `The license check failed (${reason}). Please try again or contact support.`; }
+const GENERIC = 'The license check failed ({reason}). Please try again or contact support.';
+// Translated messages (machine-translated; needs a native speaker review). English is the fallback.
+const TRANSLATIONS = {
+  fi: {
+    no_key: "Lisenssiavainta ei ole vielä syötetty.",
+    invalid_key: "Lisenssiavainta ei tunnistettu. Tarkista kirjoitusvirheet.",
+    banned: "Tämä lisenssiavain on poistettu käytöstä. Ota yhteys tukeen.",
+    expired: "Lisenssi on vanhentunut. Uusi se jatkaaksesi sovelluksen käyttöä.",
+    hwid_mismatch: "Tämä lisenssiavain on jo aktivoitu toisella tietokoneella.",
+    seat_limit: "Tämä lisenssiavain on jo aktivoitu suurimmalla sallitulla määrällä tietokoneita. Vapauta paikka asiakasportaalissa tai ota yhteys tukeen.",
+    concurrent_limit: "Liian monta tietokonetta käyttää tätä lisenssiavainta juuri nyt. Sulje sovellus toisella tietokoneella ja yritä uudelleen.",
+    not_activated: "Tämän tietokoneen aktivointi on päättynyt. Käynnistä sovellus uudelleen aktivoidaksesi sen.",
+    offline_active: "Tällä tietokoneella on voimassa oleva offline-lisenssitiedosto, joten sen paikkaa ei voi vapauttaa ennen tiedoston vanhenemista.",
+    release_limit: "Tätä lisenssiä on siirretty tietokoneelta toiselle liian usein viime aikoina. Yritä myöhemmin uudelleen tai ota yhteys tukeen.",
+    locked: "Tämän sovelluksen lisensointi on hetkeksi keskeytetty. Yritä myöhemmin uudelleen.",
+    no_trial: "Ilmaiskokeilut eivät ole käytettävissä tälle sovellukselle.",
+    trial_limit: "Verkostasi aloitettiin tänään liian monta ilmaiskokeilua. Yritä huomenna uudelleen tai osta lisenssi.",
+    offline_not_allowed: "Tämä lisenssi ei salli offline-käyttöä.",
+    offline: "Lisenssipalvelimeen ei saada yhteyttä. Tarkista internetyhteytesi ja yritä uudelleen.",
+    grace_expired: "Sovellus on ollut offline-tilassa liian kauan. Muodosta internetyhteys jatkaaksesi käyttöä.",
+    rate_limited: "Liian monta yritystä. Odota minuutti ja yritä uudelleen.",
+    clock: "Tietokoneesi päivämäärä ja kellonaika näyttävät väärältä. Korjaa ne ja yritä uudelleen.",
+    bad_signature: "Lisenssipalvelimen vastausta ei voitu todentaa. Jokin saattaa siepata yhteyttä.",
+    bad_file: "Tämä ei ole kelvollinen lisenssitiedosto tälle sovellukselle.",
+    ip_limit: "Tätä avainta käytetään liian monesta paikasta.",
+    blocked: "Tämä tietokone tai verkko on estetty.",
+    generic: "Lisenssitarkistus epäonnistui ({reason}). Yritä uudelleen tai ota yhteys tukeen.",
+  },
+  es: {
+    no_key: "Todavía no se ha introducido ninguna clave de licencia.",
+    invalid_key: "No se reconoció esa clave de licencia. Comprueba que no tenga errores.",
+    banned: "Esta clave de licencia ha sido desactivada. Ponte en contacto con soporte.",
+    expired: "Esta licencia ha caducado. Renuévala para seguir usando la aplicación.",
+    hwid_mismatch: "Esta clave de licencia ya está activada en otro equipo.",
+    seat_limit: "Esta clave de licencia ya está activada en el máximo de equipos. Libera uno en el portal del cliente o contacta con soporte.",
+    concurrent_limit: "Demasiados equipos están usando esta clave de licencia ahora mismo. Cierra la aplicación en otro equipo e inténtalo de nuevo.",
+    not_activated: "La activación de este equipo ha terminado. Reinicia la aplicación para activarla de nuevo.",
+    offline_active: "Este equipo tiene un archivo de licencia sin conexión aún válido, así que su puesto no se puede liberar hasta que caduque.",
+    release_limit: "Esta licencia se ha movido entre equipos demasiadas veces recientemente. Inténtalo más tarde o contacta con soporte.",
+    locked: "El licenciamiento de esta aplicación está en pausa por el momento. Inténtalo más tarde.",
+    no_trial: "Las pruebas gratuitas no están disponibles para esta aplicación.",
+    trial_limit: "Hoy se iniciaron demasiadas pruebas gratuitas desde tu red. Inténtalo mañana o compra una licencia.",
+    offline_not_allowed: "Esta licencia no permite el uso sin conexión.",
+    offline: "No se puede conectar con el servidor de licencias. Comprueba tu conexión a internet e inténtalo de nuevo.",
+    grace_expired: "La aplicación ha estado sin conexión demasiado tiempo. Conéctate a internet para seguir usándola.",
+    rate_limited: "Demasiados intentos. Espera un minuto e inténtalo de nuevo.",
+    clock: "La fecha y la hora de tu equipo parecen incorrectas. Corrígelas e inténtalo de nuevo.",
+    bad_signature: "No se pudo verificar la respuesta del servidor de licencias. Algo podría estar interceptando la conexión.",
+    bad_file: "Ese no es un archivo de licencia válido para esta aplicación.",
+    ip_limit: "Esta clave se está usando desde demasiados lugares.",
+    blocked: "Este equipo o esta red ha sido bloqueado.",
+    generic: "La comprobación de licencia falló ({reason}). Inténtalo de nuevo o contacta con soporte.",
+  },
+  pl: {
+    no_key: "Nie wpisano jeszcze klucza licencji.",
+    invalid_key: "Nie rozpoznano tego klucza licencji. Sprawdź, czy nie ma literówek.",
+    banned: "Ten klucz licencji został wyłączony. Skontaktuj się z pomocą techniczną.",
+    expired: "Ta licencja wygasła. Odnów ją, aby dalej korzystać z aplikacji.",
+    hwid_mismatch: "Ten klucz licencji jest już aktywowany na innym komputerze.",
+    seat_limit: "Ten klucz licencji jest już aktywowany na maksymalnej liczbie komputerów. Zwolnij jedno stanowisko w portalu klienta lub skontaktuj się z pomocą techniczną.",
+    concurrent_limit: "Zbyt wiele komputerów używa teraz tego klucza licencji. Zamknij aplikację na innym komputerze i spróbuj ponownie.",
+    not_activated: "Aktywacja na tym komputerze dobiegła końca. Uruchom aplikację ponownie, aby aktywować ją jeszcze raz.",
+    offline_active: "Ten komputer ma nadal ważny plik licencji offline, więc jego stanowiska nie można zwolnić, dopóki plik nie wygaśnie.",
+    release_limit: "Ta licencja była ostatnio zbyt często przenoszona między komputerami. Spróbuj później lub skontaktuj się z pomocą techniczną.",
+    locked: "Licencjonowanie tej aplikacji jest chwilowo wstrzymane. Spróbuj ponownie później.",
+    no_trial: "Wersje próbne nie są dostępne dla tej aplikacji.",
+    trial_limit: "Z Twojej sieci uruchomiono dziś zbyt wiele wersji próbnych. Spróbuj jutro lub kup licencję.",
+    offline_not_allowed: "Ta licencja nie pozwala na użycie offline.",
+    offline: "Nie można połączyć się z serwerem licencji. Sprawdź połączenie z internetem i spróbuj ponownie.",
+    grace_expired: "Aplikacja była offline zbyt długo. Połącz się z internetem, aby dalej z niej korzystać.",
+    rate_limited: "Zbyt wiele prób. Odczekaj minutę i spróbuj ponownie.",
+    clock: "Data i godzina na komputerze wyglądają na nieprawidłowe. Popraw je i spróbuj ponownie.",
+    bad_signature: "Nie udało się zweryfikować odpowiedzi serwera licencji. Coś może przechwytywać połączenie.",
+    bad_file: "To nie jest prawidłowy plik licencji dla tej aplikacji.",
+    ip_limit: "Ten klucz jest używany z zbyt wielu miejsc.",
+    blocked: "Ten komputer lub ta sieć została zablokowana.",
+    generic: "Weryfikacja licencji nie powiodła się ({reason}). Spróbuj ponownie lub skontaktuj się z pomocą techniczną.",
+  },
+  zh: {
+    no_key: "尚未输入许可证密钥。",
+    invalid_key: "无法识别该许可证密钥，请检查是否有输入错误。",
+    banned: "此许可证密钥已被停用，请联系客服。",
+    expired: "此许可证已过期，请续费后继续使用。",
+    hwid_mismatch: "此许可证密钥已在另一台电脑上激活。",
+    seat_limit: "此许可证密钥已在允许的最大数量的电脑上激活。请在客户门户中释放一台，或联系客服。",
+    concurrent_limit: "目前使用此许可证密钥的电脑过多。请关闭另一台电脑上的应用后重试。",
+    not_activated: "这台电脑的激活已结束。请重启应用以重新激活。",
+    offline_active: "这台电脑有一个仍然有效的离线许可证文件，在文件过期前无法释放它的名额。",
+    release_limit: "此许可证最近在电脑之间转移过于频繁。请稍后再试或联系客服。",
+    locked: "此应用的授权服务暂时停用，请稍后再试。",
+    no_trial: "此应用不提供免费试用。",
+    trial_limit: "今天你的网络已开始过多次免费试用。请明天再试或购买许可证。",
+    offline_not_allowed: "此许可证不允许离线使用。",
+    offline: "无法连接到许可证服务器。请检查网络连接后重试。",
+    grace_expired: "应用离线时间过长。请联网后继续使用。",
+    rate_limited: "尝试次数过多。请等待一分钟后重试。",
+    clock: "你电脑的日期和时间似乎不正确。请更正后重试。",
+    bad_signature: "无法验证许可证服务器的响应，可能有程序在拦截连接。",
+    bad_file: "这不是适用于此应用的有效许可证文件。",
+    ip_limit: "此密钥在过多的地方被使用。",
+    blocked: "这台电脑或此网络已被屏蔽。",
+    generic: "许可证校验失败（{reason}）。请重试或联系客服。",
+  },
+};
+// Language for userMessage and explain(): 'en' (default), 'fi', 'es', 'pl' or 'zh'. Anything missing falls back to English.
+let language = 'en';
+const langOf = (l) => String(l || language).slice(0, 2).toLowerCase();
+function setLanguage(lang) { language = langOf(lang || 'en'); }
+function explain(reason, lang) {
+  const tr = TRANSLATIONS[langOf(lang)] || {};
+  return tr[reason] || MESSAGES[reason] || (tr.generic || GENERIC).replace('{reason}', reason);
+}
 
 class LicenseError extends Error {
   constructor(reason, message) {
@@ -68,7 +181,7 @@ const NETWORK_REASONS = new Set(['offline', 'bad_response', 'rate_limited']);
 const keyId = (key) => crypto.createHash('sha256').update(String(key), 'utf8').digest('hex').slice(0, 32);
 
 class LicenseClient {
-  constructor({ server, product, publicKey, fetchImpl = globalThis.fetch, timeoutMs = 10_000 } = {}) {
+  constructor({ server, product, publicKey, fetchImpl = globalThis.fetch, timeoutMs = 10_000, version, branch } = {}) {
     if (!server || !product || !publicKey) throw new Error('LicenseClient needs { server, product, publicKey }');
     const raw = Buffer.from(publicKey, 'base64');
     if (raw.length !== 32) throw new Error('publicKey must be the 32-byte Ed25519 key, base64');
@@ -77,6 +190,7 @@ class LicenseClient {
     this.pub = crypto.createPublicKey({ key: Buffer.concat([SPKI_PREFIX, raw]), format: 'der', type: 'spki' });
     this.fetch = fetchImpl;
     this.timeoutMs = timeoutMs;
+    this.appVersion = version ? { version: String(version), branch: String(branch || 'stable') } : null; // lets the server announce updates
     this._hb = null;
   }
 
@@ -86,7 +200,7 @@ class LicenseClient {
       return await this.fetch(this.base + path, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify(this.appVersion ? { ...body, ...this.appVersion } : body),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (e) {
@@ -152,7 +266,7 @@ class LicenseClient {
     // this check don't send the fields, so their absence is allowed.)
     if ('hwid' in hb && hb.hwid !== machineId) throw new LicenseError('replay', 'heartbeat reply is for another machine');
     if ('kid' in hb && hb.kid !== keyId(key)) throw new LicenseError('replay', 'heartbeat reply is for another license');
-    return { plan: hb.plan, kind: hb.kind, features: hb.features || [], expires: hb.expires ? new Date(hb.expires * 1000) : null, secret: Buffer.from(hb.secret, 'base64') };
+    return { plan: hb.plan, kind: hb.kind, features: hb.features || [], meta: hb.meta || {}, expires: hb.expires ? new Date(hb.expires * 1000) : null, secret: Buffer.from(hb.secret, 'base64'), update: hb.update || null };
   }
 
   // Give this machine's seat back (call when the app exits, for floating licenses, or when the
@@ -200,7 +314,7 @@ class LicenseClient {
     const t = Math.floor(now.getTime() / 1000);
     if (d.issued > t + 86_400) throw new LicenseError('clock', 'system clock is behind the license issue date');
     if (d.valid_until < t) throw new LicenseError('expired', 'license file has expired; reconnect to renew it');
-    return { key: d.key, plan: d.plan, kind: d.kind, features: d.features || [], expires: d.expires ? new Date(d.expires * 1000) : null,
+    return { key: d.key, plan: d.plan, kind: d.kind, features: d.features || [], meta: d.meta || {}, expires: d.expires ? new Date(d.expires * 1000) : null,
              validUntil: new Date(d.valid_until * 1000) };
   }
 
@@ -234,6 +348,7 @@ function licenseFromSigned(lic) {
     plan: lic.plan,
     kind: lic.kind,
     features: lic.features || [],
+    meta: lic.meta || {}, // the seller's custom fields from the policy or key, signed like the rest
     expires: lic.expires ? new Date(lic.expires * 1000) : null,
     secret: Buffer.from(lic.secret, 'base64'),
     epoch: lic.epoch,
@@ -241,6 +356,7 @@ function licenseFromSigned(lic) {
     seatsUsed: lic.seats_used,
     concurrent: lic.concurrent,
     heartbeatSec: lic.hb_interval || 180,
+    update: lic.update || null, // { version, sha256, size, notes } when a newer release is available
   };
 }
 
@@ -333,9 +449,9 @@ const DAY = 86_400;
 
 class Keystamp extends require('node:events').EventEmitter {
   constructor({ server, product, publicKey, appName, offlineGraceDays = 7, cacheDir, machineId: mid,
-                heartbeat = true, fetchImpl, timeoutMs } = {}) {
+                heartbeat = true, fetchImpl, timeoutMs, version, branch } = {}) {
     super();
-    this.client = new LicenseClient({ server, product, publicKey, fetchImpl, timeoutMs });
+    this.client = new LicenseClient({ server, product, publicKey, fetchImpl, timeoutMs, version, branch });
     this.product = product;
     this.graceSec = Math.max(0, offlineGraceDays) * DAY;
     this.cacheDir = cacheDir || defaultCacheDir(appName || product);
@@ -513,5 +629,5 @@ class Keystamp extends require('node:events').EventEmitter {
   }
 }
 
-module.exports = { Keystamp, LicenseClient, LicenseError, unseal, machineId, defaultCacheDir, explain };
+module.exports = { Keystamp, LicenseClient, LicenseError, unseal, machineId, defaultCacheDir, explain, setLanguage };
 

@@ -13,7 +13,7 @@ function has(cmd, args) { const r = spawnSync(cmd, args, { encoding: 'utf8' }); 
 async function main() {
   db.open();
   const P = db.createProduct({ id: 'sdkapp' });
-  db.createPolicy('sdkapp', { name: 'pro', kind: 'subscription', days: 30, maxMachines: 3, features: ['export'], offlineDays: 7 });
+  db.createPolicy('sdkapp', { name: 'pro', kind: 'subscription', days: 30, maxMachines: 3, features: ['export'], offlineDays: 7, metadata: { tier: 'gold' } });
   db.createPolicy('sdkapp', { name: 'trial', kind: 'trial', days: 7 });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -41,6 +41,7 @@ async function main() {
     const ks = new Keystamp(opts);
     const lic = await ks.activate(key);
     check('JS: activate() unlocks and saves the key', lic.has('export') && !lic.offline && ks.savedKey === key);
+    check('JS: the signed metadata reaches the app', lic.meta && lic.meta.tier === 'gold');
     const again = await new Keystamp(opts).check();
     check('JS: check() uses the saved key on the next start', again.plan === lic.plan && !again.offline);
     const off = await new Keystamp({ ...opts, server: 'http://127.0.0.1:1' }).check();

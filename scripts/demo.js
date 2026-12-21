@@ -20,7 +20,7 @@ Object.assign(process.env, {
   KEYSTAMP_ADMIN_API: '1',
   KEYSTAMP_PORTAL: '1',
   KEYSTAMP_STRIPE_WEBHOOK_SECRET: 'whsec_demo_only_not_secret',
-  KEYSTAMP_HB_INTERVAL: '20',   // short heartbeats so you can watch them in the demo
+  KEYSTAMP_HB_INTERVAL: process.env.KEYSTAMP_HB_INTERVAL || '20', // short heartbeats so you can watch them in the demo
   PORT: process.env.PORT || '8787',
   HOST: '127.0.0.1',
 });

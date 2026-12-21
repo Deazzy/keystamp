@@ -112,6 +112,14 @@ function decideHeartbeat({ row, productId, machine, seatsUsed, running, at }) {
   return { ok: true };
 }
 
+// The IP limit: a key may be used from at most max_ips addresses (0 = no limit). An address it
+// has already used is always fine; a new one needs room.
+function decideIp({ row, knownIp, ipsUsed }) {
+  const limit = row.max_ips || 0;
+  if (limit > 0 && !knownIp && ipsUsed >= limit) return fail('ip_limit');
+  return { ok: true };
+}
+
 // Giving a seat back from the app.
 // Floating keys: the machine just stops counting as running ('running_slot').
 // Node-locked keys: the machine is removed ('seat'), but only SELF_RELEASES_PER_30D times a month,
@@ -129,5 +137,5 @@ function decideDeactivate({ row, productId, known, releasesLast30d, offlineActiv
 module.exports = {
   now, setClock,
   parseFeatures, keyKind, keyStatus, seatLimit, concurrencyLimit, activeWindowSec, grantOf,
-  checkKey, decideLogin, decideHeartbeat, decideDeactivate, SELF_RELEASES_PER_30D,
+  checkKey, decideLogin, decideHeartbeat, decideIp, decideDeactivate, SELF_RELEASES_PER_30D,
 };
