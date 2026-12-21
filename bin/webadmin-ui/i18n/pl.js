@@ -445,6 +445,8 @@
   "reason.expired": "Klucz wygasł",
   "reason.invalid_key": "Nieznany klucz",
   "reason.ip_limit": "Za dużo adresów IP",
+  "reason.hwid_mismatch": "Używany na innym komputerze",
+  "reason.seat_limit": "Wszystkie stanowiska są zajęte",
   "reason.locked": "Blokada awaryjna włączona",
   "reason.not_activated": "Komputer nieaktywowany",
   "reason.tampered": "Zmanipulowane żądanie",

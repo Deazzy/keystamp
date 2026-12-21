@@ -751,6 +751,7 @@ function transaction(fn) {
 
 // Frees every seat: the key can be activated on fresh machines again.
 function resetHwid(key) {
+  q('DELETE FROM key_ips WHERE key = ?').run(key); // a full reset also frees the key's IP slots
   return q('DELETE FROM machines WHERE key = ?').run(key).changes;
 }
 
@@ -930,6 +931,8 @@ function blockAdd(kind, value, note = null) {
   value = String(value || '').trim().slice(0, 256);
   if (!value) throw new Error('value required');
   if (kind === 'ip') value = ipKey(value);
+  // Behind a tunnel every visitor arrives as loopback: blocking it would block every customer.
+  if (kind === 'ip' && UNCOUNTABLE_IPS.has(value)) throw new Error('value required: loopback stands for every visitor behind a tunnel and cannot be blocked');
   q('INSERT INTO blocklist (kind, value, note, created) VALUES (?,?,?,?) ON CONFLICT(kind, value) DO UPDATE SET note = excluded.note')
     .run(kind, value, note == null ? null : String(note).slice(0, 200), now());
 }
@@ -940,7 +943,7 @@ function blockRemove(kind, value) {
 function listBlocks() { return q('SELECT * FROM blocklist ORDER BY created DESC').all(); }
 // Is this machine or address blocked? Counts the hit. Returns 'hwid', 'ip' or null.
 function blocked(hwid, ip) {
-  for (const [kind, value] of [['hwid', hwid], ['ip', ip && ipKey(ip)]]) {
+  for (const [kind, value] of [['hwid', hwid], ['ip', ip && !UNCOUNTABLE_IPS.has(ip) && ipKey(ip)]]) {
     if (value && q('UPDATE blocklist SET hits = hits + 1 WHERE kind = ? AND value = ?').run(kind, value).changes) return kind;
   }
   return null;

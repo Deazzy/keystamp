@@ -282,7 +282,7 @@ class LicenseClient:
         hb = self._call_with_nonce("/heartbeat", body, "heartbeat")
         _check_bound(hb, key, machine_id)
         return {"plan": hb["plan"], "kind": hb.get("kind"), "features": hb.get("features") or [],
-                "expires": hb["expires"] or None, "secret": base64.b64decode(hb["secret"])}
+                "meta": hb.get("meta") or {}, "expires": hb["expires"] or None, "secret": base64.b64decode(hb["secret"])}
 
     def deactivate(self, key, machine_id):
         self._call_with_nonce("/deactivate", {"key": key, "hwid": machine_id}, "deactivate")
@@ -326,7 +326,7 @@ class LicenseClient:
         if d["valid_until"] < t:
             raise LicenseError("expired", "license file has expired; reconnect to renew it")
         return {"key": d["key"], "plan": d["plan"], "kind": d.get("kind"), "features": d.get("features") or [],
-                "expires": d["expires"] or None, "valid_until": d["valid_until"]}
+                "meta": d.get("meta") or {}, "expires": d["expires"] or None, "valid_until": d["valid_until"]}
 
 
 def _key_id(key):
@@ -362,7 +362,7 @@ def unseal(nonce, data, tag, secret, magic=DEFAULT_SEAL_MAGIC):
 def _license_dict(lic):
     return {
         "plan": lic["plan"], "kind": lic.get("kind"), "features": lic.get("features") or [],
-        "expires": lic["expires"] or None, "secret": base64.b64decode(lic["secret"]),
+        "meta": lic.get("meta") or {}, "expires": lic["expires"] or None, "secret": base64.b64decode(lic["secret"]),
         "epoch": lic.get("epoch"), "seats": lic.get("seats"), "seats_used": lic.get("seats_used"),
         "concurrent": lic.get("concurrent"), "heartbeat_sec": lic.get("hb_interval") or 180,
     }
@@ -467,6 +467,7 @@ class License:
         self.plan = d["plan"]
         self.kind = d.get("kind")
         self.features = list(d.get("features") or [])
+        self.meta = dict(d.get("meta") or {})      # the seller's custom fields, signed with the reply
         self.expires = d.get("expires")            # unix seconds, None = never
         self.secret = d.get("secret")
         self.epoch = d.get("epoch")

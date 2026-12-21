@@ -438,6 +438,8 @@
   "reason.expired": "Avain vanhentunut",
   "reason.invalid_key": "Tuntematon avain",
   "reason.ip_limit": "Liian monta IP-osoitetta",
+  "reason.hwid_mismatch": "Käytössä toisella koneella",
+  "reason.seat_limit": "Kaikki paikat ovat käytössä",
   "reason.locked": "Lukitus päällä",
   "reason.not_activated": "Konetta ei ole aktivoitu",
   "reason.tampered": "Peukaloitu pyyntö",

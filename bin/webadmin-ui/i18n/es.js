@@ -438,6 +438,8 @@
   "reason.expired": "Clave caducada",
   "reason.invalid_key": "Clave desconocida",
   "reason.ip_limit": "Demasiadas direcciones IP",
+  "reason.hwid_mismatch": "En uso en otro equipo",
+  "reason.seat_limit": "Todos los puestos están en uso",
   "reason.locked": "Bloqueo total activo",
   "reason.not_activated": "Equipo no activado",
   "reason.tampered": "Solicitud manipulada",

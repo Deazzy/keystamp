@@ -125,7 +125,7 @@
     const t = ev.replace(/^admin_/, 'admin ').replaceAll('_', ' ');
     return [c, t.charAt(0).toUpperCase() + t.slice(1)];
   }
-  const REASONS = { ip_limit: t('reason.ip_limit'), blocked: t('reason.blocked'), banned: t('keys.banned'), expired: t('reason.expired'), invalid_key: t('reason.invalid_key'),
+  const REASONS = { ip_limit: t('reason.ip_limit'), hwid_mismatch: t('reason.hwid_mismatch'), seat_limit: t('reason.seat_limit'), blocked: t('reason.blocked'), banned: t('keys.banned'), expired: t('reason.expired'), invalid_key: t('reason.invalid_key'),
     concurrent_limit: t('reason.concurrent_limit'), not_activated: t('reason.not_activated'), locked: t('reason.locked'), bad_request: t('reason.bad_request'), tampered: t('reason.tampered') };
   const reasonText = (r) => REASONS[r] || r || '';
   const detailText = (e) => (/_fail$/.test(e.event) ? reasonText(e.detail) : e.detail || '');

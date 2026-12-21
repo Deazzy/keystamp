@@ -266,7 +266,7 @@ class LicenseClient {
     // this check don't send the fields, so their absence is allowed.)
     if ('hwid' in hb && hb.hwid !== machineId) throw new LicenseError('replay', 'heartbeat reply is for another machine');
     if ('kid' in hb && hb.kid !== keyId(key)) throw new LicenseError('replay', 'heartbeat reply is for another license');
-    return { plan: hb.plan, kind: hb.kind, features: hb.features || [], expires: hb.expires ? new Date(hb.expires * 1000) : null, secret: Buffer.from(hb.secret, 'base64'), update: hb.update || null };
+    return { plan: hb.plan, kind: hb.kind, features: hb.features || [], meta: hb.meta || {}, expires: hb.expires ? new Date(hb.expires * 1000) : null, secret: Buffer.from(hb.secret, 'base64'), update: hb.update || null };
   }
 
   // Give this machine's seat back (call when the app exits, for floating licenses, or when the
@@ -314,7 +314,7 @@ class LicenseClient {
     const t = Math.floor(now.getTime() / 1000);
     if (d.issued > t + 86_400) throw new LicenseError('clock', 'system clock is behind the license issue date');
     if (d.valid_until < t) throw new LicenseError('expired', 'license file has expired; reconnect to renew it');
-    return { key: d.key, plan: d.plan, kind: d.kind, features: d.features || [], expires: d.expires ? new Date(d.expires * 1000) : null,
+    return { key: d.key, plan: d.plan, kind: d.kind, features: d.features || [], meta: d.meta || {}, expires: d.expires ? new Date(d.expires * 1000) : null,
              validUntil: new Date(d.valid_until * 1000) };
   }
 
@@ -348,6 +348,7 @@ function licenseFromSigned(lic) {
     plan: lic.plan,
     kind: lic.kind,
     features: lic.features || [],
+    meta: lic.meta || {}, // the seller's custom fields from the policy or key, signed like the rest
     expires: lic.expires ? new Date(lic.expires * 1000) : null,
     secret: Buffer.from(lic.secret, 'base64'),
     epoch: lic.epoch,

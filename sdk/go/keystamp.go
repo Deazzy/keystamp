@@ -231,16 +231,17 @@ func New(server, product, publicKeyB64 string) (*Client, error) {
 }
 
 type License struct {
-	Plan         string   `json:"plan"`
-	Kind         string   `json:"kind"`
-	Features     []string `json:"features"`
-	Expires      int64    `json:"expires"` // unix seconds, 0 = never
-	Secret       []byte   `json:"-"`
-	Epoch        int      `json:"epoch"`
-	Seats        int      `json:"seats"`
-	SeatsUsed    int      `json:"seats_used"`
-	Concurrent   int      `json:"concurrent"`
-	HeartbeatSec int      `json:"hb_interval"`
+	Plan         string         `json:"plan"`
+	Kind         string         `json:"kind"`
+	Features     []string       `json:"features"`
+	Meta         map[string]any `json:"meta"`    // the seller's custom fields, signed with the reply
+	Expires      int64          `json:"expires"` // unix seconds, 0 = never
+	Secret       []byte         `json:"-"`
+	Epoch        int            `json:"epoch"`
+	Seats        int            `json:"seats"`
+	SeatsUsed    int            `json:"seats_used"`
+	Concurrent   int            `json:"concurrent"`
+	HeartbeatSec int            `json:"hb_interval"`
 
 	// Set by the high-level Keystamp type.
 	Key          string    `json:"-"`
@@ -260,29 +261,30 @@ func (l *License) HasFeature(f string) bool {
 }
 
 type reply struct {
-	V         int      `json:"v"`
-	T         string   `json:"t"`
-	Product   string   `json:"product"`
-	Status    string   `json:"status"`
-	Reason    string   `json:"reason"`
-	SessionID string   `json:"sessionid"`
-	Challenge string   `json:"challenge"`
-	Nonce     string   `json:"nonce"`
-	Hwid      string   `json:"hwid"`
-	Secret    string   `json:"secret"`
-	Plan      string   `json:"plan"`
-	Kind      string   `json:"kind"`
-	Features  []string `json:"features"`
-	Expires   int64    `json:"expires"`
-	Epoch     int      `json:"epoch"`
-	Seats     int      `json:"seats"`
-	SeatsUsed int      `json:"seats_used"`
-	Concur    int      `json:"concurrent"`
-	HB        int      `json:"hb_interval"`
-	Ts        int64    `json:"ts"`
-	Key       string   `json:"key"`
-	Kid       string   `json:"kid"`
-	Existing  bool     `json:"existing"`
+	V         int            `json:"v"`
+	T         string         `json:"t"`
+	Product   string         `json:"product"`
+	Status    string         `json:"status"`
+	Reason    string         `json:"reason"`
+	SessionID string         `json:"sessionid"`
+	Challenge string         `json:"challenge"`
+	Nonce     string         `json:"nonce"`
+	Hwid      string         `json:"hwid"`
+	Secret    string         `json:"secret"`
+	Plan      string         `json:"plan"`
+	Kind      string         `json:"kind"`
+	Features  []string       `json:"features"`
+	Meta      map[string]any `json:"meta"`
+	Expires   int64          `json:"expires"`
+	Epoch     int            `json:"epoch"`
+	Seats     int            `json:"seats"`
+	SeatsUsed int            `json:"seats_used"`
+	Concur    int            `json:"concurrent"`
+	HB        int            `json:"hb_interval"`
+	Ts        int64          `json:"ts"`
+	Key       string         `json:"key"`
+	Kid       string         `json:"kid"`
+	Existing  bool           `json:"existing"`
 
 	env *envelope
 	raw []byte // the reply exactly as received, for license files
@@ -403,7 +405,7 @@ func licenseFrom(lic *reply) *License {
 	if hb <= 0 {
 		hb = 180
 	}
-	return &License{Plan: lic.Plan, Kind: lic.Kind, Features: lic.Features, Expires: lic.Expires, Secret: secret,
+	return &License{Plan: lic.Plan, Kind: lic.Kind, Features: lic.Features, Meta: lic.Meta, Expires: lic.Expires, Secret: secret,
 		Epoch: lic.Epoch, Seats: lic.Seats, SeatsUsed: lic.SeatsUsed, Concurrent: lic.Concur, HeartbeatSec: hb, envelope: lic.env}
 }
 
@@ -428,7 +430,7 @@ func (c *Client) Heartbeat(key, machineID string) (*License, error) {
 		return nil, lerr("replay", "heartbeat reply is for another license")
 	}
 	secret, _ := base64.StdEncoding.DecodeString(hb.Secret)
-	return &License{Plan: hb.Plan, Kind: hb.Kind, Features: hb.Features, Expires: hb.Expires, Secret: secret}, nil
+	return &License{Plan: hb.Plan, Kind: hb.Kind, Features: hb.Features, Meta: hb.Meta, Expires: hb.Expires, Secret: secret}, nil
 }
 
 // Deactivate gives this machine's seat back.
@@ -471,16 +473,17 @@ func (c *Client) RequestOfflineLicense(key, machineID string) (string, error) {
 }
 
 type OfflineLicense struct {
-	Key        string   `json:"key"`
-	Hwid       string   `json:"hwid"`
-	Product    string   `json:"product"`
-	T          string   `json:"t"`
-	Plan       string   `json:"plan"`
-	Kind       string   `json:"kind"`
-	Features   []string `json:"features"`
-	Expires    int64    `json:"expires"`
-	Issued     int64    `json:"issued"`
-	ValidUntil int64    `json:"valid_until"`
+	Key        string         `json:"key"`
+	Hwid       string         `json:"hwid"`
+	Product    string         `json:"product"`
+	T          string         `json:"t"`
+	Plan       string         `json:"plan"`
+	Kind       string         `json:"kind"`
+	Features   []string       `json:"features"`
+	Meta       map[string]any `json:"meta"`
+	Expires    int64          `json:"expires"`
+	Issued     int64          `json:"issued"`
+	ValidUntil int64          `json:"valid_until"`
 }
 
 // VerifyLicenseFile checks an offline license file with no network.

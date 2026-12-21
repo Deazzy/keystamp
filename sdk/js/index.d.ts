@@ -19,10 +19,16 @@ export class LicenseError extends Error {
 
 export interface UpdateInfo { version: string; sha256: string; size: number; notes: string }
 
+/** JSON values, as the server stores them (metadata is a JSON object of at most 2 KB). */
+export type JsonValue = string | number | boolean | null | Array<JsonValue> | { [key: string]: JsonValue };
+export type Metadata = { [key: string]: JsonValue };
+
 export interface LicenseInfo {
   plan: string;
   kind: 'perpetual' | 'subscription' | 'trial' | string;
   features: Array<string>;
+  /** Custom fields the seller set on the policy or key (signed with the reply). */
+  meta: Metadata;
   expires: Date | null;
   secret: Buffer;
   epoch: number;
@@ -82,13 +88,13 @@ export class Keystamp extends EventEmitter {
 }
 
 export interface OfflineLicenseInfo {
-  key: string; plan: string; kind: string; features: Array<string>; expires: Date | null; validUntil: Date;
+  key: string; plan: string; kind: string; features: Array<string>; meta: Metadata; expires: Date | null; validUntil: Date;
 }
 
 export class LicenseClient {
   constructor(options: { server: string; product: string; publicKey: string; fetchImpl?: typeof fetch; timeoutMs?: number; version?: string; branch?: string });
   activate(key: string, machineId: string): Promise<LicenseInfo>;
-  heartbeat(key: string, machineId: string, proof?: string): Promise<Pick<LicenseInfo, 'plan' | 'kind' | 'features' | 'expires' | 'secret' | 'update'>>;
+  heartbeat(key: string, machineId: string, proof?: string): Promise<Pick<LicenseInfo, 'plan' | 'kind' | 'features' | 'meta' | 'expires' | 'secret' | 'update'>>;
   deactivate(key: string, machineId: string): Promise<true>;
   startTrial(machineId: string): Promise<{ key: string; expires: Date | null; existing: boolean }>;
   requestOfflineLicense(key: string, machineId: string): Promise<string>;

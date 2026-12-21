@@ -438,6 +438,8 @@
   "reason.expired": "Key expired",
   "reason.invalid_key": "Unknown key",
   "reason.ip_limit": "Too many IP addresses",
+  "reason.hwid_mismatch": "Used on another machine",
+  "reason.seat_limit": "All seats are in use",
   "reason.locked": "Lockdown on",
   "reason.not_activated": "Machine not activated",
   "reason.tampered": "Tampered request",

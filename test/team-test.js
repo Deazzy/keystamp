@@ -55,6 +55,11 @@ async function main() {
   check('support user signs in', supS.status === 200 && supS.data.role === 'support');
   check('wrong password for a user is refused', (await login('sam', 'wrong wrong wrong')).status === 401);
   check('unknown user is refused', (await login('nobody', SUP)).status === 401);
+  const wa = require('../src/webadmin-auth');
+  const left = () => Math.min(wa.failsLeft('127.0.0.1'), wa.failsLeft('::ffff:127.0.0.1'), wa.failsLeft('::1'));
+  const before = left();
+  await login('sam', SUP);
+  check('a team login does not wipe failed password guesses', before < 10 && left() === before);
   const sup = as(supS);
   check('support can read keys', (await sup('/admin/api/keys')).status === 200);
   check('support can read the logs', (await sup('/admin/api/logs')).status === 200);

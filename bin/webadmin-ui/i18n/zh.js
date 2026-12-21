@@ -438,6 +438,8 @@
   "reason.expired": "密钥已过期",
   "reason.invalid_key": "未知密钥",
   "reason.ip_limit": "IP 地址过多",
+  "reason.hwid_mismatch": "已在另一台电脑上使用",
+  "reason.seat_limit": "所有席位均已占用",
   "reason.locked": "全局锁定已开启",
   "reason.not_activated": "设备未激活",
   "reason.tampered": "请求被篡改",

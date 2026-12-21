@@ -181,7 +181,7 @@ function overview() {
 function startSession(req, res, ip, how, user = 'owner', role = 'owner') {
   const { id, sess } = auth.createSession({ ip, ua: req.headers['user-agent'], user });
   if (user !== 'owner') sess.stamp = team.sessionStamp(user);
-  auth.noteSuccess(ip);
+  if (user === 'owner') auth.noteSuccess(ip); // a team login must not wipe failed guesses at the owner password
   db.log('admin_login', { ip, detail: `web ${how} by=${user}` });
   return json(res, 200, { ok: true, csrf: sess.csrf, totp: auth.totpEnabled(), user, role }, { 'set-cookie': auth.sessionCookie(req, id) });
 }

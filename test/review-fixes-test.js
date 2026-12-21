@@ -68,6 +68,16 @@ async function main() {
   check('block: an IPv6 entry covers its /64', db.blocked('X', '2001:db8:dead:beef::77') === 'ip');
   check('block: removing by the typed address works', db.blockRemove('ip', '2001:db8:dead:beef::1') === 1);
 
+  // Code review: a full reset frees IP slots too; loopback can't be blocked (behind a tunnel it is everyone).
+  const kr = db.mintKey({ product: 'rev', maxMachines: 0, maxIps: 1 }).key;
+  db.evaluateKey(p, kr, 'A', '5.5.5.5');
+  check('reset: a second IP is refused before the reset', db.evaluateKey(p, kr, 'A', '6.6.6.6').reason === 'ip_limit');
+  ops.perform('reset-hwid', kr, {}, { via: 'test' });
+  check('reset: after "reset machines" the customer\'s new IP works', db.evaluateKey(p, kr, 'A', '6.6.6.6').ok);
+  check('block: loopback is refused', throws(() => db.blockAdd('ip', '127.0.0.1')) && throws(() => db.blockAdd('ip', '::ffff:127.0.0.1')));
+  db.open().prepare("INSERT INTO blocklist (kind, value, created) VALUES ('ip', '127.0.0.1', 0)").run(); // e.g. from an older version
+  check('block: a stored loopback entry never blocks tunnel traffic', db.blocked('X', '127.0.0.1') === null);
+
   // 8. The remaining private IPv6 forms are refused as webhook targets.
   for (const ip of ['::127.0.0.1', 'fec0::1', '2002:7f00:1::1', '::ffff:7f00:1', '169.254.169.254'])
     check(`ssrf: ${ip} refused`, webhooks.isPrivateIp(ip));
