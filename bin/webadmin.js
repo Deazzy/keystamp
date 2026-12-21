@@ -48,6 +48,7 @@ const ASSETS = {
   '/': { type: 'text/html; charset=utf-8', body: fs.readFileSync(path.join(UI, 'index.html'), 'utf8').replaceAll('{{BRAND}}', esc(cfg.BRAND)) },
   '/assets/app.css': { type: 'text/css; charset=utf-8', body: fs.readFileSync(path.join(UI, 'app.css'), 'utf8') },
   '/assets/app.js': { type: 'text/javascript; charset=utf-8', body: fs.readFileSync(path.join(UI, 'app.js'), 'utf8') },
+  '/assets/theme.js': { type: 'text/javascript; charset=utf-8', body: fs.readFileSync(path.join(UI, 'theme.js'), 'utf8') },
 };
 // IBM Plex, the same type as the product site (SIL Open Font License, see fonts/LICENSE-OFL.txt).
 for (const f of fs.readdirSync(path.join(UI, 'fonts')).filter((n) => n.endsWith('.woff2'))) {
@@ -150,6 +151,8 @@ function overview() {
     },
     failReasons: db.topFailReasons(now - 86_400),
     logins7d: db.loginsPerDay(7),
+    logins14d: db.loginsPerDay(14),
+    heat28d: db.checksByHourOfWeek(28),
     users30d: db.usersPerDay(30),
     server: {
       uptime: now - STARTED,

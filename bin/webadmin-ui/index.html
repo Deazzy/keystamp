@@ -1,11 +1,12 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark" data-palette="mono">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <title>{{BRAND}} Admin</title>
 <link rel="stylesheet" href="/assets/app.css">
+<script src="/assets/theme.js"></script>
 <script src="/assets/app.js" defer></script>
 <script src="/assets/pro.js" defer></script>
 </head>
@@ -20,7 +21,7 @@
       <h1 id="authTitle">Sign in</h1>
       <p id="authLead" class="muted"></p>
       <div id="authFields"></div>
-      <div id="authErr" class="form-error" role="alert"></div>
+      <div id="authErr" class="form-error" role="alert" aria-live="assertive"></div>
       <button type="submit" class="btn primary block" id="authSubmit">Continue</button>
     </form>
     <p class="auth-foot muted">Admin access for this server only.</p>
@@ -29,36 +30,46 @@
 
 <!-- App -->
 <div id="app" class="app hidden">
-  <aside class="sidebar">
-    <div class="brand"><span class="mark"></span>{{BRAND}}</div>
-    <nav>
-      <a href="#/overview" data-nav="overview"><svg viewBox="0 0 16 16"><path d="M2 2h5v5H2zM9 2h5v3H9zM9 7h5v7H9zM2 9h5v5H2z"/></svg>Overview</a>
-      <a href="#/keys" data-nav="keys"><svg viewBox="0 0 16 16"><circle cx="5" cy="8" r="3"/><path d="M8 8h6M12 8v2.5M14 8v2"/></svg>Keys</a>
-      <a href="#/customers" data-nav="customers"><svg viewBox="0 0 16 16"><circle cx="8" cy="5.5" r="2.5"/><path d="M3 13.5c.6-2.6 2.6-4 5-4s4.4 1.4 5 4"/></svg>Customers<span class="pro-tag hidden">Pro</span></a>
-      <a href="#/sales" data-nav="sales"><svg viewBox="0 0 16 16"><path d="M2.5 13.5h11M4.5 11V8M8 11V4.5M11.5 11V6.5"/></svg>Sales<span class="pro-tag hidden">Pro</span></a>
-      <a href="#/apps" data-nav="apps"><svg viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M2.5 6h11M6 6v7.5"/></svg>Apps and plans</a>
-      <a href="#/activity" data-nav="activity"><svg viewBox="0 0 16 16"><path d="M1.5 8h3l2-5 3 10 2-5h3"/></svg>Activity</a>
-      <a href="#/logs" data-nav="logs"><svg viewBox="0 0 16 16"><path d="M3 3.5h10M3 6.5h10M3 9.5h10M3 12.5h6"/></svg>Logs</a>
-      <a href="#/settings" data-nav="settings"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg>Settings</a>
+  <a class="skip" href="#main">Skip to content</a>
+  <div class="mesh" aria-hidden="true"><i></i><i></i><i></i></div>
+
+  <!-- the sidebar: every page on the left, like before, in the Corbel style -->
+  <aside class="sidebar" aria-label="Main">
+    <a class="brand" href="#/overview"><span class="mark"></span><span>{{BRAND}}</span></a>
+    <nav aria-label="Pages">
+      <a href="#/overview" data-nav="overview"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h5v5H2zM9 2h5v3H9zM9 7h5v7H9zM2 9h5v5H2z"/></svg><span>Overview</span></a>
+      <a href="#/keys" data-nav="keys"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="5" cy="8" r="3"/><path d="M8 8h6M12 8v2.5M14 8v2"/></svg><span>Keys</span></a>
+      <a href="#/customers" data-nav="customers"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.5" r="2.5"/><path d="M3 13.5c.6-2.6 2.6-4 5-4s4.4 1.4 5 4"/></svg><span>Customers</span><span class="pro-tag hidden">Pro</span></a>
+      <a href="#/sales" data-nav="sales"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 13.5h11M4.5 11V8M8 11V4.5M11.5 11V6.5"/></svg><span>Sales</span><span class="pro-tag hidden">Pro</span></a>
+      <a href="#/apps" data-nav="apps"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M2.5 6h11M6 6v7.5"/></svg><span>Apps and plans</span></a>
+      <a href="#/activity" data-nav="activity"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8h3l2-5 3 10 2-5h3"/></svg><span>Activity</span><span class="count" id="navOnline"></span></a>
+      <a href="#/logs" data-nav="logs"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.5h10M3 6.5h10M3 9.5h10M3 12.5h6"/></svg><span>Logs</span></a>
+      <span class="nav-sep" aria-hidden="true"></span>
+      <a href="#/settings" data-nav="settings"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6"/><circle cx="10" cy="4.5" r="1.5"/><circle cx="6" cy="11.5" r="1.5"/></svg><span>Settings</span></a>
     </nav>
     <div class="side-foot">
       <div class="sys" id="sysState"><span class="dot"></span><span>Connecting</span></div>
-      <button class="btn ghost sm block" data-action="logout">Sign out</button>
+      <div class="side-tools">
+        <button type="button" class="side-btn" data-action="theme" aria-label="Switch theme"><svg viewBox="0 0 16 16" aria-hidden="true" class="i-moon"><path d="M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5z"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" class="i-sun"><circle cx="8" cy="8" r="3"/><path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1 1M12 12l1 1M3 13l1-1M12 4l1-1"/></svg><span>Theme</span></button>
+        <button type="button" class="side-btn" data-action="logout"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5H3.5v11H6M10 5l3 3-3 3M13 8H6.5"/></svg><span>Sign out</span></button>
+      </div>
     </div>
   </aside>
 
-  <div class="main">
+  <main class="main" id="main" tabindex="-1">
+    <div class="ld-route" id="routeBar" aria-hidden="true"><span></span></div>
     <div id="lockBanner" class="lock-banner hidden">
       <span>Lockdown is on. Every license check is being refused.</span>
       <button class="btn sm" data-action="lockdown-off">Turn off</button>
     </div>
-    <header class="topbar">
-      <h1 id="pageTitle">Overview</h1>
+    <div class="page-head">
+      <div>
+        <h1 id="pageTitle">Overview</h1>
+        <span class="muted small" id="updated"></span>
+      </div>
       <div class="spacer"></div>
-      <span class="muted small" id="updated"></span>
-      <button class="btn primary" data-action="mint">New key</button>
-      <div class="ld-route" id="routeBar" aria-hidden="true"><span></span></div>
-    </header>
+      <button class="btn primary" data-action="mint"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>New key</button>
+    </div>
     <div class="content">
       <section id="v-overview" class="view"></section>
       <section id="v-keys" class="view hidden"></section>
@@ -69,7 +80,7 @@
       <section id="v-logs" class="view hidden"></section>
       <section id="v-settings" class="view hidden"></section>
     </div>
-  </div>
+  </main>
 </div>
 
 <div id="scrim" class="scrim"></div>

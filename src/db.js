@@ -611,6 +611,16 @@ function loginsPerDay(days = 7) {
   return out;
 }
 
+// Successful checks for the overview heatmap: 168 UTC hour-of-week buckets (Monday 00:00 UTC
+// first) over the last `days` days. The panel shifts them into the viewer's time zone.
+function checksByHourOfWeek(days = 28) {
+  const out = Array.from({ length: 168 }, () => 0);
+  const rows = q(`SELECT ((ts/86400 + 3) % 7) * 24 + (ts % 86400) / 3600 AS h, COUNT(*) AS c FROM logs
+    WHERE event = 'license_ok' AND ts >= ? GROUP BY h`).all(now() - days * 86_400);
+  for (const r of rows) if (r.h >= 0 && r.h < 168) out[r.h] = r.c;
+  return out;
+}
+
 // Users for the overview chart, one entry per day for the last `days` days, oldest first.
 // A user is one machine that has activated a key (a row in machines).
 //   total:  users that existed by the end of that day (machines that were released are not counted)
@@ -816,7 +826,7 @@ module.exports = {
   createPolicy, getPolicy, listPolicies, deletePolicy, keyKind, keyStatus, parseFeatures, setFeatures, setMaxConcurrent,
   usersPerDay, startTrial, findKeyBy, setBilling, setExpires, firstTimeEvent, forgetEvent, rememberPeriodEnd, periodEndOf,
   mintKey, setBanned, transaction, resetHwid, releaseMachine, setMaxMachines, deleteKey, listKeys, recentLogs, log,
-  extendExpiry, makeLifetime, setPlan, setNote, loginsPerDay,
+  extendExpiry, makeLifetime, setPlan, setNote, loginsPerDay, checksByHourOfWeek,
   getSetting, setSetting, runtime, runtimeAll, setRuntime, registerRuntime, runtimeSpec, recordSale, replaceRefund,
   renameProduct, backupTo, isLockedDown, onlineKeys, keyStats,
   countEvents, totalEvents, topFailReasons, eventsSince,

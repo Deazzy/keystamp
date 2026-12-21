@@ -31,6 +31,17 @@ async function main() {
   check('panel page loads', page.status === 200);
   check('page sends a strict CSP', /script-src 'self'/.test(page.headers.get('content-security-policy') || ''));
   check('page refuses framing', page.headers.get('x-frame-options') === 'DENY');
+  // theme.js (Corbel look): a fixed static script, served like app.js with the same headers
+  const html = await page.text();
+  const th = await fetch(base + '/assets/theme.js');
+  const thBody = await th.text();
+  check('theme.js is served as JavaScript', th.status === 200 && /^text\/javascript/.test(th.headers.get('content-type') || ''));
+  check('theme.js carries nosniff and the CSP', th.headers.get('x-content-type-options') === 'nosniff' && /script-src 'self'/.test(th.headers.get('content-security-policy') || ''));
+  check('theme.js only accepts known theme and palette names', /'light' \|\| t === 'dark'/.test(thBody) && /\['mono', 'ocean', 'sage', 'stamp'\]\.includes\(p\)/.test(thBody));
+  check('assets answer GET only', (await fetch(base + '/assets/theme.js', { method: 'POST' })).status !== 200);
+  check('page has no inline script or style attribute (CSP stays strict)', !/<script(?![^>]*\bsrc=)[^>]*>/.test(html) && !/\sstyle=/.test(html) && !/\son[a-z]+=/.test(html));
+  const appJs = await (await fetch(base + '/assets/app.js')).text();
+  check('app.js builds no style="" attributes', !/style="/.test(appJs));
 
   const s = await req('/admin/api/session');
   check('fresh install needs setup', s.data.setup === false && s.data.authed === false);
@@ -49,7 +60,10 @@ async function main() {
 
   let cookie = cookieOf(setup.setCookie), csrf = setup.data.csrf;
   check('a stray % in another cookie does not break the session', (await req('/admin/api/overview', { cookie: 'other=100%; ' + cookie })).status === 200);
-  check('session opens the API', (await req('/admin/api/overview', { cookie })).status === 200);
+  const ovr = await req('/admin/api/overview', { cookie });
+  check('session opens the API', ovr.status === 200);
+  check('overview heatmap is 168 whole-number buckets', Array.isArray(ovr.data.heat28d) && ovr.data.heat28d.length === 168 && ovr.data.heat28d.every((n) => Number.isInteger(n) && n >= 0));
+  check('overview logins14d has 14 days', Array.isArray(ovr.data.logins14d) && ovr.data.logins14d.length === 14);
   check('the admin token alone no longer opens the API', (await fetch(base + '/admin/api/overview', { headers: { authorization: 'Bearer test-admin-token-xyz' } })).status === 401);
 
   // CSRF

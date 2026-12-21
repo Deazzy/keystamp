@@ -75,7 +75,7 @@
   const STATUS = { active: ['green', 'Active'], new: ['blue', 'Not used yet'], expired: ['amber', 'Expired'], banned: ['red', 'Banned'] };
   // A "trial" plan of kind "trial" from policy "trial" reads as one word, not three.
   const planMeta = (s) => { const x = [s.kind !== s.plan && s.kind, s.policy && s.policy !== s.plan && 'policy ' + s.policy].filter(Boolean); return x.length ? ' <span class="faint">' + esc(x.join(', ')) + '</span>' : ''; };
-  const statusHtml = (st) => { const [c, l] = STATUS[st] || ['', st]; return '<span class="status"><span class="dot ' + c + '"></span>' + l + '</span>'; };
+  const statusHtml = (st) => { const [c, l] = STATUS[st] || ['', esc(st)]; return '<span class="status pill' + (c ? ' ' + c : '') + '"><span class="dot ' + c + '"></span>' + l + '</span>'; };
 
   const EVENTS = {
     license_ok: ['green', 'License check passed'], license_fail: ['red', 'License check failed'],
@@ -372,21 +372,40 @@
     S.built[view] = true;
     const el = $('#v-' + view);
     if (view === 'overview') {
-      const stat = (id, l, dot = '') => '<div class="stat"><div class="l">' + (dot ? '<span class="dot ' + dot + '"></span>' : '') + l + '</div><div class="v" id="' + id + '">–</div><div class="d" id="' + id + 'd">&nbsp;</div></div>';
+      // Corbel-style dashboard. Everything here is fixed markup; numbers arrive later via setText/countTo.
+      const kpi = (id, l, icon, dot = '') => '<div class="kpi"><div class="l">' + (dot ? '<span class="dot ' + dot + '"></span>' : '') + l + '</div><div class="v" id="' + id + '">–</div><div class="d" id="' + id + 'd">&nbsp;</div></div>';
       el.innerHTML =
-        '<div class="stats">' + stat('stTotal', 'Total keys') + stat('stActive', 'Active', 'green') + stat('stOnline', 'Online now', 'blue') + stat('stExpired', 'Expired', 'amber') + stat('stBanned', 'Banned', 'red') + '</div>' +
-        '<div class="panel" id="usersPanel"><div class="users-head">' +
-          '<div><div class="big" id="uTotal">–</div><div class="cap">Users <span class="faint">· machines that activated a key</span></div></div>' +
-          '<div class="side"><div><b id="uNew">–</b><span>new in 30 days</span></div><div><b id="uToday">–</b><span>active today</span></div></div>' +
-          '<div class="seg" id="uSeg"><button data-useries="total" class="on">Total users</button><button data-useries="active">Active each day</button></div>' +
-        '</div><div class="uchart" id="uChart"><svg id="uSvg" role="img" aria-labelledby="uDesc"><desc id="uDesc"></desc></svg><div class="tip" id="uTip"></div><p class="empty-note hidden" id="uEmpty">No users yet. They show up here once someone activates a key.</p></div>' +
-        '<table class="sr-only"><caption>Users per day, last 30 days</caption><thead><tr><th>Day</th><th>Total users</th><th>Active that day</th></tr></thead><tbody id="uTable"></tbody></table></div>' +
-        '<div class="grid2">' +
-          '<div class="panel"><div class="panel-head"><h2>Successful license checks</h2><span class="sub">Last 7 days</span></div><div class="uchart" id="cChart"><svg id="cSvg" role="img" aria-labelledby="cDesc"><desc id="cDesc"></desc></svg><div class="tip" id="cTip"></div><p class="empty-note hidden" id="cEmpty">No successful checks in the last 7 days.</p></div>' +
-            '<div class="legend"><span>Last hour <b id="ok1h">0</b> passed, <b id="fail1h">0</b> failed</span><span>Last 24 hours <b id="ok24">0</b> passed, <b id="fail24">0</b> failed</span></div></div>' +
-          '<div class="panel flush"><div class="panel-head"><h2>Why checks failed</h2><span class="sub">Last 24 hours</span></div><div class="panel-body" id="failReasons"></div></div>' +
-        '</div>' +
-        '<div class="panel flush"><div class="panel-head"><h2>Recent activity</h2><span class="spacer"></span><a class="btn ghost sm" href="#/logs">All logs</a></div><div class="panel-body" id="ovFeed"></div></div>';
+        '<div class="dash">' +
+          '<div class="kpis">' +
+            '<div class="kpi ink"><div class="l">Successful checks this week</div><div class="v" id="stWeek">–</div><div class="d"><span id="stWeekDelta" class="delta flat">–</span><span id="stWeekd">vs the 7 days before</span></div>' +
+              '</div>' +
+            kpi('stTotal', 'Total keys', '<circle cx="5" cy="8" r="3"/><path d="M8 8h6M12 8v2.5"/>') +
+            kpi('stActive', 'Active', '<path d="M2 8h3l2-4 2 8 2-4h3"/>') +
+            kpi('stOnline', 'Online now', '', 'green') +
+            kpi('stAttn', 'Expired or banned', '<path d="M8 2l6 11H2z"/><path d="M8 6.5v3M8 11.3v.1"/>') +
+          '</div>' +
+          '<div class="panel span-8"><div class="pane-head"><div><h2>License checks per day</h2><div class="sub">Successful checks, last 14 days</div></div><span class="spacer"></span>' +
+            '<div class="legend2"><span><i class="prev"></i>Week before</span><span><i></i>This week</span></div></div>' +
+            '<div class="barsx" id="bx"><div class="plot" id="bxPlot" role="img" aria-labelledby="bxDesc"><span class="lens" id="bxLens"></span></div><div class="xl" id="bxX"></div><div class="tip" id="bxTip"></div>' +
+            '<p class="sr-only" id="bxDesc"></p><p class="empty-note hidden" id="bxEmpty">No successful checks in the last 14 days.</p></div></div>' +
+          '<div class="panel span-4"><div class="pane-head"><div><h2>Check success</h2><div class="sub">Last 24 hours</div></div></div>' +
+            '<div class="gauge"><div class="dial"><svg viewBox="0 0 220 124" id="gSvg" role="img" aria-labelledby="gDesc"><desc id="gDesc"></desc></svg>' +
+            '<div class="read"><b id="gPct">–</b><span>of checks passed</span></div></div>' +
+            '<div class="split"><span><i class="k-active"></i><b id="ok24">0</b> passed</span><span><i class="k-banned"></i><b id="fail24">0</b> failed</span></div>' +
+            '<div class="split faint small"><span>Last hour: <b id="ok1h">0</b> passed, <b id="fail1h">0</b> failed</span></div></div></div>' +
+          '<div class="panel span-12" id="usersPanel"><div class="users-head">' +
+            '<div><div class="big" id="uTotal">–</div><div class="cap">Users <span class="faint">· machines that activated a key</span></div></div>' +
+            '<div class="side"><div><b id="uNew">–</b><span>new in 30 days</span></div><div><b id="uToday">–</b><span>active today</span></div></div>' +
+            '<div class="seg" id="uSeg"><button data-useries="total" class="on">Total users</button><button data-useries="active">Active each day</button></div>' +
+          '</div><div class="uchart" id="uChart"><svg id="uSvg" role="img" aria-labelledby="uDesc"><desc id="uDesc"></desc></svg><div class="tip" id="uTip"></div><p class="empty-note hidden" id="uEmpty">No users yet. They show up here once someone activates a key.</p></div>' +
+          '<table class="sr-only"><caption>Users per day, last 30 days</caption><thead><tr><th>Day</th><th>Total users</th><th>Active that day</th></tr></thead><tbody id="uTable"></tbody></table></div>' +
+          '<div class="panel span-7"><div class="pane-head"><div><h2>When your apps check in</h2><div class="sub">Successful checks over the last 4 weeks, in your time zone</div></div></div>' +
+            '<div class="heat"><div class="grid" id="hGrid"></div><div class="foot"><span>Fewer</span><i></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i><span>More</span><span class="read" id="hRead" aria-live="polite"></span></div></div></div>' +
+          '<div class="panel span-5"><div class="pane-head"><div><h2>Keys by status</h2><div class="sub">Every key on this server</div></div><span class="spacer"></span><a class="btn ghost sm" href="#/keys">Open keys</a></div>' +
+            '<div class="donut" id="dn"><div class="ring"><svg viewBox="0 0 160 160" aria-hidden="true"><circle class="track" cx="80" cy="80" r="62"/><g id="dnSegs"></g></svg><div class="mid"><b id="dnMid">–</b><span id="dnMidL">keys</span></div></div><ul id="dnList"></ul></div></div>' +
+          '<div class="panel flush span-5"><div class="panel-head"><h2>Why checks failed</h2><span class="sub">Last 24 hours</span></div><div class="panel-body" id="failReasons"></div></div>' +
+          '<div class="panel flush span-7"><div class="panel-head"><h2>Recent activity</h2><span class="spacer"></span><a class="btn ghost sm" href="#/logs">All logs</a></div><div class="panel-body" id="ovFeed"></div></div>' +
+        '</div>';
       $('#uSeg').addEventListener('click', (e) => {
         const b = e.target.closest('button[data-useries]'); if (!b) return;
         S.useries = b.dataset.useries;
@@ -397,10 +416,17 @@
       svg.addEventListener('pointermove', (e) => hoverUsers(e));
       svg.addEventListener('pointerleave', () => hoverUsers(null));
       new ResizeObserver(() => drawUsers()).observe($('#uChart'));
-      const csvg = $('#cSvg');
-      csvg.addEventListener('pointermove', (e) => hoverChecks(e));
-      csvg.addEventListener('pointerleave', () => hoverChecks(null));
-      new ResizeObserver(() => drawChecks()).observe($('#cChart'));
+      const plot = $('#bxPlot');
+      plot.addEventListener('pointermove', (e) => hoverBars(e));
+      plot.addEventListener('pointerleave', () => hoverBars(null));
+      const hg = $('#hGrid');
+      const hShow = (e) => { const c = e.target.closest('.cell'); if (c) setHTML($('#hRead'), c.dataset.read); };
+      hg.addEventListener('pointerover', hShow); hg.addEventListener('focusin', hShow);
+      hg.addEventListener('pointerleave', () => setHTML($('#hRead'), S.hPeak || ''));
+      const dn = $('#dn');
+      const dFocus = (k) => { dn.classList.toggle('focus', !!k); $$('#dn [data-k]').forEach((x) => x.classList.toggle('on', x.dataset.k === k)); };
+      dn.addEventListener('pointerover', (e) => { const li = e.target.closest('[data-k]'); dFocus(li ? li.dataset.k : null); });
+      dn.addEventListener('pointerleave', () => dFocus(null));
     }
     if (view === 'keys') {
       el.innerHTML =
@@ -443,58 +469,111 @@
       $('#logQ').addEventListener('input', (e) => { S.logQ = e.target.value; updateLogs(); });
     }
     if (view === 'settings') {
-      el.innerHTML = '<div class="settings">' +
-        '<div class="panel"><div class="panel-head"><h2>Security</h2></div>' +
-          '<div class="setting"><div><div class="t">Password</div><div class="s" id="pwInfo">Used to sign in to this panel.</div></div><span class="spacer"></span><button class="btn" data-action="change-password">Change</button></div>' +
-          '<div class="setting"><div><div class="t">Two-factor authentication</div><div class="s" id="totpInfo">&nbsp;</div></div><span class="spacer"></span><span id="totpBtn"></span></div>' +
-          '<div class="setting"><div><div class="t">Sessions</div><div class="s" id="sessInfo">&nbsp;</div></div><span class="spacer"></span><button class="btn" data-action="signout-others">Sign out other sessions</button></div>' +
-        '</div>' +
-        '<div class="panel"><div class="panel-head"><h2>Server</h2></div>' +
-          '<div class="setting"><div><div class="t">Lockdown</div><div class="s" id="lockInfo">&nbsp;</div></div><span class="spacer"></span><button class="switch" id="lockSwitch" data-action="lockdown-toggle" aria-label="Lockdown"></button></div>' +
-          '<div class="setting"><div><div class="t">Admin token</div><div class="s">Used by the HTTP admin API and for first-time setup of this panel. Rotating it breaks scripts that use the old one.</div></div><span class="spacer"></span><button class="btn danger" data-action="rotate-token">Rotate</button></div>' +
-          '<div class="panel-body"><dl class="kv" id="serverKv"></dl></div>' +
-        '</div>' +
-        '<div class="panel"><div class="panel-head"><h2>Keystamp Pro</h2><span class="pro-tag">Pro</span></div><div class="panel-body"><p id="proState" class="pro-state">&nbsp;</p>' +
+      // Corbel settings: a section index on wide screens, then one card per area. Every string here
+      // is fixed text; the values filled in later go through setText/esc.
+      const head = (title, sub, tag) => '<div class="panel-head set-head"><div><h2>' + title + (tag ? ' <span class="pro-tag">Pro</span>' : '') + '</h2><p class="sub">' + sub + '</p></div></div>';
+      const row = (t, s, ctl, sid) => '<div class="setting"><div class="set-txt"><div class="t">' + t + '</div><div class="s"' + (sid ? ' id="' + sid + '"' : '') + '>' + s + '</div></div>' + ctl + '</div>';
+      const PALS = [['mono', 'Black and white'], ['ocean', 'Ocean'], ['sage', 'Sage'], ['stamp', 'Stamp red']];
+      const CHECK = '<svg class="ck" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8.5l2.5 2.5L12 5.5"/></svg>';
+      const SECTIONS = [['appearance', 'Appearance'], ['security', 'Security'], ['server', 'Server'], ['pro', 'Keystamp Pro'], ['limits', 'Limits'], ['alerts', 'Alerts'], ['backups', 'Backups']];
+      el.innerHTML = '<div class="settings set-layout">' +
+        '<nav class="set-index" aria-label="Settings sections">' + SECTIONS.map(([id, l]) => '<button type="button" data-action="set-jump" data-to="set-' + id + '">' + l + '</button>').join('') + '</nav>' +
+        '<div class="set-cards">' +
+        '<section class="panel set-card" id="set-appearance" aria-labelledby="set-appearance-h">' + head('<span id="set-appearance-h">Appearance</span>', 'Applies straight away, in this browser only.') +
+          row('Theme', 'Dark is easier on the eyes in the evening.',
+            '<div class="seg look-seg" role="group" aria-label="Theme">' +
+              '<button type="button" data-action="theme-set" data-theme="light" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1 1M12 12l1 1M3 13l1-1M12 4l1-1"/></svg>Light</button>' +
+              '<button type="button" data-action="theme-set" data-theme="dark" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5z"/></svg>Dark</button>' +
+            '</div>') +
+          '<div class="setting stack"><div class="set-txt"><div class="t" id="palLabel">Colour</div><div class="s">Black and white by default. Green, amber and red keep their meaning in every palette.</div></div>' +
+            '<div class="swatches" role="group" aria-labelledby="palLabel">' + PALS.map(([id, l]) => '<button type="button" class="swatch" data-action="palette" data-palette="' + id + '" aria-pressed="false"><i class="sw-' + id + '"><b></b><b></b><b></b></i><span>' + l + '</span>' + CHECK + '</button>').join('') + '</div></div>' +
+        '</section>' +
+        '<section class="panel set-card" id="set-security">' + head('Security', 'How you sign in to this panel.') +
+          row('Password', 'Used to sign in to this panel.', '<button class="btn" data-action="change-password">Change</button>', 'pwInfo') +
+          row('Two-factor authentication', '&nbsp;', '<span id="totpBtn"></span>', 'totpInfo') +
+          row('Sessions', '&nbsp;', '<button class="btn" data-action="signout-others">Sign out other sessions</button>', 'sessInfo') +
+        '</section>' +
+        '<section class="panel set-card" id="set-server">' + head('Server', 'The license server itself.') +
+          row('Lockdown', '&nbsp;', '<button class="switch" id="lockSwitch" data-action="lockdown-toggle" aria-label="Lockdown"></button>', 'lockInfo') +
+          row('Admin token', 'Used by the HTTP admin API and for first-time setup of this panel. Rotating it breaks scripts that use the old one.', '<button class="btn danger" data-action="rotate-token">Rotate</button>') +
+          '<div class="panel-body"><dl class="kv set-tiles" id="serverKv"></dl></div>' +
+        '</section>' +
+        '<section class="panel set-card set-pro" id="set-pro">' + head('Keystamp Pro', 'Your license and the Pro add-on.', true) +
+          '<div class="panel-body"><p id="proState" class="pro-state">&nbsp;</p>' +
           '<form id="proForm" class="hidden" novalidate><div class="field"><label for="f-license">Pro license</label><textarea id="f-license" name="license" rows="3" spellcheck="false" autocomplete="off" placeholder="KSPRO1.…"></textarea></div>' +
-          '<div class="form-error" data-err></div><button class="btn primary" type="submit">Activate Pro</button></form>' +
-          '<button class="btn danger hidden" id="proRemove" data-action="pro-remove">Remove license</button></div></div>' +
-        '<div class="panel"><div class="panel-head"><h2>Limits</h2></div><div class="panel-body"><form id="limitsForm" class="grid-form" novalidate>' +
+          '<div class="form-error" data-err></div><div class="row"><button class="btn primary" type="submit">Activate Pro</button><a class="btn ghost pro-link hidden" target="_blank" rel="noopener">See Pro</a></div></form>' +
+          '<button class="btn danger hidden" id="proRemove" data-action="pro-remove">Remove license</button></div></section>' +
+        '<section class="panel set-card" id="set-limits">' + head('Limits', 'Abuse limits and how long visitor addresses are kept.') + '<div class="panel-body"><form id="limitsForm" class="grid-form" novalidate>' +
           field('trialsPerIpPerDay', 'Free trials per network per day', { type: 'number', attrs: 'min="0" max="1000"', hint: 'How many new trials one internet address can start per app in 24 hours. 0 means no limit.' }) +
           field('ipRetentionDays', 'Keep IP addresses for (days)', { type: 'number', attrs: 'min="0" max="3650"', hint: 'Older IPs are erased from the logs; the events stay. 0 keeps them forever.' }) +
-          '<div class="form-error" data-err></div><div><button class="btn primary" type="submit">Save limits</button></div></form></div></div>' +
+          '<div class="form-error" data-err></div><div><button class="btn primary" type="submit">Save limits</button></div></form></div></section>' +
         '<div id="proSettings"></div>' +
-        '<div class="panel"><div class="panel-head"><h2>Backups</h2></div>' +
-          '<div class="setting"><div><div class="t">Download a backup</div><div class="s" id="backupInfo">&nbsp;</div></div><span class="spacer"></span><button class="btn" data-action="backup">Download backup</button></div>' +
-          '<div class="panel-body muted small">The backup is a copy of the database: every key, customer email, payment and log. It does not include your signing keys (the <span class="mono">keys/</span> folder), so keep those in your encrypted disk image. Store backups somewhere private.</div></div>' +
-        '<p class="muted small">Apps and plans moved to their own page: <a href="#/apps" class="link">Apps and plans</a>.</p>' +
-      '</div>';
+        '<section class="panel set-card" id="set-backups">' + head('Backups', 'A copy of the database, for safekeeping.') +
+          row('Download a backup', '&nbsp;', '<button class="btn" data-action="backup">Download backup</button>', 'backupInfo') +
+          '<div class="panel-body muted small set-note">The backup is a copy of the database: every key, customer email, payment and log. It does not include your signing keys (the <span class="mono">keys/</span> folder), so keep those in your encrypted disk image. Store backups somewhere private.</div></section>' +
+        '<p class="muted small set-foot">Apps and plans moved to their own page: <a href="#/apps" class="link">Apps and plans</a>.</p>' +
+      '</div></div>';
       $('#proSettings').innerHTML = EXT.settings.length ? EXT.settings.map((f) => f()).join('')
-        : '<div class="panel"><div class="panel-head"><h2>Alerts</h2><span class="pro-tag">Pro</span></div><div class="panel-body"><p class="muted">Get a Discord or phone alert for chargebacks, refunds, shared keys and spikes in failed checks. Alerts come with Keystamp Pro.</p><a class="btn pro-link hidden" target="_blank" rel="noopener">See Pro</a></div></div>';
+        : '<section class="panel set-card" id="set-alerts">' + head('Alerts', 'Chargebacks, refunds, shared keys and failed-check spikes.', true) + '<div class="panel-body"><p class="muted">Get a Discord or phone alert for chargebacks, refunds, shared keys and spikes in failed checks. Alerts come with Keystamp Pro.</p><a class="btn pro-link hidden" target="_blank" rel="noopener">See Pro</a></div></section>';
+      // a Pro add-on panel has its own markup; give the index something to scroll to
+      const firstExt = $('#proSettings > .panel'); if (firstExt && !firstExt.id) firstExt.id = 'set-alerts';
+      setLook({});
       renderPro();
     }
   }
 
   // ---- overview ----------------------------------------------------------------
+  // Numbers count up from where they were (or from 0 on first show). Reduced motion: jump.
+  const REDUCED = matchMedia('(prefers-reduced-motion: reduce)');
+  function countTo(el, to, fmt = num) {
+    if (!el) return;
+    const from = el._v == null ? 0 : el._v;
+    el._v = to;
+    if (from === to && el._shown) return;
+    el._shown = true;
+    if (REDUCED.matches || document.hidden) { setText(el, fmt(to)); return; }
+    cancelAnimationFrame(el._raf);
+    const t0 = performance.now(), dur = from === 0 ? 1100 : 600;
+    const step = (t) => {
+      const p = Math.min(1, (t - t0) / dur), e = 1 - (1 - p) ** 4; // fast in, long settle
+      setText(el, fmt(from + (to - from) * e));
+      if (p < 1) el._raf = requestAnimationFrame(step);
+    };
+    el._raf = requestAnimationFrame(step);
+  }
+  const fmtInt = (v) => num(Math.round(v));
+  const UP = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M4 7l4-4 4 4"/></svg>';
+
   function updateOverview() {
     const ov = S.ov; if (!ov || !S.built.overview) return;
     const k = ov.keys, a = ov.activity;
-    setText($('#stTotal'), num(k.total)); setText($('#stTotald'), num(k.bound) + ' bound to a machine');
-    setText($('#stActive'), num(k.active)); setText($('#stActived'), k.unused ? '+ ' + num(k.unused) + ' not used yet' : k.total ? Math.round(k.active / k.total * 100) + '% of all keys' : ' ');
-    setText($('#stOnline'), num(k.online)); setText($('#stOnlined'), 'last 5 minutes');
-    setText($('#stExpired'), num(k.expired)); setText($('#stExpiredd'), ' ');
-    setText($('#stBanned'), num(k.banned)); setText($('#stBannedd'), ' ');
-    drawChecks();
+    const d14 = ov.logins14d || ov.logins7d || [];
+    const wk = d14.slice(-7).reduce((s, v) => s + v, 0), prev = d14.length >= 14 ? d14.slice(0, 7).reduce((s, v) => s + v, 0) : null;
+    countTo($('#stWeek'), wk, fmtInt);
+    const dl = $('#stWeekDelta');
+    if (prev == null || (prev === 0 && wk === 0)) { dl.className = 'delta flat'; setHTML(dl, 'new'); }
+    else if (prev === 0) { dl.className = 'delta'; setHTML(dl, UP + 'new'); }
+    else {
+      const ch = (wk - prev) / prev, pc = Math.round(Math.abs(ch) * 100);
+      dl.className = 'delta' + (pc === 0 ? ' flat' : ch < 0 ? ' down' : '');
+      setHTML(dl, (pc === 0 ? '' : UP) + pc + '%');
+    }
+    countTo($('#stTotal'), k.total, fmtInt); setText($('#stTotald'), num(k.bound) + ' bound to a machine');
+    countTo($('#stActive'), k.active, fmtInt); setText($('#stActived'), k.unused ? '+ ' + num(k.unused) + ' not used yet' : k.total ? Math.round(k.active / k.total * 100) + '% of all keys' : ' ');
+    countTo($('#stOnline'), k.online, fmtInt); setText($('#stOnlined'), 'seen in the last 5 minutes');
+    countTo($('#stAttn'), k.expired + k.banned, fmtInt); setText($('#stAttnd'), num(k.expired) + ' expired · ' + num(k.banned) + ' banned');
+    drawBars(); drawGauge(); drawHeat(); drawDonut();
     setText($('#ok1h'), num(a.ok1h)); setText($('#fail1h'), num(a.fail1h)); setText($('#ok24'), num(a.ok24)); setText($('#fail24'), num(a.fail24));
     const fr = ov.failReasons, fmx = Math.max(1, ...fr.map((r) => r.c));
     setHTML($('#failReasons'), fr.length
       ? fr.map((r) => '<div class="list-row"><span class="mono">' + esc(r.reason || 'unknown') + '</span><span class="spacer"></span><span class="meter"><i data-w="' + Math.round(r.c / fmx * 100) + '"></i></span><span class="num">' + num(r.c) + '</span></div>').join('')
       : '<div class="empty">No failed checks in the last 24 hours.</div>');
     $$('#failReasons .meter i').forEach((i) => { i.style.width = i.dataset.w + '%'; });
-    renderFeed($('#ovFeed'), 10);
+    renderFeed($('#ovFeed'), 8);
     const u = ov.users30d || [];
     if (u.length) {
       const last = u.at(-1);
-      setText($('#uTotal'), num(last.total));
+      countTo($('#uTotal'), last.total, fmtInt);
       setText($('#uNew'), num(u.reduce((n, d) => n + (d.added || 0), 0)));
       setText($('#uToday'), num(last.active));
       setHTML($('#uTable'), u.map((d) => '<tr><td>' + esc(dayLabel(d.day, true)) + '</td><td>' + d.total + '</td><td>' + d.active + '</td></tr>').join(''));
@@ -502,43 +581,114 @@
     drawUsers();
   }
 
-  // ---- successful checks, last 7 days: same line style as Sales ---------------------------------
-  function drawChecks() {
-    const svg = $('#cSvg'), ov = S.ov;
-    if (!svg || !ov || !S.built.overview) return;
-    const v = ov.logins7d, n = v.length, today = Math.floor(ov.now / 86_400);
-    const W = svg.clientWidth || 500, H = 180, L = 36, R = 14, T = 12, B = 26;
+  // ---- bars: 14 days, the week before hatched, a lens that travels to the bar under the pointer ----
+  function drawBars() {
+    const ov = S.ov, plot = $('#bxPlot'); if (!plot || !ov) return;
+    const v = ov.logins14d || ov.logins7d || [], n = v.length, today = Math.floor(ov.now / 86_400);
     const max = niceMax(Math.max(1, ...v));
-    const x = (i) => L + 6 + (i / (n - 1)) * (W - L - R - 12);
-    const y = (c) => T + (1 - c / max) * (H - T - B);
-    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
-    let g = '<g class="grid">';
-    for (let k = 0; k <= 2; k++) g += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(max * k / 2) + '" y2="' + y(max * k / 2) + '"/>';
-    g += '</g><g class="axis">';
-    for (let k = 0; k <= 2; k++) g += '<text x="' + (L - 10) + '" y="' + (y(max * k / 2) + 4) + '" text-anchor="end">' + num(max * k / 2) + '</text>';
-    for (let i = 0; i < n; i++) g += '<text x="' + x(i) + '" y="' + (H - 6) + '" text-anchor="middle">' + (i === n - 1 ? 'Today' : esc(new Date((today - n + 1 + i) * 86_400_000).toLocaleDateString(undefined, { weekday: 'short', timeZone: 'UTC' }))) + '</text>';
-    g += '</g>';
-    const line = smoothPath(v.map((c, i) => [x(i), y(c)]));
-    svg.innerHTML = '<desc id="cDesc">Successful license checks per day, last 7 days: ' + v.join(', ') + '.</desc>' + g +
-      '<path class="area" d="' + line + ' L' + x(n - 1).toFixed(1) + ',' + y(0) + ' L' + x(0).toFixed(1) + ',' + y(0) + ' Z"/><path class="line" d="' + line + '"/>' +
-      '<circle class="dotm" r="4" cx="' + x(n - 1) + '" cy="' + y(v[n - 1]) + '"/>' +
-      '<line class="cross hidden" id="cCross" y1="' + T + '" y2="' + (H - B) + '"/><circle class="dotm hidden" id="cDot" r="4"/>' +
-      '<rect class="hit" x="' + L + '" y="0" width="' + (W - L - R) + '" height="' + H + '"/>';
-    S.cGeom = { W, L, R, x, y, n, today };
-    $('#cEmpty').classList.toggle('hidden', v.some(Boolean));
+    S.bars = { v, n, today, max };
+    if (plot._n !== n) {
+      plot._n = n;
+      $$('.col, .gridl', plot).forEach((x) => x.remove());
+      for (let g = 0; g <= 3; g++) plot.insertAdjacentHTML('beforeend', '<div class="gridl"><span></span></div>');
+      for (let i = 0; i < n; i++) plot.insertAdjacentHTML('beforeend', '<div class="col' + (i === n - 1 ? ' today' : '') + '" data-i="' + i + '"><span class="b' + (n > 7 && i < n - 7 ? ' prev' : '') + '"></span></div>');
+      $$('.b', plot).forEach((b, i) => { b.style.animationDelay = (i * 0.03) + 's'; });
+      setHTML($('#bxX'), v.map((_, i) => '<span' + (i === n - 1 ? ' class="on"' : '') + '>' + esc(i === n - 1 ? 'Today' : new Date((today - n + 1 + i) * 86_400_000).toLocaleDateString(undefined, { weekday: 'narrow', timeZone: 'UTC' })) + '</span>').join(''));
+    }
+    $$('.gridl', plot).forEach((g, k) => { g.style.bottom = (k / 3 * 100) + '%'; setText(g.firstChild, num(Math.round(max * k / 3))); });
+    $$('.col .b', plot).forEach((b, i) => { b.style.height = (v[i] / max * 100) + '%'; });
+    setText($('#bxDesc'), 'Successful license checks per day, last ' + n + ' days, oldest first: ' + v.join(', ') + '.');
+    $('#bxEmpty').classList.toggle('hidden', v.some(Boolean));
+    if (S.barHover != null) hoverBars(S.barHover);
   }
-  function hoverChecks(e) {
-    const tip = $('#cTip'), G = S.cGeom, ov = S.ov, cross = $('#cCross'), dot = $('#cDot');
-    if (!e || !G || !ov) { tip.classList.remove('on'); if (cross) cross.classList.add('hidden'); if (dot) dot.classList.add('hidden'); return; }
-    const box = $('#cSvg').getBoundingClientRect();
-    const px = (e.clientX - box.left) * (G.W / box.width);
-    const i = Math.max(0, Math.min(G.n - 1, Math.round((px - G.L - 6) / (G.W - G.L - G.R - 12) * (G.n - 1))));
-    const c = ov.logins7d[i], cx = G.x(i);
-    cross.setAttribute('x1', cx); cross.setAttribute('x2', cx); cross.classList.remove('hidden');
-    dot.setAttribute('cx', cx); dot.setAttribute('cy', G.y(c)); dot.classList.remove('hidden');
-    tip.innerHTML = esc(i === G.n - 1 ? 'Today' : dayLabel((G.today - G.n + 1 + i) * 86_400, true)) + '<br><b>' + num(c) + '</b> successful checks';
-    tip.style.left = Math.max(70, Math.min(box.width - 30, 20 + cx * (box.width / G.W))) + 'px';
+  function hoverBars(e) {
+    const plot = $('#bxPlot'), box = $('#bx'), lens = $('#bxLens'), tip = $('#bxTip'), B = S.bars;
+    if (!e || !B || !B.n) { S.barHover = null; box.classList.remove('hovering'); tip.classList.remove('on'); return; }
+    let i = e.i;
+    if (i == null) {
+      const cols = $$('.col', plot), x = e.clientX;
+      i = cols.findIndex((c) => { const r = c.getBoundingClientRect(); return x >= r.left - 4 && x <= r.right + 4; });
+      if (i < 0) return;
+    }
+    S.barHover = { i };
+    const col = $$('.col', plot)[i], bar = col.firstChild, pr = plot.getBoundingClientRect(), br = bar.getBoundingClientRect();
+    lens.style.width = br.width + 'px'; lens.style.height = Math.max(br.height, 6) + 'px';
+    lens.style.transform = 'translateX(' + (br.left - pr.left) + 'px)'; lens.style.left = '0';
+    box.classList.add('hovering');
+    const day = (B.today - B.n + 1 + i) * 86_400, v = B.v[i], wkAgo = i >= 7 ? B.v[i - 7] : null;
+    let cmp = '';
+    if (wkAgo != null && wkAgo > 0) { const ch = Math.round((v - wkAgo) / wkAgo * 100); cmp = '<br><span class="faint">' + (ch >= 0 ? '+' : '') + ch + '% vs a week before</span>'; }
+    tip.innerHTML = esc(i === B.n - 1 ? 'Today' : dayLabel(day, true)) + '<br><b>' + num(v) + '</b> successful checks' + cmp;
+    tip.style.left = (br.left - box.getBoundingClientRect().left + br.width / 2) + 'px';
+    tip.style.top = (br.top - box.getBoundingClientRect().top) + 'px';
     tip.classList.add('on');
+  }
+
+  // ---- gauge: 41 ticks over a half circle, lit up to the share of checks that passed ----
+  function drawGauge() {
+    const svg = $('#gSvg'), a = S.ov && S.ov.activity; if (!svg || !a) return;
+    const tot = a.ok24 + a.fail24, rate = tot ? a.ok24 / tot : null, N = 41;
+    if (!svg._built) {
+      svg._built = true;
+      let h = '';
+      for (let i = 0; i < N; i++) {
+        const ang = Math.PI * (1 - i / (N - 1)), c = Math.cos(ang), s = Math.sin(ang);
+        h += '<line class="tick" x1="' + (110 + c * 84).toFixed(1) + '" y1="' + (114 - s * 84).toFixed(1) + '" x2="' + (110 + c * 102).toFixed(1) + '" y2="' + (114 - s * 102).toFixed(1) + '"/>';
+      }
+      svg.insertAdjacentHTML('beforeend', h);
+    }
+    const lit = rate == null ? -1 : Math.round(rate * (N - 1));
+    $$('.tick', svg).forEach((t, i) => { t.classList.toggle('lit', i <= lit); t.classList.toggle('bad', rate != null && rate < 0.9 && i <= lit); });
+    const pctEl = $('#gPct');
+    if (rate == null) { pctEl._v = null; setText(pctEl, '–'); }
+    else countTo(pctEl, rate * 100, (x) => (Math.round(x * 10) / 10).toLocaleString() + '%');
+    setText($('#gDesc'), rate == null ? 'No license checks in the last 24 hours.' : Math.round(rate * 1000) / 10 + ' percent of license checks passed in the last 24 hours.');
+  }
+
+  // ---- heatmap: checks by weekday and time of day, shifted from UTC into this browser's zone ----
+  const DAYPARTS = [['Night', '12–8 AM', 0, 8], ['Morning', '8 AM–12 PM', 8, 12], ['Afternoon', '12–4 PM', 12, 16], ['Evening', '4 PM–12 AM', 16, 24]];
+  const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  function drawHeat() {
+    const g = $('#hGrid'), h = S.ov && S.ov.heat28d; if (!g || !Array.isArray(h) || h.length !== 168) return;
+    const off = Math.round(-new Date().getTimezoneOffset() / 60);
+    const local = Array.from({ length: 168 }, () => 0);
+    h.forEach((c, i) => { local[((i + off) % 168 + 168) % 168] += c; });
+    const cells = DAYPARTS.map(([, , a, b]) => WEEKDAYS.map((_, d) => { let s = 0; for (let x = a; x < b; x++) s += local[d * 24 + x]; return s; }));
+    const max = Math.max(0, ...cells.flat());
+    const level = (v) => (!v || !max ? 0 : v / max > 0.75 ? 4 : v / max > 0.5 ? 3 : v / max > 0.25 ? 2 : 1);
+    let peak = null;
+    cells.forEach((row, r) => row.forEach((v, d) => { if (v && (!peak || v > peak.v)) peak = { v, r, d }; }));
+    S.hPeak = peak ? 'Busiest: <b>' + WEEKDAYS[peak.d] + ' ' + DAYPARTS[peak.r][0].toLowerCase() + '</b>, ' + num(peak.v) + ' checks' : 'No checks in the last 4 weeks';
+    let html = '<span></span>' + WEEKDAYS.map((w) => '<span class="dh">' + w + '</span>').join('');
+    cells.forEach((row, r) => {
+      html += '<span title="' + DAYPARTS[r][1] + '">' + DAYPARTS[r][0] + '</span>';
+      row.forEach((v, d) => {
+        const read = '<b>' + WEEKDAYS[d] + ', ' + DAYPARTS[r][1] + '</b>: ' + num(v) + ' checks';
+        html += '<button type="button" class="cell l' + level(v) + '" data-read="' + esc(read) + '" aria-label="' + WEEKDAYS[d] + ' ' + DAYPARTS[r][1] + ': ' + v + ' checks"></button>';
+      });
+    });
+    if (g._h !== html) { setHTML(g, html); setHTML($('#hRead'), S.hPeak); }
+  }
+
+  // ---- donut: keys by status ----
+  function drawDonut() {
+    const k = S.ov && S.ov.keys, segs = $('#dnSegs'); if (!k || !segs) return;
+    const parts = [['active', 'Active', k.active], ['new', 'Not used yet', k.unused], ['expired', 'Expired', k.expired], ['banned', 'Banned', k.banned]];
+    const sum = parts.reduce((s, p) => s + p[2], 0);
+    if (!segs.children.length) {
+      segs.innerHTML = parts.map(([id]) => '<circle class="seg k-' + id + '" data-k="' + id + '" cx="80" cy="80" r="62" pathLength="100"/>').join('');
+      setHTML($('#dnList'), parts.map(([id, l]) => '<li data-k="' + id + '"><i class="k-' + id + '"></i>' + l + '<b data-n></b><span class="p" data-p></span></li>').join(''));
+    }
+    let acc = 0;
+    parts.forEach(([id, , v]) => {
+      const c = segs.querySelector('[data-k="' + id + '"]'), share = sum ? v / sum * 100 : 0, gap = share > 1.5 ? 1.2 : 0;
+      c.setAttribute('stroke-dasharray', Math.max(0, share - gap).toFixed(2) + ' ' + (100 - Math.max(0, share - gap)).toFixed(2));
+      c.setAttribute('stroke-dashoffset', (-acc).toFixed(2));
+      acc += share;
+      const li = $('#dnList [data-k="' + id + '"]');
+      setText(li.querySelector('[data-n]'), num(v)); setText(li.querySelector('[data-p]'), sum ? Math.round(share) + '%' : '');
+    });
+    countTo($('#dnMid'), k.total, fmtInt);
   }
 
   // ---- users chart: one series at a time, one y-axis, crosshair + tooltip on hover ------
@@ -654,7 +804,7 @@
     });
     const empty = $('#keysEmpty');
     empty.classList.toggle('hidden', ks.length > 0);
-    if (!ks.length) setHTML(empty, S.keys.length ? 'No keys match these filters.' : 'No keys yet. <button class="btn primary sm" data-action="mint">Create your first key</button>');
+    if (!ks.length) setHTML(empty, S.keys.length ? '<b>No keys match</b><span>Try another status or clear the search.</span>' : '<b>No keys yet</b><span>Keys you create show up here.</span><button class="btn primary sm" data-action="mint">Create your first key</button>');
     setText($('#keyCount'), ks.length === S.keys.length ? plural(ks.length, 'key') : ks.length + ' of ' + S.keys.length);
     S.shown = ks.map((k) => k.key);
     updateBulk();
@@ -700,7 +850,8 @@
     S.openKey = key;
     const d = $('#drawer');
     if (!d.classList.contains('open')) drawerReturnFocus = document.activeElement;
-    d.innerHTML = '<div class="drawer-head"><span class="mono" id="drawerTitle">' + esc(key) + '</span><span class="spacer"></span><button class="btn ghost sm" data-action="close-drawer" aria-label="Close">Close</button></div><div class="drawer-body">' + loadingLine('Loading key') + '</div>';
+    d.innerHTML = '<div class="drawer-head"><div class="dh-title"><span class="dh-label">License key</span><span class="mono" id="drawerTitle">' + esc(key) + '</span><span class="dh-meta" id="dHeadMeta"></span></div>' +
+      '<button class="btn ghost icon" data-action="close-drawer" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div><div class="drawer-body">' + loadingLine('Loading key') + '</div>';
     d.classList.add('open'); d.setAttribute('aria-hidden', 'false'); d.inert = false; $('#scrim').classList.add('on');
     $('[data-action=close-drawer]', d).focus(); // move keyboard focus into the drawer
     $$('#keysBody tr').forEach((tr) => tr.classList.toggle('sel', tr.dataset.key === key));
@@ -739,6 +890,7 @@
         '<h3>History</h3><div id="dEvents"></div>';
       $('#dPlan').value = s.plan || ''; $('#dFeatures').value = s.features.join(', '); $('#dNote').value = s.note || '';
     }
+    setHTML($('#dHeadMeta'), statusHtml(st) + (s.product ? '<span>' + esc(s.product) + '</span>' : '') + (s.plan ? '<span>' + esc(s.plan) + '</span>' : ''));
     setHTML($('#dStats'), '<div><b>' + num(s.okCount) + '</b><span>Passed checks</span></div><div><b>' + num(s.failCount) + '</b><span>Failed checks</span></div><div><b>' + num(s.hbCount) + '</b><span>Heartbeats</span></div>');
     const ex = expiry(s.expires, now);
     const shared = s.distinctHwids.length > 1 ? ' <span class="warn">Used on ' + s.distinctHwids.length + ' machines</span>' : '';
@@ -766,7 +918,7 @@
       '<button class="btn" data-action="copy" data-text="' + esc(s.key) + '">Copy key</button>' +
       '<span class="spacer"></span><button class="btn danger" data-action="delete" ' + K + '>Delete</button>');
     setHTML($('#dMachines'), s.machines.length
-      ? '<h3>Activated machines</h3>' + s.machines.map((m) => '<div class="machine"><span class="mono">' + esc(m.hwid) + '</span><span class="spacer"></span><button class="btn sm" data-action="release" ' + K + ' data-hwid="' + esc(m.hwid) + '">Free seat</button></div>').join('')
+      ? '<h3>Activated machines</h3><div class="machines">' + s.machines.map((m) => '<div class="machine"><span class="m-ico" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="8" rx="1.5"/><path d="M5.5 13.5h5"/></svg></span><span class="mono">' + esc(m.hwid) + '</span><span class="spacer"></span><button class="btn sm" data-action="release" ' + K + ' data-hwid="' + esc(m.hwid) + '">Free seat</button></div>').join('') + '</div>'
       : '');
     // Only refresh the editable fields when the user is not typing in them.
     if (!fresh) {
@@ -929,7 +1081,7 @@
       (ov.server.lockChanged ? ' Changed ' + ago(+ov.server.lockChanged, ov.now) + '.' : ''));
     const sv = ov.server;
     setHTML($('#serverKv'), [['Uptime', dur(sv.uptime)], ['Protocol', 'v' + sv.proto], ['Key epoch', sv.epoch == null ? '–' : sv.epoch], ['Events logged', num(sv.totalEvents)]]
-      .map(([k, v]) => '<dt>' + k + '</dt><dd>' + esc(v) + '</dd>').join(''));
+      .map(([k, v]) => '<div><dt>' + k + '</dt><dd>' + esc(v) + '</dd></div>').join(''));
   }
 
   async function setLockdown(on, btn) {
@@ -1112,6 +1264,21 @@
       submit: async (v) => { await post('/admin/api/policy-save', { ...v, product, features: v.features.split(',').map((f) => f.trim()).filter(Boolean) }); toast('Plan saved'); await loadApps(); } });
   }
 
+  // ---- look: theme + palette (only cosmetic; saved in this browser, applied early by theme.js) ----
+  function setLook({ theme, palette }) {
+    const d = document.documentElement;
+    // the same allowlist theme.js uses: only known names reach the DOM and localStorage
+    if (theme && theme !== 'light' && theme !== 'dark') theme = null;
+    if (palette && !['mono', 'ocean', 'sage', 'stamp'].includes(palette)) palette = null;
+    if (theme) { d.dataset.theme = theme; try { localStorage.setItem('ks-theme', theme); } catch { /* ignore */ } }
+    if (palette) { d.dataset.palette = palette; try { localStorage.setItem('ks-palette', palette); } catch { /* ignore */ } }
+    const mark = (b, on) => { b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); };
+    $$('[data-action="palette"]').forEach((b) => mark(b, b.dataset.palette === d.dataset.palette));
+    $$('[data-action="theme-set"]').forEach((b) => mark(b, b.dataset.theme === d.dataset.theme));
+    if (S.view === 'overview') updateOverview();
+    if (S.uGeom) drawUsers();
+  }
+
   async function onClick(ev) {
     const t = ev.target;
     if (t.closest('#scrim')) return closeDrawer();
@@ -1127,6 +1294,10 @@
     if (a) {
       const act = a.dataset.action;
       if (act === 'logout') return logout();
+      if (act === 'theme') return setLook({ theme: document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark' });
+      if (act === 'palette') return setLook({ palette: a.dataset.palette });
+      if (act === 'theme-set') return setLook({ theme: a.dataset.theme });
+      if (act === 'set-jump') { const to = document.getElementById(a.dataset.to); if (to) to.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }); return; }
       if (act === 'mint') return mintDialog();
       if (act === 'close-drawer') return closeDrawer();
       if (act === 'copy') return copy(a.dataset.text);
