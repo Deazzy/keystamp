@@ -170,11 +170,14 @@ function startSession(req, res, ip, how) {
   db.log('admin_login', { ip, detail: `web ${how}` });
   return json(res, 200, { ok: true, csrf: sess.csrf, totp: auth.totpEnabled() }, { 'set-cookie': auth.sessionCookie(req, id) });
 }
+function tooMany(res, st) {
+  return json(res, 429, { error: `Too many attempts. Try again in ${Math.ceil(st.retryAfter / 60)} min.`, retryAfter: st.retryAfter });
+}
 function refuse(res, ip, msg) {
   const locked = auth.noteFail(ip);
   db.log('admin_login_fail', { ip, detail: locked ? 'web, locked out' : 'web' });
   const st = auth.throttleState(ip);
-  if (st.locked) return json(res, 429, { error: `Too many attempts. Try again in ${Math.ceil(st.retryAfter / 60)} min.`, retryAfter: st.retryAfter });
+  if (st.locked) return tooMany(res, st);
   const left = auth.failsLeft(ip);
   return json(res, 401, { error: msg + (left <= 2 ? ` ${left} attempt${left === 1 ? '' : 's'} left before a lockout.` : '') });
 }
@@ -196,7 +199,7 @@ async function authRoutes(req, res, pathname, ip) {
 
   const lockedOut = () => {
     const st = auth.throttleState(ip);
-    return st.locked ? json(res, 429, { error: `Too many attempts. Try again in ${Math.ceil(st.retryAfter / 60)} min.`, retryAfter: st.retryAfter }) : null;
+    return st.locked ? tooMany(res, st) : null;
   };
   if (lockedOut()) return;
   let body; try { body = await readBody(req); } catch { return json(res, 400, { error: 'bad request' }); }
@@ -282,19 +285,16 @@ async function api(req, res, pathname, query, ip) {
     if (pathname === '/admin/api/pro') return json(res, 200, proStatus());
     if (pathname === '/admin/api/settings') return json(res, 200, { settings: db.runtimeAll(), lastBackup: Number(db.getSetting('last_backup', 0)) || null, now });
     if (pathname === '/admin/api/export') {
-      const what = 'keys';
       const day = new Date().toISOString().slice(0, 10);
       const body = csv(db.listKeys(), [['key', (k) => k.key], ['product', (k) => k.product], ['plan', (k) => k.plan], ['kind', (k) => k.kind], ['status', (k) => db.keyStatus(k, now)],
             ['email', (k) => k.email], ['machines', (k) => k.machines_used], ['checks', (k) => k.uses], ['created', (k) => isoDate(k.created)],
             ['expires', (k) => (k.expires == null ? 'never' : isoDate(k.expires))], ['last_seen', (k) => isoDate(k.last_seen)], ['banned', (k) => (k.banned ? 'yes' : '')], ['note', (k) => k.note]]);
-      db.log('admin_export', { ip, detail: what });
-      return send(res, 200, 'text/csv; charset=utf-8', '﻿' + body, { 'content-disposition': `attachment; filename="keystamp-${what}-${day}.csv"` });
+      db.log('admin_export', { ip, detail: 'keys' });
+      return send(res, 200, 'text/csv; charset=utf-8', '﻿' + body, { 'content-disposition': `attachment; filename="keystamp-keys-${day}.csv"` });
     }
     if (pathname === '/admin/api/logs') return json(res, 200, { logs: db.recentLogs(Math.min(500, Number(query.n) || 200)), now });
     if (pathname === '/admin/api/activity') {
-      const since = Number(query.since) || 0;
-      const events = db.eventsSince(since);
-      return json(res, 200, { events, now });
+      return json(res, 200, { events: db.eventsSince(Number(query.since) || 0), now });
     }
     if (pathname === '/admin/api/security') {
       return json(res, 200, {
@@ -402,7 +402,7 @@ async function api(req, res, pathname, query, ip) {
         db.log('admin_pro_removed', { ip, detail: 'web' });
         return json(res, 200, proStatus());
       case '/admin/api/settings': {
-        if (Object.keys(body.settings || {}).some((k) => db.runtimeSpec(k) && db.runtimeSpec(k).pro) && needPro(res)) return;
+        if (Object.keys(body.settings || {}).some((k) => db.runtimeSpec(k)?.pro) && needPro(res)) return;
         const saved = {};
         for (const [k, v] of Object.entries(body.settings || {})) {
           try { saved[k] = db.setRuntime(k, v); } catch (e) { return json(res, 400, { error: e.message, field: k }); }

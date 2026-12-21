@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node src/server.js",
     "admin": "node bin/admin.js",
-    "selftest": "node test/legacy-compat-test.js && node test/products-test.js && node test/phase2-test.js && node test/sdks-test.js && node test/security-test.js && node test/webadmin-test.js && node test/fixes-test.js && node test/licensing-test.js && node test/panel-test.js && node test/pro-renewal-test.js && node test/pro-sign-test.js && node test/model-check-test.js",
+    "selftest": "npm test",
     "web": "node bin/webadmin.js",
     "test": "node test/legacy-compat-test.js && node test/products-test.js && node test/phase2-test.js && node test/sdks-test.js && node test/security-test.js && node test/webadmin-test.js && node test/fixes-test.js && node test/licensing-test.js && node test/panel-test.js && node test/pro-renewal-test.js && node test/pro-sign-test.js && node test/model-check-test.js",
     "test:model": "node test/model-check-test.js",

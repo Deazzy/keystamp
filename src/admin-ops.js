@@ -48,8 +48,6 @@ function seatCount(v) {
   return n;
 }
 
-const ACTION_NAMES = Object.keys(ACTIONS);
-
 // Runs one action on one key and logs it, all in one transaction.
 // Returns the key row after the change (null after delete).
 function perform(action, key, args = {}, { via = 'unknown' } = {}) {
@@ -76,4 +74,4 @@ function mint(opts, { via = 'unknown' } = {}) {
   });
 }
 
-module.exports = { perform, mint, AdminError, ACTION_NAMES };
+module.exports = { perform, mint, AdminError };

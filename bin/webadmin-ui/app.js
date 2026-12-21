@@ -110,8 +110,7 @@
       let el = have.get(k);
       if (el) have.delete(k);
       else { el = document.createElement(tag); el.dataset.id = k; if (init) init(el, it); if (flashNew && !first) el.classList.add(tag === 'tr' ? 'flash' : 'new'); }
-      const h = html(it);
-      if (el._h !== h) { el.innerHTML = h; el._h = h; }
+      setHTML(el, html(it));
       if (cls) for (const [c, on] of Object.entries(cls(it))) el.classList.toggle(c, !!on);
       if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
     });
@@ -840,7 +839,7 @@
     };
     openModal('<h2>New key</h2><form novalidate id="mintForm">' +
       '<div class="field"><label for="m-prod">Product</label><select id="m-prod" name="product">' + cat.products.map((p) => '<option value="' + esc(p.id) + '"' + (p.id === def ? ' selected' : '') + '>' + esc(p.name) + '</option>').join('') + '</select></div>' +
-      '<div class="field"><label for="m-pol">Policy</label><select id="m-pol" name="policy">' + polOpts(def) + '</select><div class="hint" id="m-polhint"></div></div>' +
+      '<div class="field"><label for="m-pol">Policy</label><select id="m-pol" name="policy">' + polOpts(def) + '</select></div>' +
       '<div id="m-custom">' + field('plan', 'Plan', { value: 'premium' }) + field('days', 'Duration in days', { type: 'number', hint: 'Leave empty for a lifetime key.', attrs: 'min="1" placeholder="Lifetime"' }) +
         '<div class="field"><label class="check"><input type="checkbox" name="lock" checked> Lock to the first machine that uses it</label></div></div>' +
       field('email', 'Customer email', { type: 'email', attrs: 'placeholder="Optional"' }) + field('note', 'Note', { attrs: 'placeholder="Optional, e.g. order number"' }) +

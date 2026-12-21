@@ -1,4 +1,5 @@
 'use strict';
+const crypto = require('node:crypto');
 const http = require('node:http');
 const cfg = require('./config');
 const { clientIp: clientIpOf } = require('./client-ip');
@@ -69,7 +70,7 @@ async function readClientBody(req) {
 }
 
 // Short fingerprint of a license key for signed heartbeat replies (the SDKs compute the same).
-const keyId = (key) => require('node:crypto').createHash('sha256').update(String(key), 'utf8').digest('hex').slice(0, 32);
+const keyId = (key) => crypto.createHash('sha256').update(String(key), 'utf8').digest('hex').slice(0, 32);
 
 // Every response the client trusts is { data: <json string>, sig: <base64> },
 // signed with THIS product's private key over the exact bytes of `data`.
@@ -208,7 +209,7 @@ async function handleHeartbeat(ctx) {
     const want = kc.sha256(kc.loadSecret(product), Buffer.from(expected, 'hex'), Buffer.from(nonce, 'utf8')).toString('base64');
     const got = Buffer.from(String(body.proof || ''));
     const exp = Buffer.from(want);
-    if (got.length !== exp.length || !require('node:crypto').timingSafeEqual(got, exp)) return fail('tampered');
+    if (got.length !== exp.length || !crypto.timingSafeEqual(got, exp)) return fail('tampered');
   }
 
   db.log('heartbeat_ok', { key, hwid, ip, detail: r.plan, product: product.id });

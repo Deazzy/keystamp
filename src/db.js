@@ -298,7 +298,6 @@ function setProductLocked(id, locked) {
 
 const KINDS = ['perpetual', 'subscription', 'trial'];
 
-
 function createPolicy(product, { name, kind = 'perpetual', days = null, maxMachines = 1, maxConcurrent = 0, features = [], offlineDays = 0 } = {}) {
   if (!getProduct(product)) throw new Error('no such product: ' + product);
   name = String(name || '').trim().toLowerCase();
@@ -341,11 +340,11 @@ function createSession(product, nonce = null) {
   return { id, challenge };
 }
 
-// Atomically verify + consume a session. Returns the session's { nonce, challenge }
+// Atomically verify + consume a session. Returns the session's { nonce }
 // exactly once, and only if it belongs to this product, the challenge matches and it has
 // not expired; else null.
 function consumeSession(product, id, challenge) {
-  const tx = open().transaction(() => {
+  return transaction(() => {
     const row = q('SELECT * FROM sessions WHERE id = ?').get(id);
     if (!row) return null;
     if (row.used) return null;
@@ -353,9 +352,8 @@ function consumeSession(product, id, challenge) {
     if (row.challenge !== challenge) return null;
     if ((row.product || product.id) !== product.id) return null;
     q('UPDATE sessions SET used = 1 WHERE id = ?').run(id);
-    return { nonce: row.nonce, challenge: row.challenge };
+    return { nonce: row.nonce };
   });
-  return tx();
 }
 
 function sweepSessions() {
@@ -395,9 +393,9 @@ function seatsUsed(key) {
 // then write what it decided. Activates a new machine if a seat is free.
 // Returns { ok, reason, plan, expires, kind, features, seats, seats_used, concurrent }.
 function evaluateKey(product, key, hwid) {
-  return open().transaction(() => {
+  return transaction(() => {
     const t = now();
-    const row = q('SELECT * FROM keys WHERE key = ?').get(key);
+    const row = getKey(key);
     const known = !!(row && q('SELECT 1 FROM machines WHERE key = ? AND hwid = ?').get(key, hwid));
     let used = row ? seatsUsed(key) : 0;
     const d = rules.decideLogin({ row, productId: product.id, known, seatsUsed: used,
@@ -411,14 +409,14 @@ function evaluateKey(product, key, hwid) {
     }
     q('UPDATE keys SET uses = uses + 1, last_seen = ? WHERE key = ?').run(t, key);
     return rules.grantOf(row, { seats: d.limit, seats_used: used, concurrent: d.conc });
-  })();
+  });
 }
 
 // A lightweight re-check for heartbeats. It never activates a new machine and doesn't bump
 // the use counter (a heartbeat is not a fresh login).
 function heartbeatCheck(product, key, hwid) {
   const t = now();
-  const row = q('SELECT * FROM keys WHERE key = ?').get(key);
+  const row = getKey(key);
   const machine = row ? q('SELECT last_seen FROM machines WHERE key = ? AND hwid = ?').get(key, hwid) || null : null;
   const d = rules.decideHeartbeat({ row, productId: product.id, machine,
                                     seatsUsed: row ? seatsUsed(key) : 0,
@@ -467,7 +465,7 @@ const UNCOUNTABLE_IPS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1', '']);
 
 function startTrial(product, hwid, policyName = null, ip = null, maxPerIpPerDay = runtime('trialsPerIpPerDay')) {
   // One transaction, so a failure can never leave a minted trial key with no trials row.
-  return open().transaction(() => {
+  return transaction(() => {
     const existing = q('SELECT key FROM trials WHERE product = ? AND hwid = ?').get(product.id, hwid);
     if (existing) return { ok: true, key: existing.key, existing: true };
     // A new machine ID is free to make up, so without this one person could take endless trials.
@@ -484,7 +482,7 @@ function startTrial(product, hwid, policyName = null, ip = null, maxPerIpPerDay 
     // Logged inside the transaction so the count above always sees every trial handed out.
     log('trial_start', { key: row.key, hwid, ip, product: product.id });
     return { ok: true, key: row.key, existing: false };
-  })();
+  });
 }
 
 // ---- billing helpers (used by the payment webhooks) ------------------------
@@ -662,8 +660,6 @@ function log(event, { key = null, hwid = null, ip = null, detail = null, product
     .run(now(), event, key, hwid, ip, detail, product);
 }
 
-// ---- settings (key/value) + lockdown --------------------------------------
-
 // ---- settings you can change from the web panel ------------------------------------------
 // Each one starts from its KEYSTAMP_* environment value (src/config.js). A value saved in the
 // panel is stored in the settings table and wins, so both servers see it without a restart.
@@ -690,7 +686,7 @@ function runtimeAll() {
 }
 // Throws Error with a plain message on a bad value.
 function setRuntime(name, value) {
-  const spec = Object.hasOwn(RUNTIME, name) ? RUNTIME[name] : null;
+  const spec = runtimeSpec(name);
   if (!spec) throw new Error('unknown setting: ' + name);
   if (spec.type === 'int') {
     const n = Number(value);
@@ -765,6 +761,7 @@ function onlineKeys(sec = 300) {
 function keyStats(key) {
   const row = getKey(key);
   if (!row) return null;
+  const machines = machinesOf(key);
   const one = (sql) => q(sql).get(key).c;
   const okCount = one("SELECT COUNT(*) c FROM logs WHERE key=? AND event='license_ok'");
   const failCount = one("SELECT COUNT(*) c FROM logs WHERE key=? AND event='license_fail'");
@@ -775,7 +772,7 @@ function keyStats(key) {
   const lastHb = q("SELECT MAX(ts) t FROM logs WHERE key=? AND event='heartbeat_ok'").get(key).t;
   const events = q('SELECT ts,event,hwid,ip,detail FROM logs WHERE key=? ORDER BY id DESC LIMIT 80').all(key);
   return { key: row.key, product: row.product, plan: row.plan, banned: !!row.banned, hwid_locked: !!row.hwid_locked,
-           bound_hwid: (machinesOf(key)[0] || {}).hwid || null, max_machines: seatLimit(row), machines: machinesOf(key),
+           bound_hwid: machines[0]?.hwid || null, max_machines: seatLimit(row), machines,
            kind: keyKind(row), policy: row.policy, features: parseFeatures(row.features),
            max_concurrent: row.max_concurrent || 0, offline_days: row.offline_days || 0, email: row.email,
            expires: row.expires, created: row.created, last_seen: row.last_seen,
