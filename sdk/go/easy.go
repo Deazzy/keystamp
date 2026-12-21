@@ -270,7 +270,7 @@ func (k *Keystamp) tick(gen uint64) {
 		hb, err = k.Client.Heartbeat(cur.Key, k.MachineID)
 		if err == nil {
 			cp := *cur
-			cp.Plan, cp.Kind, cp.Features, cp.Expires, cp.Secret = hb.Plan, hb.Kind, hb.Features, hb.Expires, hb.Secret
+			cp.Plan, cp.Kind, cp.Features, cp.Meta, cp.Expires, cp.Secret = hb.Plan, hb.Kind, hb.Features, hb.Meta, hb.Expires, hb.Secret
 			next = &cp
 		}
 	}
