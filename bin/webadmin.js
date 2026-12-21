@@ -296,6 +296,7 @@ async function api(req, res, pathname, query, ip) {
       db.log('admin_export', { ip, detail: 'keys' });
       return send(res, 200, 'text/csv; charset=utf-8', '﻿' + body, { 'content-disposition': `attachment; filename="keystamp-keys-${day}.csv"` });
     }
+    if (pathname === '/admin/api/blocklist') return json(res, 200, { blocklist: db.listBlocks(), now });
     if (pathname === '/admin/api/logs') return json(res, 200, { logs: db.recentLogs(Math.min(500, Number(query.n) || 200)), now });
     if (pathname === '/admin/api/activity') {
       return json(res, 200, { events: db.eventsSince(Number(query.since) || 0), now });
@@ -324,13 +325,15 @@ async function api(req, res, pathname, query, ip) {
     '/admin/api/note': () => ['note', { note: body.note }],
     '/admin/api/features': () => ['features', { features: body.features }],
     '/admin/api/delete': () => ['delete'],
+    '/admin/api/ips': () => ['ips', { ips: body.ips }],
+    '/admin/api/metadata': () => ['metadata', { metadata: body.metadata }],
   };
   try {
     if (pathname === '/admin/api/mint') {
       const row = body.policy
         ? ops.mint({ product: body.product || null, policy: String(body.policy), note: body.note || null, email: body.email || null }, { via: 'web' })
         : ops.mint({ product: body.product || null, plan: body.plan || 'default', days: body.days ? Number(body.days) : null,
-            hwidLocked: body.lock !== false, note: body.note || null, email: body.email || null }, { via: 'web' });
+            hwidLocked: body.lock !== false, note: body.note || null, email: body.email || null, ...ops.limitOpts(body) }, { via: 'web' });
       return json(res, 200, { key: row.key, row: oneKey(row.key) });
     }
     if (Object.hasOwn(KEY_ACTIONS, pathname)) {
@@ -384,10 +387,17 @@ async function api(req, res, pathname, query, ip) {
         const pol = db.createPolicy(product, {
           name: body.name, kind: body.kind, days: body.days === '' || body.days == null ? null : Number(body.days),
           maxMachines: Number(body.maxMachines), maxConcurrent: Number(body.maxConcurrent) || 0,
-          features: body.features || [], offlineDays: Number(body.offlineDays) || 0,
+          features: body.features || [], offlineDays: Number(body.offlineDays) || 0, ...ops.limitOpts(body),
         });
         db.log('admin_policy_save', { product, ip, detail: pol.name });
         return json(res, 200, { ok: true, policy: pol });
+      }
+      case '/admin/api/block': {
+        if (body.remove) {
+          if (!db.blockRemove(String(body.kind), String(body.value))) return json(res, 404, { error: 'Not on the blocklist.' });
+        } else db.blockAdd(String(body.kind || ''), body.value, body.note || null);
+        db.log(body.remove ? 'admin_unblock' : 'admin_block', { ip, detail: `web ${body.kind}` });
+        return json(res, 200, { ok: true, blocklist: db.listBlocks() });
       }
       case '/admin/api/policy-delete': {
         const n = db.deletePolicy(String(body.product), String(body.name));
@@ -416,7 +426,7 @@ async function api(req, res, pathname, query, ip) {
       }
     }
   } catch (e) {
-    if (e instanceof Error && /^(product|policy|no such|a (trial|subscription)|kind must|name required)/i.test(e.message)) return json(res, 400, { error: e.message });
+    if (e instanceof Error && /^(product|policy|no such|a (trial|subscription)|kind must|name required|metadata|expiry|block kind|value required)/i.test(e.message)) return json(res, 400, { error: e.message });
     throw e;
   }
 

@@ -22,6 +22,7 @@ function issue(product, row, hwid, days) {
     plan: row.plan,
     kind: db.keyKind(row),
     features: db.parseFeatures(row.features),
+    meta: db.metaOf(row),
     expires: row.expires == null ? 0 : row.expires,
     issued,
     valid_until: validUntil,

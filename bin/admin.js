@@ -25,6 +25,10 @@ function parse(argv) {
 const str = (v) => (v != null && v !== true ? String(v) : null);
 // null when --days is absent. A bare --days becomes NaN, which db.js refuses, never a lifetime key.
 const daysOf = (a) => (a.days == null ? null : Number(str(a.days) ?? Number.NaN));
+const num = (v) => (str(v) != null ? Number(v) : null);
+// The abuse limits, first-use expiry and metadata flags shared by `policy create` and `mint`.
+const limitFlags = (a) => ({ maxIps: num(a['max-ips']), ipTimeoutDays: num(a['ip-timeout']), machineTimeoutDays: num(a['machine-timeout']),
+                             expiryStart: a['first-use'] ? 'first_use' : null, metadata: str(a.meta) });
 
 function fmtExpiry(e) {
   if (e == null) return 'lifetime';
@@ -105,6 +109,7 @@ const policy = {
       name, kind: str(a.kind) || 'perpetual', days: daysOf(a),
       maxMachines: str(a.seats) != null ? Number(a.seats) : 1, maxConcurrent: str(a.concurrent) != null ? Number(a.concurrent) : 0,
       features: str(a.features) || [], offlineDays: str(a['offline-days']) != null ? Number(a['offline-days']) : 0,
+      ...limitFlags(a),
     });
     console.log(`Policy "${pol.name}" on ${p.id}: ${describePolicy(pol)}`);
   },
@@ -123,6 +128,10 @@ function describePolicy(pol) {
   return [pol.kind, pol.days ? `${pol.days} days` : 'no expiry', fmtSeats(pol.max_machines),
           pol.max_concurrent ? `${pol.max_concurrent} running at once` : '',
           pol.offline_days ? `offline ${pol.offline_days}d` : '',
+          pol.max_ips ? `${pol.max_ips} IPs` + (pol.ip_timeout_days ? ` (freed after ${pol.ip_timeout_days}d)` : '') : '',
+          pol.machine_timeout_days ? `machines freed after ${pol.machine_timeout_days}d idle` : '',
+          pol.expiry_start === 'first_use' ? 'clock starts at first use' : '',
+          Object.keys(pol.metadata).length ? `meta: ${JSON.stringify(pol.metadata)}` : '',
           pol.features.length ? `features: ${pol.features.join(', ')}` : ''].filter(Boolean).join(' · ');
 }
 
@@ -131,6 +140,22 @@ const commands = {
     const sub = a._.shift();
     if (!sub || !Object.hasOwn(policy, sub)) throw new Error('usage: policy create|list|delete ...');
     policy[sub](a);
+  },
+
+  // Machines and addresses refused on every key.
+  block(a) {
+    const [sub, kind, value] = a._;
+    if (sub === 'list') {
+      const rows = db.listBlocks();
+      if (!rows.length) return console.log('(blocklist is empty)');
+      for (const r of rows) console.log(`${r.kind.padEnd(5)} ${r.value.padEnd(40)} ${String(r.hits).padStart(6)} hits  ${r.note || ''}`);
+      return;
+    }
+    if (!['add', 'remove'].includes(sub) || !kind || !value) throw new Error('usage: block add|remove hwid|ip <value> [--note "..."]   block list');
+    if (sub === 'add') { db.blockAdd(kind, value, str(a.note)); db.log('admin_block', { hwid: kind === 'hwid' ? value : null, ip: kind === 'ip' ? value : null, detail: 'via=cli' }); }
+    else if (!db.blockRemove(kind, value)) throw new Error('not on the blocklist');
+    else db.log('admin_unblock', { detail: `via=cli ${kind}` });
+    console.log(`${sub === 'add' ? 'Blocked' : 'Unblocked'} ${kind} ${value}`);
   },
 
   product(a) {
@@ -179,6 +204,7 @@ const commands = {
       offlineDays: str(a['offline-days']) != null ? Number(a['offline-days']) : null,
       note: str(a.note),
       email: str(a.email),
+      ...limitFlags(a),
     }, { via: 'cli' });
     const feats = db.parseFeatures(row.features);
     console.log('Minted key:');
@@ -186,7 +212,7 @@ const commands = {
     console.log('  product ', p.id);
     console.log('  plan    ', row.plan + (row.policy ? ` (policy ${row.policy})` : ''));
     console.log('  kind    ', db.keyKind(row));
-    console.log('  expires ', fmtExpiry(row.expires));
+    console.log('  expires ', row.pending_days != null ? `${row.pending_days} days from first use` : fmtExpiry(row.expires));
     console.log('  seats   ', fmtSeats(db.seatLimit(row)) + (row.max_concurrent ? `, ${row.max_concurrent} running at once` : ''));
     if (feats.length) console.log('  features', feats.join(', '));
   },
@@ -313,6 +339,8 @@ Products (one per app you license):
 Policies (licensing models: templates for keys):
   policy create <name> --kind perpetual|subscription|trial [--days N] [--seats N]
                 [--concurrent N] [--features a,b] [--offline-days N] [--product id]
+                [--max-ips N] [--ip-timeout DAYS] [--machine-timeout DAYS]
+                [--first-use] (expiry counts from first activation) [--meta '{"tier":"gold"}']
   policy list [--product id]        policy delete <name>
 
 Keys (add --product <id> to pick a product; default product otherwise):
@@ -328,6 +356,9 @@ Keys (add --product <id> to pick a product; default product otherwise):
   reset-hwid <key>                  free every seat
   seats <key> <N>                   change how many machines a key allows
   delete <key>                      remove a key
+
+Blocklist (refused on every key):
+  block add hwid|ip <value> [--note "..."]   block remove hwid|ip <value>   block list
   logs [--n N] [--product id]       recent events
 
 Client build helpers:

@@ -76,6 +76,9 @@ module.exports = {
   // endless trials by faking new machine IDs. 0 turns the cap off.
   trialsPerIpPerDay: intEnv('TRIALS_PER_IP_PER_DAY', 3),
 
+  // Delete keys this many days after they expire, to keep the database small. 0 keeps them.
+  deleteExpiredAfterDays: intEnv('DELETE_EXPIRED_AFTER_DAYS', 0),
+
   // Where the admin panel's "See Pro" buttons go. Change it here (or with KEYSTAMP_PRO_URL)
   // if the site moves.
   proUrl: process.env.KEYSTAMP_PRO_URL || 'https://keystamp.dev/pricing',
