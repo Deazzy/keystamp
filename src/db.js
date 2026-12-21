@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const net = require('node:net');
 const Database = require('better-sqlite3');
 const cfg = require('./config');
 const kc = require('./crypto');
@@ -378,14 +379,18 @@ const metaOf = (row) => { try { return parseMetadata(row.metadata); } catch { re
 const count = (v) => Math.max(0, Math.floor(Number(v)) || 0);
 
 function createPolicy(product, { name, kind = 'perpetual', days = null, maxMachines = 1, maxConcurrent = 0, features = [], offlineDays = 0,
-                                 maxIps = 0, ipTimeoutDays = 0, machineTimeoutDays = 0, expiryStart = 'created', metadata = {} } = {}) {
+                                 maxIps = null, ipTimeoutDays = null, machineTimeoutDays = null, expiryStart = null, metadata = null } = {}) {
   if (!getProduct(product)) throw new Error('no such product: ' + product);
   name = String(name || '').trim().toLowerCase();
   if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(name)) throw new Error('policy name: 1-32 chars of a-z 0-9 _ -');
   if (!KINDS.includes(kind)) throw new Error('kind must be one of ' + KINDS.join(', '));
   if (days != null && !Number.isFinite(Number(days))) throw new Error('policy days must be a number'); // NaN would be stored as NULL = lifetime
   if ((kind === 'trial' || kind === 'subscription') && !(Number(days) > 0)) throw new Error(`a ${kind} policy needs --days`);
-  expiryStart = expiryStart || 'created';
+  // Fields left out keep the policy's current values, so an older client saving it doesn't reset them.
+  const prev = getPolicy(product, name) || {};
+  maxIps ??= prev.max_ips; ipTimeoutDays ??= prev.ip_timeout_days; machineTimeoutDays ??= prev.machine_timeout_days;
+  metadata ??= prev.metadata;
+  expiryStart = expiryStart || prev.expiry_start || 'created';
   if (!EXPIRY_STARTS.has(expiryStart)) throw new Error('expiry start must be one of ' + [...EXPIRY_STARTS].join(', '));
   if (expiryStart === 'first_use' && !(Number(days) > 0)) throw new Error('expiry from first use needs --days');
   q(`INSERT INTO policies (product, name, kind, days, max_machines, max_concurrent, features, offline_days,
@@ -456,7 +461,10 @@ function sweepSessions() {
 function purgeExpiredKeys(days = runtime('deleteExpiredAfterDays')) {
   if (!(days > 0)) return 0;
   return transaction(() => {
-    const old = q('SELECT key, product FROM keys WHERE expires IS NOT NULL AND expires < ?').all(now() - days * 86_400);
+    // Kept: trial keys (their trials row is what stops a second free trial on that machine), banned
+    // keys (the ban is the record) and subscription keys (a late payment can still renew them).
+    const old = q(`SELECT key, product FROM keys WHERE expires IS NOT NULL AND expires < ? AND banned = 0
+                   AND subscription_ref IS NULL AND key NOT IN (SELECT key FROM trials)`).all(now() - days * 86_400);
     for (const r of old) { deleteKey(r.key); log('key_purged', { key: r.key, product: r.product, detail: `expired over ${days}d ago` }); }
     return old.length;
   });
@@ -466,6 +474,8 @@ function purgeExpiredKeys(days = runtime('deleteExpiredAfterDays')) {
 // isn't encrypted, so keeping less is the simplest protection. Returns how many rows changed.
 function forgetOldIps(days = runtime('ipRetentionDays')) {
   if (!(days > 0)) return 0;
+  // key_ips (for max_ips) follows the same rule, so an IP limit's memory never outlasts retention.
+  q('DELETE FROM key_ips WHERE last_seen < ?').run(now() - days * 86_400);
   return q('UPDATE logs SET ip = NULL WHERE ip IS NOT NULL AND ts < ?').run(now() - days * 86_400).changes;
 }
 
@@ -530,6 +540,7 @@ function dropTimedOut(row, t) {
 // Loopback (a tunnel we can't see past) is never counted: every visitor would share it.
 function trackIp(row, ip, t) {
   if (!ip || UNCOUNTABLE_IPS.has(ip)) return null;
+  ip = ipKey(ip);
   const knownIp = !!q('SELECT 1 FROM key_ips WHERE key = ? AND ip = ?').get(row.key, ip);
   const used = q('SELECT COUNT(*) c FROM key_ips WHERE key = ?').get(row.key).c;
   const d = rules.decideIp({ row, knownIp, ipsUsed: used });
@@ -539,7 +550,21 @@ function trackIp(row, ip, t) {
   return null;
 }
 
+// The form an address is counted and blocked in: IPv4 as is (also when it arrives as
+// ::ffff:a.b.c.d), IPv6 by its /64, since one home or phone rotates through many addresses in it.
+function ipKey(ip) {
+  ip = String(ip || '').toLowerCase().replace(/%.*$/, '');
+  const v4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
+  if (v4) return v4[1];
+  if (!net.isIPv6(ip)) return ip;
+  const [head, tail = ''] = ip.split('::');
+  const h = head ? head.split(':') : [], tl = tail ? tail.split(':') : [];
+  const full = [...h, ...Array.from({ length: Math.max(0, 8 - h.length - tl.length) }, () => '0'), ...tl];
+  return full.slice(0, 4).map((x) => Number.parseInt(x, 16).toString(16)).join(':') + '::/64';
+}
+
 // Keys sold to start on first use: the clock starts at the first successful check.
+function startKeyClock(row) { return startClock(row, now()); }
 function startClock(row, t) {
   if (row.pending_days == null) return row;
   q('UPDATE keys SET expires = ?, pending_days = NULL WHERE key = ?').run(t + Math.round(row.pending_days * 86_400), row.key);
@@ -904,14 +929,18 @@ function blockAdd(kind, value, note = null) {
   if (!BLOCK_KINDS.has(kind)) throw new Error('block kind must be hwid or ip');
   value = String(value || '').trim().slice(0, 256);
   if (!value) throw new Error('value required');
+  if (kind === 'ip') value = ipKey(value);
   q('INSERT INTO blocklist (kind, value, note, created) VALUES (?,?,?,?) ON CONFLICT(kind, value) DO UPDATE SET note = excluded.note')
     .run(kind, value, note == null ? null : String(note).slice(0, 200), now());
 }
-function blockRemove(kind, value) { return q('DELETE FROM blocklist WHERE kind = ? AND value = ?').run(String(kind), String(value)).changes; }
+function blockRemove(kind, value) {
+  value = String(value);
+  return q('DELETE FROM blocklist WHERE kind = ? AND value IN (?, ?)').run(String(kind), value, kind === 'ip' ? ipKey(value) : value).changes;
+}
 function listBlocks() { return q('SELECT * FROM blocklist ORDER BY created DESC').all(); }
 // Is this machine or address blocked? Counts the hit. Returns 'hwid', 'ip' or null.
 function blocked(hwid, ip) {
-  for (const [kind, value] of [['hwid', hwid], ['ip', ip]]) {
+  for (const [kind, value] of [['hwid', hwid], ['ip', ip && ipKey(ip)]]) {
     if (value && q('UPDATE blocklist SET hits = hits + 1 WHERE kind = ? AND value = ?').run(kind, value).changes) return kind;
   }
   return null;
@@ -1027,7 +1056,7 @@ module.exports = {
   getProduct, listProducts, defaultProduct, setDefaultProduct, createProduct, productEpoch, bumpEpoch, setProductLocked,
   createSession, consumeSession, sweepSessions, forgetOldIps,
   getKey, seatLimit, machinesOf, setMaxIps, setMetadata, metaOf, parseMetadata, purgeExpiredKeys,
-  blockAdd, blockRemove, listBlocks, blocked, evaluateKey, heartbeatCheck, deactivate, activeWindowSec,
+  blockAdd, blockRemove, listBlocks, blocked, ipKey, startKeyClock, evaluateKey, heartbeatCheck, deactivate, activeWindowSec,
   createPolicy, getPolicy, listPolicies, deletePolicy, keyKind, keyStatus, parseFeatures, setFeatures, setMaxConcurrent,
   usersPerDay, startTrial, findKeyBy, setBilling, setExpires, firstTimeEvent, forgetEvent, rememberPeriodEnd, periodEndOf,
   mintKey, setBanned, transaction, resetHwid, releaseMachine, setMaxMachines, deleteKey, listKeys, recentLogs, log,

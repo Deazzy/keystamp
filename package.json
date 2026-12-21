@@ -9,7 +9,7 @@
     "admin": "node bin/admin.js",
     "selftest": "npm test",
     "web": "node bin/webadmin.js",
-    "test": "node test/legacy-compat-test.js && node test/products-test.js && node test/phase2-test.js && node test/sdks-test.js && node test/security-test.js && node test/webadmin-test.js && node test/fixes-test.js && node test/licensing-test.js && node test/limits-test.js && node test/analytics-test.js && node test/webhooks-test.js && node test/releases-test.js && node test/team-test.js && node test/panel-test.js && node test/pro-renewal-test.js && node test/pro-sign-test.js && node test/model-check-test.js",
+    "test": "node test/legacy-compat-test.js && node test/products-test.js && node test/phase2-test.js && node test/sdks-test.js && node test/security-test.js && node test/webadmin-test.js && node test/fixes-test.js && node test/licensing-test.js && node test/limits-test.js && node test/analytics-test.js && node test/webhooks-test.js && node test/releases-test.js && node test/team-test.js && node test/review-fixes-test.js && node test/panel-test.js && node test/i18n-test.js && node test/pro-renewal-test.js && node test/pro-sign-test.js && node test/model-check-test.js",
     "test:model": "node test/model-check-test.js",
     "test:mutants": "node test/model/mutate.js test/model/core-mutants.js",
     "demo": "node scripts/demo.js",

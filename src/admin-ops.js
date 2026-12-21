@@ -40,7 +40,7 @@ const ACTIONS = {
   note:         { event: 'admin_note',       run: (k, a) => db.setNote(k, a.note == null || a.note === '' ? null : String(a.note)) },
   features:     { event: 'admin_features',   run: (k, a) => db.setFeatures(k, a.features || ''), detail: (a) => `features=${db.parseFeatures(a.features || '').join(',')}` },
   ips:          { event: 'admin_ips',        run: (k, a) => db.setMaxIps(k, seatCount(a.ips)), detail: (a) => `max_ips=${seatCount(a.ips)}` },
-  metadata:     { event: 'admin_metadata',   run: (k, a) => db.setMetadata(k, a.metadata) },
+  metadata:     { event: 'admin_metadata',   run: (k, a) => db.setMetadata(k, a.metadata ?? requireArg(a, 'metadata')) },
   seats:        { event: 'admin_seats',      run: (k, a) => db.setMaxMachines(k, seatCount(a.seats)), detail: (a) => `seats=${seatCount(a.seats)}` },
   delete:       { event: 'admin_delete',     run: (k) => db.deleteKey(k) },
 };

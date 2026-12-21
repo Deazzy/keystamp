@@ -12,7 +12,9 @@ const db = require('./db');
 const EVENTS = ['key.created', 'key.updated', 'key.deleted', 'trial.started', 'product.created', 'release.published'];
 const BACKOFF = [60, 300, 1800, 7200, 43_200]; // seconds to wait after attempt 1..5; attempt 6 is the last
 const KEEP_DAYS = 30;
-const TIMEOUT_MS = 10_000;
+const TIMEOUT_MS = 10_000; // idle limit; a send is also cut off after DEADLINE_MS in total
+const DEADLINE_MS = 30_000;
+const LEASE_SEC = 300;     // well past DEADLINE_MS, so a slow send is never picked up twice
 
 const sql = (s) => db.open().prepare(s);
 const now = () => Math.floor(Date.now() / 1000);
@@ -24,7 +26,8 @@ const now = () => Math.floor(Date.now() / 1000);
 const PRIVATE = new net.BlockList();
 for (const [a, n] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12],
   ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4]]) PRIVATE.addSubnet(a, n, 'ipv4');
-for (const [a, n] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['64:ff9b::', 96]]) PRIVATE.addSubnet(a, n, 'ipv6');
+// ::/96 also covers the old IPv4-compatible form (::127.0.0.1); 2002::/16 (6to4) can embed any IPv4.
+for (const [a, n] of [['::', 96], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8], ['64:ff9b::', 96], ['2002::', 16]]) PRIVATE.addSubnet(a, n, 'ipv6');
 
 const allowPrivate = () => process.env.KEYSTAMP_WEBHOOKS_ALLOW_PRIVATE === '1';
 
@@ -74,6 +77,8 @@ function httpsSend(url, secret, event, body) {
         'keystamp-event': event, 'keystamp-signature': `t=${t},v1=${sign(secret, t, body)}` },
     }, (res) => { res.resume(); resolve({ code: res.statusCode }); });
     req.on('timeout', () => req.destroy(new Error('timed out')));
+    const cut = setTimeout(() => req.destroy(new Error('took too long')), DEADLINE_MS);
+    req.on('close', () => clearTimeout(cut));
     req.on('error', (e) => resolve({ error: e.message }));
     req.end(body);
   });
@@ -103,7 +108,7 @@ function emit(event, data = {}) {
 // (or the next sweep) skips it while it is being sent. changes === 1 means it is ours.
 function claim(id, t) {
   return sql(`UPDATE webhook_deliveries SET next_at = ?, attempts = attempts + 1 WHERE id = ? AND status = 'pending' AND next_at <= ?`)
-    .run(t + 60, id, t).changes === 1;
+    .run(t + LEASE_SEC, id, t).changes === 1;
 }
 
 function settle(row, res) {

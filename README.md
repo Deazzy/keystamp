@@ -116,6 +116,8 @@ Keystamp can POST a signed JSON event to your own HTTPS endpoint. Add one with
 Events: `key.created`, `key.updated`, `key.deleted`, `trial.started`, `product.created`, `release.published`.
 The body is `{ id, type, created, data }`. A 2xx reply counts as delivered; anything else is retried after
 1 minute, 5 minutes, 30 minutes, 2 hours and 12 hours, then marked failed. Deliveries are kept for 30 days.
+Delivery is at least once: a reply lost in transit means the same event arrives again, so ignore an `id`
+you have already handled.
 URLs that resolve to loopback, private, link-local or cloud-metadata addresses are refused; set
 `KEYSTAMP_WEBHOOKS_ALLOW_PRIVATE=1` to deliver inside your own network.
 

@@ -213,7 +213,7 @@ const commands = {
       for (const u of rows) console.log(`${safe(u.name).padEnd(20)} ${u.role.padEnd(8)} ${u.disabled ? 'disabled' : 'active'}`);
       return;
     }
-    if (!name || !['add', 'remove', 'disable', 'enable', 'password'].includes(sub)) throw new Error('usage: user add <name> [--role support|owner]   user list|remove|disable|enable|password <name>');
+    if (!name || !['add', 'remove', 'disable', 'enable', 'password'].includes(sub)) throw new Error('usage: user add <name> [--role support]   user list|remove|disable|enable|password <name>');
     if (sub === 'add') { const u = await team.addUser(name, str(a.role) || 'support', null); return console.log(`Added ${u.name} (${u.role}). Password (shown once): ${u.password}`); }
     if (sub === 'password') return console.log(`New password for ${name} (shown once): ${await team.resetPassword(name, null)}`);
     if (sub === 'remove') team.removeUser(name); else team.setDisabled(name, sub === 'disable');
@@ -439,7 +439,7 @@ Releases (update checks and downloads for activated keys):
   release list | release publish|unpublish|delete <version> [--branch b]
 
 Team logins and API keys:
-  user add <name> [--role support|owner]   user list   user remove|disable|enable|password <name>
+  user add <name> [--role support]   user list   user remove|disable|enable|password <name>
   apikey create <name> [--read]   apikey list   apikey revoke <id>
 
 Blocklist (refused on every key):

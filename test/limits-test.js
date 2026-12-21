@@ -36,6 +36,11 @@ check('ip: the policy limit is copied to keys', (() => {
 check('ip: admin can change a key\'s limit', ops.perform('ips', k1, { ips: 5 }, { via: 'test' }).max_ips === 5);
 check('ip: negative limit refused', throws(() => ops.perform('ips', k1, { ips: -1 }, { via: 'test' })));
 
+db.evaluateKey(p, k1, 'A', '7.7.7.7');
+t += 31 * DAY;
+db.forgetOldIps(30);
+check('ip: remembered addresses are erased with the IP retention sweep', !db.open().prepare("SELECT 1 FROM key_ips WHERE ip = '7.7.7.7'").get());
+
 // ---- blocklist ----------------------------------------------------------------------
 db.blockAdd('hwid', 'PIRATE-PC', 'leaked');
 db.blockAdd('ip', '6.6.6.6');

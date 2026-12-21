@@ -59,6 +59,11 @@ for (const f of fs.readdirSync(path.join(UI, 'fonts')).filter((n) => n.endsWith(
   ASSETS['/assets/fonts/' + f] = { type: 'font/woff2', body: fs.readFileSync(path.join(UI, 'fonts', f)) };
 }
 
+// Translations: one script per language; English is the fallback for any missing key.
+for (const f of fs.readdirSync(path.join(UI, 'i18n')).filter((n) => /^[a-z]{2}\.js$/.test(n))) {
+  ASSETS['/assets/i18n/' + f] = { type: 'text/javascript; charset=utf-8', body: fs.readFileSync(path.join(UI, 'i18n', f), 'utf8') };
+}
+
 const SECURITY_HEADERS = {
   'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   'x-frame-options': 'DENY',
@@ -175,6 +180,7 @@ function overview() {
 // ---- sign-in endpoints (no session needed) ---------------------------------
 function startSession(req, res, ip, how, user = 'owner', role = 'owner') {
   const { id, sess } = auth.createSession({ ip, ua: req.headers['user-agent'], user });
+  if (user !== 'owner') sess.stamp = team.sessionStamp(user);
   auth.noteSuccess(ip);
   db.log('admin_login', { ip, detail: `web ${how} by=${user}` });
   return json(res, 200, { ok: true, csrf: sess.csrf, totp: auth.totpEnabled(), user, role }, { 'set-cookie': auth.sessionCookie(req, id) });

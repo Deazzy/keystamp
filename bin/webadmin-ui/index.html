@@ -7,6 +7,11 @@
 <title>{{BRAND}} Admin</title>
 <link rel="stylesheet" href="/assets/app.css">
 <script src="/assets/theme.js"></script>
+<script src="/assets/i18n/en.js" defer></script>
+<script src="/assets/i18n/fi.js" defer></script>
+<script src="/assets/i18n/es.js" defer></script>
+<script src="/assets/i18n/pl.js" defer></script>
+<script src="/assets/i18n/zh.js" defer></script>
 <script src="/assets/app.js" defer></script>
 <script src="/assets/pro.js" defer></script>
 </head>
@@ -24,36 +29,37 @@
       <div id="authErr" class="form-error" role="alert" aria-live="assertive"></div>
       <button type="submit" class="btn primary block" id="authSubmit">Continue</button>
     </form>
-    <p class="auth-foot muted">Admin access for this server only.</p>
+    <div class="field"><select data-lang data-i18n-aria="set.language"></select></div>
+    <p class="auth-foot muted" data-i18n="auth.foot">Admin access for this server only.</p>
   </div>
 </div>
 
 <!-- App -->
 <div id="app" class="app hidden">
-  <a class="skip" href="#main">Skip to content</a>
+  <a class="skip" href="#main" data-i18n="nav.skip">Skip to content</a>
   <div class="mesh" aria-hidden="true"><i></i><i></i><i></i></div>
 
   <!-- the sidebar: every page on the left -->
-  <aside class="sidebar" aria-label="Main">
+  <aside class="sidebar" aria-label="Main" data-i18n-aria="nav.main">
     <a class="brand" href="#/overview"><span class="mark"></span><span>{{BRAND}}</span></a>
-    <nav aria-label="Pages">
-      <a href="#/overview" data-nav="overview"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h5v5H2zM9 2h5v3H9zM9 7h5v7H9zM2 9h5v5H2z"/></svg><span>Overview</span></a>
-      <a href="#/keys" data-nav="keys"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="5" cy="8" r="3"/><path d="M8 8h6M12 8v2.5M14 8v2"/></svg><span>Keys</span></a>
-      <a href="#/customers" data-nav="customers"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.5" r="2.5"/><path d="M3 13.5c.6-2.6 2.6-4 5-4s4.4 1.4 5 4"/></svg><span>Customers</span><span class="pro-tag hidden">Pro</span></a>
-      <a href="#/sales" data-nav="sales"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 13.5h11M4.5 11V8M8 11V4.5M11.5 11V6.5"/></svg><span>Sales</span><span class="pro-tag hidden">Pro</span></a>
-      <a href="#/apps" data-nav="apps"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M2.5 6h11M6 6v7.5"/></svg><span>Apps and plans</span></a>
-      <a href="#/releases" data-nav="releases"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8M5 7.5L8 10.5l3-3M3 13h10"/></svg><span>Releases</span></a>
-      <a href="#/activity" data-nav="activity"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8h3l2-5 3 10 2-5h3"/></svg><span>Activity</span><span class="count" id="navOnline"></span></a>
-      <a href="#/blocklist" data-nav="blocklist"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M4.2 11.8l7.6-7.6"/></svg><span>Blocklist</span></a>
-      <a href="#/logs" data-nav="logs"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.5h10M3 6.5h10M3 9.5h10M3 12.5h6"/></svg><span>Logs</span></a>
+    <nav aria-label="Pages" data-i18n-aria="nav.pages">
+      <a href="#/overview" data-nav="overview"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h5v5H2zM9 2h5v3H9zM9 7h5v7H9zM2 9h5v5H2z"/></svg><span data-i18n="nav.overview">Overview</span></a>
+      <a href="#/keys" data-nav="keys"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="5" cy="8" r="3"/><path d="M8 8h6M12 8v2.5M14 8v2"/></svg><span data-i18n="nav.keys">Keys</span></a>
+      <a href="#/customers" data-nav="customers"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.5" r="2.5"/><path d="M3 13.5c.6-2.6 2.6-4 5-4s4.4 1.4 5 4"/></svg><span data-i18n="nav.customers">Customers</span><span class="pro-tag hidden">Pro</span></a>
+      <a href="#/sales" data-nav="sales"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 13.5h11M4.5 11V8M8 11V4.5M11.5 11V6.5"/></svg><span data-i18n="nav.sales">Sales</span><span class="pro-tag hidden">Pro</span></a>
+      <a href="#/apps" data-nav="apps"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M2.5 6h11M6 6v7.5"/></svg><span data-i18n="nav.apps">Apps and plans</span></a>
+      <a href="#/releases" data-nav="releases"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8M5 7.5L8 10.5l3-3M3 13h10"/></svg><span data-i18n="nav.releases">Releases</span></a>
+      <a href="#/activity" data-nav="activity"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8h3l2-5 3 10 2-5h3"/></svg><span data-i18n="nav.activity">Activity</span><span class="count" id="navOnline"></span></a>
+      <a href="#/blocklist" data-nav="blocklist"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M4.2 11.8l7.6-7.6"/></svg><span data-i18n="nav.blocklist">Blocklist</span></a>
+      <a href="#/logs" data-nav="logs"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.5h10M3 6.5h10M3 9.5h10M3 12.5h6"/></svg><span data-i18n="nav.logs">Logs</span></a>
       <span class="nav-sep" aria-hidden="true"></span>
-      <a href="#/settings" data-nav="settings"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6"/><circle cx="10" cy="4.5" r="1.5"/><circle cx="6" cy="11.5" r="1.5"/></svg><span>Settings</span></a>
+      <a href="#/settings" data-nav="settings"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6"/><circle cx="10" cy="4.5" r="1.5"/><circle cx="6" cy="11.5" r="1.5"/></svg><span data-i18n="nav.settings">Settings</span></a>
     </nav>
     <div class="side-foot">
-      <div class="sys" id="sysState"><span class="dot"></span><span>Connecting</span></div>
+      <div class="sys" id="sysState"><span class="dot"></span><span data-i18n="sys.connecting">Connecting</span></div>
       <div class="side-tools">
-        <button type="button" class="side-btn" data-action="theme" aria-label="Switch theme"><svg viewBox="0 0 16 16" aria-hidden="true" class="i-moon"><path d="M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5z"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" class="i-sun"><circle cx="8" cy="8" r="3"/><path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1 1M12 12l1 1M3 13l1-1M12 4l1-1"/></svg><span>Theme</span></button>
-        <button type="button" class="side-btn" data-action="logout"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5H3.5v11H6M10 5l3 3-3 3M13 8H6.5"/></svg><span>Sign out</span></button>
+        <button type="button" class="side-btn" data-action="theme" aria-label="Switch theme" data-i18n-aria="nav.switchTheme"><svg viewBox="0 0 16 16" aria-hidden="true" class="i-moon"><path d="M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5z"/></svg><svg viewBox="0 0 16 16" aria-hidden="true" class="i-sun"><circle cx="8" cy="8" r="3"/><path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1 1M12 12l1 1M3 13l1-1M12 4l1-1"/></svg><span data-i18n="nav.theme">Theme</span></button>
+        <button type="button" class="side-btn" data-action="logout"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5H3.5v11H6M10 5l3 3-3 3M13 8H6.5"/></svg><span data-i18n="nav.signOut">Sign out</span></button>
       </div>
     </div>
   </aside>
@@ -61,8 +67,8 @@
   <main class="main" id="main" tabindex="-1">
     <div class="ld-route" id="routeBar" aria-hidden="true"><span></span></div>
     <div id="lockBanner" class="lock-banner hidden">
-      <span>Lockdown is on. Every license check is being refused.</span>
-      <button class="btn sm" data-action="lockdown-off">Turn off</button>
+      <span data-i18n="nav.lockBanner">Lockdown is on. Every license check is being refused.</span>
+      <button class="btn sm" data-action="lockdown-off" data-i18n="nav.lockOff">Turn off</button>
     </div>
     <div class="page-head">
       <div>
@@ -70,7 +76,7 @@
         <span class="muted small" id="updated"></span>
       </div>
       <div class="spacer"></div>
-      <button class="btn primary" data-action="mint"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>New key</button>
+      <button class="btn primary" data-action="mint"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg><span data-i18n="nav.newKey">New key</span></button>
     </div>
     <div class="content">
       <section id="v-overview" class="view"></section>

@@ -14,6 +14,7 @@ const { parseFeatures, checkKey, now } = require('./licensing');
 const VERSION_RE = /^\d+(\.\d+){0,3}(-[0-9A-Za-z.]+)?$/;
 const BRANCH_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const FEATURE_RE = /^[\w.-]{1,64}$/;
+const DOWNLOADS_PER_DAY = 20;
 const maxBytes = () => Math.max(1, Number(process.env.KEYSTAMP_RELEASE_MAX_MB) || 512) * 1024 * 1024;
 
 class ReleaseError extends Error { constructor(msg, status = 400) { super(msg); this.status = status; } }
@@ -109,13 +110,18 @@ async function add({ product, version, branch, notes, feature, name }, input, de
   try {
     await pipeline(input, counter, fs.createWriteStream(tmp, { flags: 'wx', mode: 0o600 }));
     if (!size) throw new ReleaseError('The file is empty.');
-    fs.renameSync(tmp, dest);
-  } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
-  try {
-    db.q(`INSERT INTO versions (product, version, branch, status, notes, file_name, file_size, file_sha256, feature, created)
-          VALUES (?,?,?,'draft',?,?,?,?,?,?)`)
-      .run(product, version, branch, notes ? String(notes).slice(0, 2000) : null, displayName(name, `${product}-${version}`), size, hash.digest('hex'), feature, now());
-  } catch (e) { fs.rmSync(dest, { force: true }); throw e; }
+    // Row first: its primary key decides which of two racing uploads wins, before either file moves.
+    try {
+      db.q(`INSERT INTO versions (product, version, branch, status, notes, file_name, file_size, file_sha256, feature, created)
+            VALUES (?,?,?,'draft',?,?,?,?,?,?)`)
+        .run(product, version, branch, notes ? String(notes).slice(0, 2000) : null, displayName(name, `${product}-${version}`), size, hash.digest('hex'), feature, now());
+    } catch (e) {
+      if (/UNIQUE|PRIMARY/.test(e.message)) throw new ReleaseError('That version already exists on this branch. Delete it first.', 409);
+      throw e;
+    }
+    try { fs.renameSync(tmp, dest); }
+    catch (e) { db.q('DELETE FROM versions WHERE product = ? AND branch = ? AND version = ?').run(product, branch, version); throw e; }
+  } finally { fs.rmSync(tmp, { force: true }); }
   return row(product, branch, version);
 }
 
@@ -174,6 +180,9 @@ async function download({ res, ip, product }, { body, key, hwid }) {
   } else r = latest(product.id, branch, features);
   if (!r) return fail(404, 'no_release');
   if (r.feature && !features.includes(r.feature)) return fail(403, 'feature_required');
+  // A Pi's upload is small: one key may fetch at most DOWNLOADS_PER_DAY files a day.
+  const today = db.q("SELECT COUNT(*) c FROM logs WHERE event = 'release_download' AND key = ? AND ts >= ?").get(key, now() - 86_400).c;
+  if (today >= DOWNLOADS_PER_DAY) return fail(429, 'download_limit');
   let st;
   try { st = fs.statSync(filePath(r)); } catch { return fail(404, 'no_release'); }
   db.log('release_download', { key, hwid, ip, detail: `${r.branch}/${r.version}`, product: product.id });

@@ -28,7 +28,9 @@ function h() { // the open database, with our tables made once per connection
 
 class TeamError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 
-const ROLES = new Set(['owner', 'support']);
+// Named users can only be support for now: they have no 2FA step, so a named owner would be a way
+// around the owner's 2FA. The built-in owner account is the one full admin.
+const ROLES = new Set(['support']);
 const SCOPES = new Set(['full', 'read']);
 // 'owner' is the built-in account (blank user name at sign-in), so nobody else can take it.
 function cleanName(n) {
@@ -45,7 +47,7 @@ function listUsers() {
 }
 async function addUser(name, role, password) {
   name = cleanName(name);
-  if (!ROLES.has(role)) throw new TeamError(400, 'Role must be owner or support.');
+  if (!ROLES.has(role)) throw new TeamError(400, 'Named users can only have the support role.');
   const generated = password == null || password === '';
   const pw = generated ? crypto.randomBytes(15).toString('base64url') : String(password);
   const problem = auth.passwordProblem(pw);
@@ -94,8 +96,12 @@ async function verifyUser(name, password) {
 function liveRole(sess) {
   if (!sess.user || sess.user === 'owner') return 'owner';
   const u = getUser(sess.user);
-  return u && !u.disabled ? u.role : null;
+  return u && !u.disabled && stampOf(u) === sess.stamp ? u.role : null;
 }
+// Changes when the password is reset or the user is removed and re-added (also from the CLI, in
+// another process), so sessions from before that end on their next request.
+const stampOf = (u) => sha(`${u.created}\0${u.pw_hash}`);
+const sessionStamp = (name) => { const u = getUser(name); return u ? stampOf(u) : null; };
 
 // ---- what support may do ---------------------------------------------------
 // Deny by default: a route that is not listed here is closed to support (new routes included).
@@ -163,4 +169,4 @@ async function webRoute(method, pathname, body, ctx) {
 }
 
 module.exports = { TeamError, ROLES, cleanName, addUser, listUsers, getUser, setDisabled, removeUser, resetPassword, verifyUser,
-  liveRole, allowedFor, createApiKey, listApiKeys, revokeApiKey, apiKeyAuth, webRoute };
+  liveRole, sessionStamp, allowedFor, createApiKey, listApiKeys, revokeApiKey, apiKeyAuth, webRoute };

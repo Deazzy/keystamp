@@ -4,7 +4,7 @@ import type { EventEmitter } from 'node:events';
 export type Reason =
   | 'no_key' | 'invalid_key' | 'banned' | 'expired' | 'hwid_mismatch' | 'seat_limit' | 'concurrent_limit'
   | 'not_activated' | 'release_limit' | 'offline_active' | 'locked' | 'no_trial' | 'offline_not_allowed' | 'offline'
-  | 'grace_expired' | 'rate_limited' | 'clock' | 'bad_signature' | 'bad_file' | 'bad_response' | 'replay'
+  | 'grace_expired' | 'rate_limited' | 'clock' | 'bad_signature' | 'bad_file' | 'ip_limit' | 'blocked' | 'bad_response' | 'replay'
   | (string & {});
 
 export class LicenseError extends Error {
@@ -99,5 +99,8 @@ export class LicenseClient {
 
 export function machineId(product: string, fallbackDir?: string): string;
 export function defaultCacheDir(appName: string): string;
-export function explain(reason: Reason): string;
+/** A sentence for your customer. `lang` is 'en' (default), 'fi', 'es', 'pl' or 'zh'; otherwise the language set with setLanguage. */
+export function explain(reason: Reason, lang?: string): string;
+/** Sets the language of `explain()` and `LicenseError.userMessage` (default 'en'; missing text falls back to English). */
+export function setLanguage(lang: string): void;
 export function unseal(blob: { nonce: Buffer; data: Buffer; tag: Buffer }, K: Buffer, magic?: string): Buffer | null;
