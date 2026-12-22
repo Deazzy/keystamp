@@ -1,12 +1,12 @@
 // Self-check used by test/sdks-test.js:
-//   selftest <server> <product> <pubkey> <key> <machine> <key2> <cache-dir>
+//   selftest <server> <product> <pubkey> <key> <machine> <key2> <cache-dir> <flaky-server>
 #include "../keystamp.hpp"
 #include <iostream>
 
 static int fail(const std::string& m) { std::cout << "FAIL: " << m << std::endl; return 1; }
 
 int main(int argc, char** argv) {
-    if (argc != 8) { std::cout << "usage: selftest <server> <product> <pubkey> <key> <machine> <key2> <cache-dir>\n"; return 2; }
+    if (argc != 9) { std::cout << "usage: selftest <server> <product> <pubkey> <key> <machine> <key2> <cache-dir> <flaky-server>\n"; return 2; }
     std::string server = argv[1], product = argv[2], pub = argv[3], key = argv[4], machine = argv[5], key2 = argv[6], cache = argv[7];
     try {
         keystamp::LicenseClient c(server, product, pub);
@@ -43,7 +43,73 @@ int main(int argc, char** argv) {
         keystamp::Options ho = O(server); ho.heartbeat = true;
         keystamp::Keystamp live(ho);
         live.activate(key2);
+        live.stop();
         std::cout << "high-level ok" << std::endl;
+
+        // Replies that can't be read count as "couldn't reach the server", so the offline grace applies.
+        for (std::string mode : {"cut", "types", "deep", "utf8", "endless"}) {
+            keystamp::Keystamp k(O(std::string(argv[8]) + "/" + mode));
+            if (!k.check().offline) return fail("unreadable reply (" + mode + ")");
+        }
+        {
+            keystamp::Keystamp k(O(server));
+            k.client.transport = [](const std::string&, const std::string&) -> keystamp::HttpResponse { throw 1; };
+            if (!k.check().offline) return fail("a transport may throw anything");
+        }
+        keystamp::License past; past.features = {"export"}; past.expires = keystamp::detail::now() - 5;
+        if (past.has("export")) return fail("a feature still counts after the license expired");
+        std::cout << "unreadable replies ok" << std::endl;
+
+        // Background checks (the test server asks for one every second).
+        auto waitFor = [](const std::function<bool()>& f) {
+            for (int i = 0; i < 100 && !f(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            return f();
+        };
+        auto net = keystamp::curlTransport();
+        {
+            // A license activated again from onRevoked must be re-checked like any other.
+            std::atomic<int> beats{0}, revokes{0};
+            keystamp::Keystamp* self = nullptr;
+            keystamp::Options bo = O(server); bo.heartbeat = true;
+            bo.onRevoked = [&](const keystamp::LicenseError&) {
+                if (revokes++) return;
+                self->stop();
+                self->activate(key2);
+                beats = 0;
+            };
+            keystamp::Keystamp bg(bo);
+            self = &bg;
+            bg.client.transport = [&](const std::string& u, const std::string& b) {
+                if (u.find("/heartbeat") != std::string::npos) beats++;
+                return net(u, b);
+            };
+            bg.activate(key2);
+            c.deactivate(key2, mid);  // the next heartbeat is refused: not_activated
+            if (!waitFor([&] { return revokes == 1; })) return fail("not revoked");
+            if (!waitFor([&] { return beats >= 1; })) return fail("no more checks after activating from onRevoked");
+        }
+        {
+            // The user types a new key while a check of the old one is still waiting on the server:
+            // the late reply must not bring the old license back.
+            std::atomic<bool> held{false}, go{false}, answered{false};
+            keystamp::Options bo = O(server); bo.heartbeat = true;
+            keystamp::Keystamp bg(bo);
+            bg.client.transport = [&](const std::string& u, const std::string& b) {
+                bool old = u.find("/heartbeat") != std::string::npos && b.find(key2) != std::string::npos;
+                if (old) { held = true; while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+                auto r = net(u, b);
+                if (old) answered = true;
+                return r;
+            };
+            bg.activate(key2);
+            if (!waitFor([&] { return held.load(); })) { go = true; return fail("no heartbeat"); }
+            bg.activate(key);
+            go = true;
+            if (!waitFor([&] { return answered.load(); })) return fail("no late reply");
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (bg.license().key != key || bg.savedKey() != key) return fail("a late reply brought the old license back");
+        }
+        std::cout << "background checks ok" << std::endl;
         std::cout << "machine " << mid << std::endl;
     } catch (const keystamp::LicenseError& e) {
         return fail(e.reason() + ": " + e.what());
