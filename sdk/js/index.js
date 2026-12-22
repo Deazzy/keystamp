@@ -177,6 +177,23 @@ class LicenseError extends Error {
   get isRefusal() { return !NETWORK_REASONS.has(this.reason); }
 }
 const NETWORK_REASONS = new Set(['offline', 'bad_response', 'rate_limited']);
+// Real replies are a few KB. Stop reading anything far bigger instead of filling the app's memory.
+const MAX_REPLY = 1 << 20;
+async function readText(r) {
+  if (!r.body || !r.body.getReader) return r.text(); // a custom fetchImpl
+  const reader = r.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (let x = await reader.read(); !x.done; x = await reader.read()) {
+    size += x.value.length;
+    if (size > MAX_REPLY) {
+      reader.cancel().catch(() => {});
+      throw new LicenseError('bad_response', 'reply is too large');
+    }
+    chunks.push(x.value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
 // Short fingerprint of a license key, as the server puts it in signed heartbeat replies.
 const keyId = (key) => crypto.createHash('sha256').update(String(key), 'utf8').digest('hex').slice(0, 32);
 
@@ -194,16 +211,19 @@ class LicenseClient {
     this._hb = null;
   }
 
-  // POST to the server, verify the signature, and return the parsed signed payload.
+  // POST to the server and return { status, text }. A connection that breaks halfway through the
+  // reply is "couldn't reach the server" too, so the offline grace applies.
   async _post(path, body) {
     try {
-      return await this.fetch(this.base + path, {
+      const r = await this.fetch(this.base + path, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(this.appVersion ? { ...body, ...this.appVersion } : body),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
+      return { status: r.status, text: await readText(r) };
     } catch (e) {
+      if (e instanceof LicenseError) throw e;
       throw new LicenseError('offline', `license server unreachable: ${e.cause ? e.cause.code || e.cause.message : e.message}`);
     }
   }
@@ -212,11 +232,10 @@ class LicenseClient {
   // one of the expected request types. Returns the signed payload; `_env` is the signed original
   // (for the offline cache) and `_text` the reply exactly as received (for license files).
   async _call(path, body, expectTypes) {
-    const r = await this._post(path, body);
-    const text = await r.text();
+    const { status, text } = await this._post(path, body);
     let env; try { env = JSON.parse(text); } catch { env = null; }
     if (!env || typeof env.data !== 'string' || typeof env.sig !== 'string') {
-      throw new LicenseError(r.status === 429 ? 'rate_limited' : 'bad_response', env && env.error ? String(env.error) : `HTTP ${r.status}`);
+      throw new LicenseError(status === 429 ? 'rate_limited' : 'bad_response', env && env.error ? String(env.error) : `HTTP ${status}`);
     }
     const ok = crypto.verify(null, Buffer.from(env.data, 'utf8'), this.pub, Buffer.from(env.sig, 'base64'));
     if (!ok) throw new LicenseError('bad_signature', 'reply was not signed by the license server');

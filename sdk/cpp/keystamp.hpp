@@ -607,6 +607,7 @@ private:
         HttpResponse r;
         try { r = transport(base_ + path, json::object(body)); }
         catch (const std::exception& e) { throw LicenseError("offline", std::string("license server unreachable: ") + e.what()); }
+        catch (...) { throw LicenseError("offline", "license server unreachable"); }
         if (r.status == 0) throw LicenseError("offline", "license server unreachable");
         return r;
     }

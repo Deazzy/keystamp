@@ -130,7 +130,8 @@ namespace Keystamp
         /// stack (for example UnityWebRequest). Throw any exception for "couldn't reach the server".
         /// </summary>
         public Func<string, string, Task<(int status, string body)>> Transport { get; set; }
-        static readonly HttpClient Http = new HttpClient();
+        // Real replies are a few KB; anything over 1 MiB is refused instead of read into memory.
+        static readonly HttpClient Http = new HttpClient { MaxResponseContentBufferSize = 1 << 20 };
 
         public LicenseClient(string server, string product, string publicKeyBase64, TimeSpan? timeout = null)
         {
@@ -167,7 +168,7 @@ namespace Keystamp
         {
             var (status, text) = await Post(path, body).ConfigureAwait(false);
             Dictionary<string, object> env;
-            try { env = Json.Parse(text) as Dictionary<string, object>; } catch (FormatException) { env = null; }
+            try { env = Json.Parse(text) as Dictionary<string, object>; } catch (Exception) { env = null; }
             var data = env != null ? Json.Str(env, "data") : null;
             var sig = env != null ? Json.Str(env, "sig") : null;
             if (data == null || sig == null)

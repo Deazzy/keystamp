@@ -19,6 +19,7 @@ product and message type, and the random nonce/challenge this call just sent (no
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import struct
@@ -205,16 +206,20 @@ class LicenseClient:
     def _post(self, path, body):
         req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(),
                                      headers={"content-type": "application/json"}, method="POST")
+        # A connection that breaks halfway through the reply is "couldn't reach the server" too.
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            try:
+                r = urllib.request.urlopen(req, timeout=self.timeout)
+            except urllib.error.HTTPError as e:
+                r = e  # an error status still carries a reply
+            with r:
                 raw = r.read(self.MAX_RESPONSE + 1)
-                if len(raw) > self.MAX_RESPONSE:
-                    raise LicenseError("bad_response", "reply is too large")
-                return r.status, raw.decode("utf-8")
-        except urllib.error.HTTPError as e:
-            return e.code, e.read(self.MAX_RESPONSE).decode("utf-8", "replace")
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
+                status = r.getcode()
+        except (OSError, http.client.HTTPException) as e:
             raise LicenseError("offline", f"license server unreachable: {e}")
+        if len(raw) > self.MAX_RESPONSE:
+            raise LicenseError("bad_response", "reply is too large")
+        return status, raw.decode("utf-8", "replace")
 
     def _verify(self, data, sig_b64):
         try:
@@ -230,9 +235,9 @@ class LicenseClient:
         status, text = self._post(path, body)
         try:
             env = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             raise LicenseError("bad_response", f"HTTP {status}")
-        if not isinstance(env, dict) or "data" not in env or "sig" not in env:
+        if not isinstance(env, dict) or not isinstance(env.get("data"), str) or not isinstance(env.get("sig"), str):
             raise LicenseError("rate_limited" if status == 429 else "bad_response", str(env.get("error", status)) if isinstance(env, dict) else str(status))
         self._verify(env["data"], env["sig"])
         msg = json.loads(env["data"])
@@ -312,7 +317,9 @@ class LicenseClient:
         try:
             env = json.loads(file_text)
             data, sig = env["data"], env["sig"]
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):
+            raise LicenseError("bad_file", "not a license file")
+        if not isinstance(data, str) or not isinstance(sig, str):
             raise LicenseError("bad_file", "not a license file")
         self._verify(data, sig)
         d = json.loads(data)
@@ -663,7 +670,7 @@ class Keystamp:
             raise LicenseError("offline")
         try:
             self.client._verify(env["data"], env["sig"])
-        except (LicenseError, KeyError, TypeError):
+        except (LicenseError, KeyError, TypeError, AttributeError):
             raise LicenseError("offline")
         d = json.loads(env["data"])
         if d.get("t") != "license" or d.get("product") != self.product or d.get("status") != "ok" or d.get("hwid") != self.machine_id:
