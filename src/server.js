@@ -97,6 +97,7 @@ function plainError(res, code, msg) { json(res, code, { error: msg }); }
 // so a client hammering the server can't grow the list that every later request has to scan.
 const hits = new Map(); // ip -> [timestamps]
 function rateLimited(ip) {
+  ip = db.ipKey(ip); // IPv6 by /64: one visitor owns every address in it
   const t = Date.now();
   const win = cfg.rateWindowSec * 1000;
   let arr = hits.get(ip);
@@ -339,13 +340,14 @@ function publicKeyRow(k) {
 
 async function handleAdmin(req, res, ip, parts) {
   if (!cfg.adminApi) return plainError(res, 404, 'not found');
-  if (adminThrottled(ip)) return plainError(res, 429, 'slow down');
+  const visitor = db.ipKey(ip);
+  if (adminThrottled(visitor)) return plainError(res, 429, 'slow down');
   // The admin token, or a named API key (src/team.js). Failures of either feed the same throttle.
   const bearer = adminToken.fromRequest(req);
   let by = 'admin_api';
   if (!adminToken.matches(bearer, adminToken.load())) {
     const k = team.apiKeyAuth(bearer);
-    if (!k) { adminFails.get(ip).push(Date.now()); return plainError(res, 401, 'unauthorized'); }
+    if (!k) { adminFails.get(visitor).push(Date.now()); return plainError(res, 401, 'unauthorized'); }
     if (k.scope === 'read' && req.method !== 'GET') return plainError(res, 403, 'this API key is read-only');
     by = `api:${k.name}`;
   }

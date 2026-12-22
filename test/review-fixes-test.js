@@ -159,6 +159,14 @@ async function audit() {
   check('cleanup: a locked database does not crash the server', !throws(tick));
   other.exec('ROLLBACK');
   db.open().pragma('busy_timeout = 5000');
+
+  // One IPv6 home or VPS owns 2^64 addresses.
+  let trials = 0;
+  for (let i = 1; i <= 20; i++) if (db.startTrial(p, 'v6-' + i, null, `2001:db8:7:7::${i.toString(16)}`, 3).ok) trials++;
+  check(`trials: IPv6 rotation inside one /64 stays under the cap (${trials} of 3)`, trials === 3);
+  for (let i = 1; i <= 50; i++) rateLimited(`2001:db8:8:8::${i.toString(16)}`);
+  check('rate limit: one /64 is one visitor', [...rateHits.keys()].filter((x) => x.startsWith('2001:db8:8:8:')).length === 1);
+  rateHits.clear();
   other.close();
 }
 main().catch((e) => { console.error(e); process.exit(1); });

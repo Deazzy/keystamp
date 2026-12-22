@@ -634,6 +634,7 @@ function startTrial(product, hwid, policyName = null, ip = null, maxPerIpPerDay 
   return transaction(() => {
     const existing = q('SELECT key FROM trials WHERE product = ? AND hwid = ?').get(product.id, hwid);
     if (existing) return { ok: true, key: existing.key, existing: true };
+    if (ip && !UNCOUNTABLE_IPS.has(ip)) ip = ipKey(ip); // counted and logged by /64 for IPv6
     // A new machine ID is free to make up, so without this one person could take endless trials.
     if (ip && maxPerIpPerDay > 0 && !UNCOUNTABLE_IPS.has(ip)) {
       const recent = q(`SELECT COUNT(*) AS n FROM logs WHERE event = 'trial_start' AND product = ? AND ip = ? AND ts >= ?`)
