@@ -376,7 +376,18 @@ function parseMetadata(m) {
   return v;
 }
 const metaOf = (row) => { try { return parseMetadata(row.metadata); } catch { return {}; } };
-const count = (v) => Math.max(0, Math.floor(Number(v)) || 0);
+// 0 means "no limit" in all of these, so a value that isn't a count is refused, never read as 0.
+function count(v) {
+  v = String(v ?? '').trim();
+  if (v === '') return 0;
+  if (!/^\d{1,9}$/.test(v)) throw new Error('limits must be whole numbers, 0 or more');
+  return Number(v);
+}
+// Seats have no blank value: leaving them empty must not sell an unlimited license.
+function seatCount(v) {
+  if (String(v ?? '').trim() === '') throw new Error('maxMachines must be a whole number (0 = unlimited)');
+  return count(v);
+}
 
 function createPolicy(product, { name, kind = 'perpetual', days = null, maxMachines = 1, maxConcurrent = 0, features = [], offlineDays = 0,
                                  maxIps = null, ipTimeoutDays = null, machineTimeoutDays = null, expiryStart = null, metadata = null } = {}) {
@@ -401,7 +412,7 @@ function createPolicy(product, { name, kind = 'perpetual', days = null, maxMachi
                 features=excluded.features, offline_days=excluded.offline_days, max_ips=excluded.max_ips,
                 ip_timeout_days=excluded.ip_timeout_days, machine_timeout_days=excluded.machine_timeout_days,
                 expiry_start=excluded.expiry_start, metadata=excluded.metadata`)
-    .run(product, name, kind, days == null ? null : Number(days), count(maxMachines), count(maxConcurrent),
+    .run(product, name, kind, days == null ? null : Number(days), seatCount(maxMachines), count(maxConcurrent),
          JSON.stringify(parseFeatures(features)), count(offlineDays), count(maxIps), count(ipTimeoutDays),
          count(machineTimeoutDays), expiryStart, JSON.stringify(parseMetadata(metadata)), now());
   return getPolicy(product, name);
@@ -705,9 +716,7 @@ function mintKey({ product = null, policy = null, plan = null, days, key = null,
     if (!pol) throw new Error(`no policy "${policy}" on product ${p.id}`);
   }
   const pick = (v, fromPol, def) => (v != null ? v : pol ? fromPol : def);
-  const seats = maxMachines != null ? Math.max(0, Math.floor(Number(maxMachines)))
-              : pol ? pol.max_machines : (hwidLocked ? 1 : 0);
-  if (!Number.isFinite(seats)) throw new Error('maxMachines must be a number');
+  const seats = maxMachines != null ? seatCount(maxMachines) : pol ? pol.max_machines : (hwidLocked ? 1 : 0);
   const d = days !== undefined && days !== null ? days : pol ? pol.days : null;
   if (d != null && !Number.isFinite(Number(d))) throw new Error('days must be a number'); // NaN would be stored as NULL = lifetime
   const start = pick(expiryStart, pol && pol.expiry_start, 'created');
@@ -724,7 +733,7 @@ function mintKey({ product = null, policy = null, plan = null, days, key = null,
          pol ? pol.name : null,
          pick(kind, pol && pol.kind, d == null ? 'perpetual' : 'subscription'),
          JSON.stringify(parseFeatures(pick(features, pol && pol.features, []))),
-         Math.max(0, Number(pick(maxConcurrent, pol && pol.max_concurrent, 0)) || 0),
+         count(pick(maxConcurrent, pol && pol.max_concurrent, 0)),
          Math.max(0, Number(pick(offlineDays, pol && pol.offline_days, 0)) || 0),
          email,
          count(pick(maxIps, pol && pol.max_ips, 0)), count(pick(ipTimeoutDays, pol && pol.ip_timeout_days, 0)),
@@ -735,7 +744,7 @@ function mintKey({ product = null, policy = null, plan = null, days, key = null,
 }
 
 function setFeatures(key, features) { return q('UPDATE keys SET features = ? WHERE key = ?').run(JSON.stringify(parseFeatures(features)), key).changes; }
-function setMaxConcurrent(key, n) { return q('UPDATE keys SET max_concurrent = ? WHERE key = ?').run(Math.max(0, Math.floor(Number(n)) || 0), key).changes; }
+function setMaxConcurrent(key, n) { return q('UPDATE keys SET max_concurrent = ? WHERE key = ?').run(count(n), key).changes; }
 
 // `source` records who banned the key, so billing can lift only the bans billing made:
 // 'admin' (the default: CLI, web panel, admin API), 'refund' or 'dispute' (the Stripe webhook).
@@ -764,7 +773,7 @@ function releaseMachine(key, hwid) {
 }
 
 function setMaxMachines(key, n) {
-  const seats = Math.max(0, Math.floor(Number(n)));
+  const seats = seatCount(n);
   return q('UPDATE keys SET max_machines = ?, hwid_locked = ? WHERE key = ?').run(seats, seats === 0 ? 0 : 1, key).changes;
 }
 

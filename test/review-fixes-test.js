@@ -197,6 +197,17 @@ async function audit() {
   db.evaluateKey(p, ko, 'PC');
   offline.issue(p, db.getKey(ko), 'PC', 30);
   check('offline: the app cannot give back a seat whose admin-issued file still works', db.deactivate(p, ko, 'PC').reason === 'offline_active');
+
+  // 0 means "no limit", so a value that is not a count must never turn into 0.
+  for (const bad of [-1, 0.5, 'two', Number.NaN, Infinity, false, '', []]) {
+    const made = [];
+    try { made.push(db.getKey(db.mintKey({ product: 'rev', maxMachines: bad }).key).max_machines); } catch { /* refused */ }
+    try { made.push(db.createPolicy('rev', { name: 'bad', maxMachines: bad }).max_machines); } catch { /* refused */ }
+    // A blank optional limit (an empty form field) still means "no limit"; a blank seat count doesn't.
+    for (const f of String(bad) === '' ? [] : ['maxConcurrent', 'maxIps']) try { db.mintKey({ product: 'rev', [f]: bad }); made.push(f); } catch { /* refused */ }
+    check(`limits: ${typeof bad} ${JSON.stringify(bad)} is refused, not read as unlimited`, made.length === 0);
+  }
+  check('limits: 0 and number text still work', db.mintKey({ product: 'rev', maxMachines: 0 }).max_machines === 0 && db.mintKey({ product: 'rev', maxMachines: '4' }).max_machines === 4);
   other.close();
 }
 main().catch((e) => { console.error(e); process.exit(1); });
