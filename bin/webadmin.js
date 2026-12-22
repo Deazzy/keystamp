@@ -465,11 +465,12 @@ async function api(req, res, pathname, query, ip) {
         return json(res, 200, proStatus());
       case '/admin/api/settings': {
         if (Object.keys(body.settings || {}).some((k) => db.runtimeSpec(k)?.pro) && needPro(res)) return;
-        const saved = {};
-        for (const [k, v] of Object.entries(body.settings || {})) {
-          try { saved[k] = db.setRuntime(k, v); } catch (e) { return json(res, 400, { error: e.message, field: k }); }
-        }
-        db.log('admin_settings', { ip, detail: Object.keys(saved).join(', ').slice(0, 200) });
+        const wanted = Object.entries(body.settings || {});
+        let field;
+        // All or nothing: a refused value must not leave earlier ones saved with no log line.
+        try { db.transaction(() => { for (const [k, v] of wanted) { field = k; db.setRuntime(k, v); } }); }
+        catch (e) { return json(res, 400, { error: e.message, field }); }
+        db.log('admin_settings', { ip, detail: wanted.map(([k]) => k).join(', ').slice(0, 200) });
         return json(res, 200, { ok: true, settings: db.runtimeAll() });
       }
     }

@@ -124,6 +124,9 @@ async function main() {
   const st = await req('/admin/api/settings', { method: 'POST', body: { settings: { trialsPerIpPerDay: 7, ipRetentionDays: 14 } } });
   check('save settings', st.status === 200 && db.runtime('trialsPerIpPerDay') === 7 && db.runtime('ipRetentionDays') === 14);
   check('a bad number is refused', (await req('/admin/api/settings', { method: 'POST', body: { settings: { trialsPerIpPerDay: -1 } } })).status === 400);
+  const logged = db.recentLogs(500).filter((l) => l.event === 'admin_settings').length;
+  await req('/admin/api/settings', { method: 'POST', body: { settings: { trialsPerIpPerDay: 999, ipRetentionDays: 'x' } } });
+  check('a refused save changes nothing', db.runtime('trialsPerIpPerDay') === 7 && db.recentLogs(500).filter((l) => l.event === 'admin_settings').length === logged);
   check('an unknown setting is refused', (await req('/admin/api/settings', { method: 'POST', body: { settings: { rateMax: 1 } } })).status === 400);
   db.createPolicy('photoflow', { name: 'trial', kind: 'trial', days: 7 });
   const fx = db.getProduct('photoflow');
