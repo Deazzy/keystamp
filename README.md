@@ -126,10 +126,11 @@ Check the `Keystamp-Signature: t=<unix>,v1=<hex>` header (HMAC-SHA256 of `t.body
 ```js
 const crypto = require('node:crypto');
 function verify(rawBody, header, secret, toleranceSec = 300) {
-  const { t, v1 } = Object.fromEntries(header.split(',').map((p) => p.split('=')));
+  const [, t, v1] = /^t=(\d+),v1=([0-9a-f]{64})(?:,|$)/.exec(header || '') || [];
+  if (!t) return false; // missing or malformed header
   if (Math.abs(Date.now() / 1000 - Number(t)) > toleranceSec) return false;
   const want = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest('hex');
-  return v1.length === want.length && crypto.timingSafeEqual(Buffer.from(v1), Buffer.from(want));
+  return crypto.timingSafeEqual(Buffer.from(v1), Buffer.from(want));
 }
 ```
 
