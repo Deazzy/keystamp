@@ -151,6 +151,23 @@ async function main() {
   check('backup downloads a SQLite database', bk.status === 200 && buf.subarray(0, 15).toString() === 'SQLite format 3');
   check('the last backup time is remembered', !!(await req('/admin/api/settings')).data.lastBackup);
 
+  // ---- the command line tool --------------------------------------------------------------
+  const { spawnSync } = require('node:child_process');
+  const admin = (...args) => spawnSync(process.execPath, [require('node:path').join(__dirname, '..', 'bin', 'admin.js'), ...args], { encoding: 'utf8', env: process.env });
+  const kCli = db.mintKey({ product: 'photoflow', maxMachines: 2 }).key, nBefore = db.listKeys().length;
+  const loose = [];
+  for (const flag of ['--seats', '--concurrent', '--max-ips', '--ip-timeout', '--machine-timeout', '--offline-days']) {
+    for (const v of [[], [''], ['1O'], ['-1'], ['2.5']]) {
+      for (const cmd of [['mint'], ['policy', 'create', 'loose']]) if (admin(...cmd, flag, ...v).status !== 1) loose.push([cmd[0], flag, ...v].join(' '));
+    }
+  }
+  check('the CLI refuses a mistyped limit instead of dropping it' + (loose.length ? ': ' + loose.join('; ') : ''), loose.length === 0 && db.listKeys().length === nBefore && !db.getPolicy('photoflow', 'loose'));
+  check('seats with an empty number is refused', admin('seats', kCli, '').status === 1 && db.getKey(kCli).max_machines === 2);
+  check('explicit limits still work', admin('seats', kCli, '0').status === 0 && db.getKey(kCli).max_machines === 0 && admin('policy', 'create', 'fine', '--seats', '3', '--max-ips', '0').status === 0 && db.getPolicy('photoflow', 'fine').max_machines === 3);
+  db.blockAdd('hwid', 'EVIL\u001B[2J\nfake line', 'note\u001B[2J');
+  const bl = admin('block', 'list').stdout;
+  check('block list prints no raw control characters', bl.trim().split('\n').length === 1 && !bl.includes('\u001B'));
+
   server.close();
   done();
 }
