@@ -194,6 +194,16 @@ async function main() {
   authFs.writeFileSync(auth.authFile(), goodStore);
   check('the session works again once the file is back', (await req('/admin/api/overview', { cookie })).status === 200);
 
+  // malformed input is a 400, not a server error
+  const errs = []; console.error = (...a) => errs.push(a.join(' '));
+  const nullBody = await req('/admin/api/auth/login', { method: 'POST', body: null });
+  const half = await req('/admin/api/logs?n=1.5', { cookie });
+  console.error = realError;
+  check('a JSON body that is not an object is a 400', nullBody.status === 400 && errs.length === 0);
+  for (let i = 0; i < 510; i++) db.log('filler');
+  const counts = []; for (const n of ['-1', '0', '1.5', '7', '9999', 'x']) counts.push((await req('/admin/api/logs?n=' + n, { cookie })).data.logs?.length);
+  check('the log page size stays between 1 and 500', half.status === 200 && counts.join() === '1,200,1,7,500,200');
+
   // idle timeout: background polls don't keep a session alive
   const sess = auth.getSession(decodeURIComponent(cookie.split('=')[1]), { touch: false });
   sess.seen -= auth.IDLE_MS + 1000;

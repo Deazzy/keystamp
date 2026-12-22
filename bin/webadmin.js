@@ -83,6 +83,7 @@ function readBody(req, limit = 16_384) {
     req.on('end', () => {
       let body;
       try { body = c.length ? JSON.parse(Buffer.concat(c).toString('utf8')) : {}; } catch (e) { return reject(e); }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return reject(new Error('not an object'));
       resolve(body);
     });
     req.on('error', reject);
@@ -330,7 +331,7 @@ async function api(req, res, pathname, query, ip) {
     }
     if (pathname === '/admin/api/webhooks') return json(res, 200, { webhooks: webhooks.list(), events: webhooks.EVENTS, deliveries: webhooks.deliveries(null, 30), now });
     if (pathname === '/admin/api/blocklist') return json(res, 200, { blocklist: db.listBlocks(), now });
-    if (pathname === '/admin/api/logs') return json(res, 200, { logs: db.recentLogs(Math.min(500, Number(query.n) || 200)), now });
+    if (pathname === '/admin/api/logs') return json(res, 200, { logs: db.recentLogs(Math.min(500, Math.max(1, Math.floor(Number(query.n)) || 200))), now });
     if (pathname === '/admin/api/activity') {
       return json(res, 200, { events: db.eventsSince(Number(query.since) || 0), now });
     }
