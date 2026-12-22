@@ -30,7 +30,7 @@ module.exports = {
     { id: 'running-counts-self', file: 'src/db.js', why: 'a machine counts itself as "another running machine" and locks itself out',
       from: "WHERE key = ? AND hwid <> ? AND last_seen IS NOT NULL", to: "WHERE key = ? AND hwid = hwid AND ? IS NOT NULL AND last_seen IS NOT NULL" },
     { id: 'heartbeat-not-refreshing', file: 'src/db.js', why: 'heartbeats do not keep a machine marked as running',
-      from: "q('UPDATE machines SET last_seen = ? WHERE key = ? AND hwid = ?').run(t, key, hwid);\n  return rules.grantOf(row);", to: 'return rules.grantOf(row);' },
+      from: "q('UPDATE machines SET last_seen = ? WHERE key = ? AND hwid = ?').run(t, key, hwid);\n  return rules.grantOf(row, { meta: metaOf(row) });", to: 'return rules.grantOf(row, { meta: metaOf(row) });' },
     { id: 'trial-twice-per-machine', file: 'src/db.js', why: 'the same machine gets a fresh trial every time',
       from: "if (existing) return { ok: true, key: existing.key, existing: true };", to: '' },
     { id: 'trial-ip-cap-off', file: 'src/db.js', why: 'one visitor can mint endless trials by making up machine IDs',
