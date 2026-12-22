@@ -251,7 +251,11 @@ type License struct {
 	envelope *envelope
 }
 
+// HasFeature is true while the license is in date and includes the feature.
 func (l *License) HasFeature(f string) bool {
+	if l.Expires != 0 && l.Expires < time.Now().Unix() {
+		return false
+	}
 	for _, x := range l.Features {
 		if x == f {
 			return true

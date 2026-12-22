@@ -467,7 +467,9 @@ struct License {
     long long offlineUntil = 0;
     std::string envData, envSig;  // the signed original (for the cache)
 
+    // A feature only counts while the license itself is still in date.
     bool has(const std::string& f) const {
+        if (expires && expires < detail::now()) return false;
         for (auto& x : features) if (x == f) return true;
         return false;
     }

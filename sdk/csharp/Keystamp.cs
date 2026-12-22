@@ -95,7 +95,8 @@ namespace Keystamp
         /// <summary>True when this came from the offline cache because the server was unreachable.</summary>
         public bool Offline { get; internal set; }
         public DateTimeOffset? OfflineUntil { get; internal set; }
-        public bool Has(string feature) => Features.Contains(feature);
+        /// <summary>True while the license is in date and includes the feature.</summary>
+        public bool Has(string feature) => (Expires == null || Expires.Value >= DateTimeOffset.UtcNow) && Features.Contains(feature);
         internal string EnvData, EnvSig;
 
         internal static License From(Dictionary<string, object> d)
