@@ -8,7 +8,7 @@ process.env.KEYSTAMP_ADMIN_TOKEN = 'test-admin-token-xyz';
 const crypto = require('node:crypto');
 const db = require('../src/db');
 const pro = require('../src/pro');
-const { server, csv } = require('../bin/webadmin');
+const { server, csv, cleanup } = require('../bin/webadmin');
 
 const PW = 'correct horse battery staple';
 
@@ -150,6 +150,19 @@ async function main() {
   const buf = Buffer.from(await bk.arrayBuffer());
   check('backup downloads a SQLite database', bk.status === 200 && buf.subarray(0, 15).toString() === 'SQLite format 3');
   check('the last backup time is remembered', !!(await req('/admin/api/settings')).data.lastBackup);
+
+  // ---- the 30-second timer ------------------------------------------------------------------
+  // An exception in a timer ends the whole process.
+  const other = new (require('better-sqlite3'))(process.env.KEYSTAMP_DB);
+  db.open().pragma('busy_timeout = 0');
+  other.exec('BEGIN IMMEDIATE');
+  const realError = console.error; let crashed = null, said = '';
+  console.error = (...a) => { said += a.join(' '); };
+  try { cleanup(); } catch (e) { crashed = e; }
+  console.error = realError;
+  other.exec('ROLLBACK'); other.close();
+  db.open().pragma('busy_timeout = 5000');
+  check('a locked database does not end the panel process' + (crashed ? ': ' + crashed.message : ''), !crashed && /locked/.test(said));
 
   // ---- the command line tool --------------------------------------------------------------
   const { spawnSync } = require('node:child_process');

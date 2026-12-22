@@ -603,9 +603,15 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+function cleanup() {
+  webhooks.deliverDue().catch(() => {});
+  // An exception in a timer ends the process. A busy or full database gets another try next time.
+  try { webhooks.prune(); } catch (e) { console.error('[cleanup]', e && e.message); }
+}
+
 if (require.main === module) {
   db.open();
-  setInterval(() => { webhooks.deliverDue().catch(() => {}); webhooks.prune(); }, 30_000).unref();
+  setInterval(cleanup, 30_000).unref();
   server.listen(cfg.adminPort, cfg.adminHost, () => {
     console.log(`${cfg.BRAND} web admin on http://${cfg.adminHost}:${cfg.adminPort}  (localhost only - reach via tailnet or ssh -L)`);
     if (!auth.isSetUp()) console.log(`First visit: paste the admin token (${cfg.env('ADMIN_TOKEN', null) ? 'KEYSTAMP_ADMIN_TOKEN' : adminToken.tokenFile()}) and choose a password.`);
@@ -613,4 +619,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, csv };
+module.exports = { server, csv, cleanup };
