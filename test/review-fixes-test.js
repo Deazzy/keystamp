@@ -208,6 +208,8 @@ async function audit() {
     check(`limits: ${typeof bad} ${JSON.stringify(bad)} is refused, not read as unlimited`, made.length === 0);
   }
   check('limits: 0 and number text still work', db.mintKey({ product: 'rev', maxMachines: 0 }).max_machines === 0 && db.mintKey({ product: 'rev', maxMachines: '4' }).max_machines === 4);
+
+  for (const ip of ['64:ff9b:1::7f00:1', '2001:0:1::1']) check(`ssrf: ${ip} refused`, webhooks.isPrivateIp(ip));
   other.close();
 }
 main().catch((e) => { console.error(e); process.exit(1); });
