@@ -19,6 +19,7 @@ product and message type, and the random nonce/challenge this call just sent (no
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import struct
@@ -205,16 +206,20 @@ class LicenseClient:
     def _post(self, path, body):
         req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(),
                                      headers={"content-type": "application/json"}, method="POST")
+        # A connection that breaks halfway through the reply is "couldn't reach the server" too.
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            try:
+                r = urllib.request.urlopen(req, timeout=self.timeout)
+            except urllib.error.HTTPError as e:
+                r = e  # an error status still carries a reply
+            with r:
                 raw = r.read(self.MAX_RESPONSE + 1)
-                if len(raw) > self.MAX_RESPONSE:
-                    raise LicenseError("bad_response", "reply is too large")
-                return r.status, raw.decode("utf-8")
-        except urllib.error.HTTPError as e:
-            return e.code, e.read(self.MAX_RESPONSE).decode("utf-8", "replace")
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
+                status = r.getcode()
+        except (OSError, http.client.HTTPException) as e:
             raise LicenseError("offline", f"license server unreachable: {e}")
+        if len(raw) > self.MAX_RESPONSE:
+            raise LicenseError("bad_response", "reply is too large")
+        return status, raw.decode("utf-8", "replace")
 
     def _verify(self, data, sig_b64):
         try:
@@ -230,9 +235,9 @@ class LicenseClient:
         status, text = self._post(path, body)
         try:
             env = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             raise LicenseError("bad_response", f"HTTP {status}")
-        if not isinstance(env, dict) or "data" not in env or "sig" not in env:
+        if not isinstance(env, dict) or not isinstance(env.get("data"), str) or not isinstance(env.get("sig"), str):
             raise LicenseError("rate_limited" if status == 429 else "bad_response", str(env.get("error", status)) if isinstance(env, dict) else str(status))
         self._verify(env["data"], env["sig"])
         msg = json.loads(env["data"])
@@ -312,7 +317,9 @@ class LicenseClient:
         try:
             env = json.loads(file_text)
             data, sig = env["data"], env["sig"]
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):
+            raise LicenseError("bad_file", "not a license file")
+        if not isinstance(data, str) or not isinstance(sig, str):
             raise LicenseError("bad_file", "not a license file")
         self._verify(data, sig)
         d = json.loads(data)
@@ -382,14 +389,16 @@ def _raw_machine_id():
     try:
         system = platform.system()
         if system == "Windows":
-            out = subprocess.run(["reg", "query", r"HKLM\SOFTWARE\Microsoft\Cryptography", "/v", "MachineGuid", "/reg:64"],
+            # Full path: a bare "reg" would run a reg.exe lying in the current folder.
+            reg = os.environ.get("SystemRoot", r"C:\Windows") + r"\System32\reg.exe"
+            out = subprocess.run([reg, "query", r"HKLM\SOFTWARE\Microsoft\Cryptography", "/v", "MachineGuid", "/reg:64"],
                                  capture_output=True, text=True, timeout=5,
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
             m = re.search(r"MachineGuid\s+REG_SZ\s+(\S+)", out, re.I)
             if m:
                 return m.group(1)
         elif system == "Darwin":
-            out = subprocess.run(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], capture_output=True, text=True, timeout=5).stdout
+            out = subprocess.run(["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], capture_output=True, text=True, timeout=5).stdout
             m = re.search(r'"IOPlatformUUID"\s*=\s*"([^"]+)"', out)
             if m:
                 return m.group(1)
@@ -522,8 +531,9 @@ class Keystamp:
             if e.is_refusal and self.saved_key == key:
                 self._save({"key": key})
             raise
-        self._save({"key": key, "envelope": d["_envelope"]})
-        return self._use(License(key, d))
+        with self._lock:  # one step, so a background check of the old key can't land in between
+            self._save({"key": key, "envelope": d["_envelope"]})
+            return self._use(License(key, d))
 
     def check(self, key=None):
         """Re-check the saved key. Offline, the signed cache is accepted for offline_grace_days."""
@@ -661,7 +671,7 @@ class Keystamp:
             raise LicenseError("offline")
         try:
             self.client._verify(env["data"], env["sig"])
-        except (LicenseError, KeyError, TypeError):
+        except (LicenseError, KeyError, TypeError, AttributeError):
             raise LicenseError("offline")
         d = json.loads(env["data"])
         if d.get("t") != "license" or d.get("product") != self.product or d.get("status") != "ok" or d.get("hwid") != self.machine_id:

@@ -1,6 +1,6 @@
 // Self-check used by test/sdks-test.js (see quickstart/main.go for a readable example):
 //
-//	go run ./selftest <server> <product> <pubkey> <key> <machine> <key2> <cache-dir>
+//	go run ./selftest <server> <product> <pubkey> <key> <machine> <key2> <cache-dir> <flaky-server>
 package main
 
 import (
@@ -13,8 +13,8 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 8 {
-		fmt.Println("usage: selftest <server> <product> <pubkey> <key> <machine> <key2> <cache-dir>")
+	if len(os.Args) != 9 {
+		fmt.Println("usage: selftest <server> <product> <pubkey> <key> <machine> <key2> <cache-dir> <flaky-server>")
 		os.Exit(2)
 	}
 	server, product, pub, key, machine := os.Args[1], os.Args[2], os.Args[3], os.Args[4], os.Args[5]
@@ -102,6 +102,21 @@ func main() {
 		fail(fmt.Sprint("bad key message: ", err))
 	}
 	fmt.Println("high-level ok")
+
+	// Replies that can't be read count as "couldn't reach the server", so the offline grace applies.
+	for _, mode := range []string{"cut", "types", "deep", "utf8"} {
+		bad := opts
+		bad.Server = os.Args[8] + "/" + mode
+		ks5, _ := keystamp.NewKeystamp(bad)
+		if l, err = ks5.Check(); err != nil || !l.Offline {
+			fail(fmt.Sprint("unreadable reply (", mode, "): ", err))
+		}
+	}
+	fmt.Println("unreadable replies ok")
+	past := keystamp.License{Features: []string{"export"}, Expires: time.Now().Unix() - 5}
+	if past.HasFeature("export") {
+		fail("a feature still counts after the license expired")
+	}
 	fmt.Println("ALL OK")
 }
 

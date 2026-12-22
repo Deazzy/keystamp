@@ -21,7 +21,7 @@ static class Program
         sig2[5] ^= 1;
         if (Ed25519.Verify(pub2, new byte[] { 0x72 }, sig2)) return Fail("tampered signature accepted");
         Console.WriteLine("ed25519 ok");
-        if (a.Length != 7) { Console.WriteLine("usage: selftest <server> <product> <pubkey> <key> <machine> <key2> <cache-dir>"); return a.Length == 0 ? 0 : 2; }
+        if (a.Length != 8) { Console.WriteLine("usage: selftest <server> <product> <pubkey> <key> <machine> <key2> <cache-dir> <flaky-server>"); return a.Length == 0 ? 0 : 2; }
         string server = a[0], product = a[1], pub = a[2], key = a[3], machine = a[4], key2 = a[5], cache = a[6];
 
         var c = new LicenseClient(server, product, pub);
@@ -54,6 +54,30 @@ static class Program
         try { await ks.ActivateAsync("NOPE-NOPE"); return Fail("bad key accepted"); }
         catch (LicenseException e) { if (e.Reason != "invalid_key" || ks.SavedKey != key2) return Fail("saved key lost"); }
         Console.WriteLine("high-level ok");
+
+        // Replies that can't be read count as "couldn't reach the server", so the offline grace applies.
+        foreach (var mode in new[] { "cut", "types", "deep", "utf8", "endless" })
+            if (!(await new KeystampClient(O(a[7] + "/" + mode)).CheckAsync()).Offline) return Fail("unreadable reply (" + mode + ")");
+
+        // Signing out while a background check waits on the server: the late reply must not bring the
+        // license back (the test server asks for a check every second).
+        var bo = O(server); bo.Heartbeat = true;
+        var bg = new KeystampClient(bo);
+        var net = bg.Client.Transport;
+        var held = new TaskCompletionSource<bool>();
+        var go = new TaskCompletionSource<bool>();
+        bg.Client.Transport = async (url, body) =>
+        {
+            if (url.EndsWith("/heartbeat")) { held.TrySetResult(true); await go.Task; }
+            return await net(url, body);
+        };
+        await bg.ActivateAsync(key2);
+        await held.Task;
+        await bg.DeactivateAsync();
+        go.SetResult(true);
+        await Task.Delay(500);
+        if (bg.License != null || bg.SavedKey != null) return Fail("a late reply brought the license back");
+        Console.WriteLine("background checks ok");
         Console.WriteLine("machine " + mid);
         Console.WriteLine("ALL OK");
         return 0;

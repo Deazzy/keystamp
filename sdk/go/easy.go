@@ -124,9 +124,12 @@ func (k *Keystamp) Activate(key string) (*License, error) {
 		}
 		return nil, err
 	}
-	k.save(cacheFile{Key: key, Envelope: lic.envelope})
 	lic.Key = key
-	return k.use(lic), nil
+	// Saved and put to use in one step, so a background check of the old key can't land in between.
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.save(cacheFile{Key: key, Envelope: lic.envelope})
+	return k.useLocked(lic), nil
 }
 
 // Check re-checks the saved key. If the server can't be reached, the last signed reply on disk is
@@ -148,7 +151,9 @@ func (k *Keystamp) Check() (*License, error) {
 	if cerr != nil {
 		return nil, cerr
 	}
-	return k.use(cached), nil
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.useLocked(cached), nil
 }
 
 // StartTrial starts (or resumes) this machine's free trial and activates it.
@@ -191,20 +196,13 @@ func (k *Keystamp) Stop() {
 	}
 }
 
-func (k *Keystamp) use(lic *License) *License {
-	k.mu.Lock()
+// useLocked needs k.mu held.
+func (k *Keystamp) useLocked(lic *License) *License {
 	k.license = lic
-	k.mu.Unlock()
 	if !k.opts.NoHeartbeat {
-		k.schedule()
+		k.scheduleLocked()
 	}
 	return lic
-}
-
-func (k *Keystamp) schedule() {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	k.scheduleLocked()
 }
 
 // scheduleLocked needs k.mu held.
@@ -389,12 +387,13 @@ func rawMachineID() string {
 	switch runtime.GOOS {
 	case "windows":
 		m := regexp.MustCompile(`(?i)MachineGuid\s+REG_SZ\s+(\S+)`).FindStringSubmatch(
-			run("reg", "query", `HKLM\SOFTWARE\Microsoft\Cryptography`, "/v", "MachineGuid", "/reg:64"))
+			// Full path: a bare "reg" could pick up a reg.exe lying in the current folder.
+			run(filepath.Join(os.Getenv("SystemRoot"), "System32", "reg.exe"), "query", `HKLM\SOFTWARE\Microsoft\Cryptography`, "/v", "MachineGuid", "/reg:64"))
 		if m != nil {
 			return m[1]
 		}
 	case "darwin":
-		m := regexp.MustCompile(`"IOPlatformUUID"\s*=\s*"([^"]+)"`).FindStringSubmatch(run("ioreg", "-rd1", "-c", "IOPlatformExpertDevice"))
+		m := regexp.MustCompile(`"IOPlatformUUID"\s*=\s*"([^"]+)"`).FindStringSubmatch(run("/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"))
 		if m != nil {
 			return m[1]
 		}

@@ -57,8 +57,7 @@ function main() {
   const code = fs.readFileSync(path.join(__dirname, FILES[lang]), 'utf8')
     .split('https://licenses.example.com').join(server)
     .split('PASTE-YOUR-PUBLIC-KEY').join(pub)
-    .split('"My App"').join(JSON.stringify(name))
-    .split("'My App'").join(`'${name.replaceAll('\'', String.raw`\'`)}'`)
+    .replaceAll(/(["'])My App\1/g, () => JSON.stringify(name))
     .replaceAll(/(["'])myapp\1/g, (m, q) => q + product.id + q);
 
   if (a.out) {

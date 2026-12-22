@@ -177,6 +177,23 @@ class LicenseError extends Error {
   get isRefusal() { return !NETWORK_REASONS.has(this.reason); }
 }
 const NETWORK_REASONS = new Set(['offline', 'bad_response', 'rate_limited']);
+// Real replies are a few KB. Stop reading anything far bigger instead of filling the app's memory.
+const MAX_REPLY = 1 << 20;
+async function readText(r) {
+  if (!r.body || !r.body.getReader) return r.text(); // a custom fetchImpl
+  const reader = r.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (let x = await reader.read(); !x.done; x = await reader.read()) {
+    size += x.value.length;
+    if (size > MAX_REPLY) {
+      reader.cancel().catch(() => {});
+      throw new LicenseError('bad_response', 'reply is too large');
+    }
+    chunks.push(x.value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
 // Short fingerprint of a license key, as the server puts it in signed heartbeat replies.
 const keyId = (key) => crypto.createHash('sha256').update(String(key), 'utf8').digest('hex').slice(0, 32);
 
@@ -194,16 +211,19 @@ class LicenseClient {
     this._hb = null;
   }
 
-  // POST to the server, verify the signature, and return the parsed signed payload.
+  // POST to the server and return { status, text }. A connection that breaks halfway through the
+  // reply is "couldn't reach the server" too, so the offline grace applies.
   async _post(path, body) {
     try {
-      return await this.fetch(this.base + path, {
+      const r = await this.fetch(this.base + path, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(this.appVersion ? { ...body, ...this.appVersion } : body),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
+      return { status: r.status, text: await readText(r) };
     } catch (e) {
+      if (e instanceof LicenseError) throw e;
       throw new LicenseError('offline', `license server unreachable: ${e.cause ? e.cause.code || e.cause.message : e.message}`);
     }
   }
@@ -212,11 +232,10 @@ class LicenseClient {
   // one of the expected request types. Returns the signed payload; `_env` is the signed original
   // (for the offline cache) and `_text` the reply exactly as received (for license files).
   async _call(path, body, expectTypes) {
-    const r = await this._post(path, body);
-    const text = await r.text();
+    const { status, text } = await this._post(path, body);
     let env; try { env = JSON.parse(text); } catch { env = null; }
     if (!env || typeof env.data !== 'string' || typeof env.sig !== 'string') {
-      throw new LicenseError(r.status === 429 ? 'rate_limited' : 'bad_response', env && env.error ? String(env.error) : `HTTP ${r.status}`);
+      throw new LicenseError(status === 429 ? 'rate_limited' : 'bad_response', env && env.error ? String(env.error) : `HTTP ${status}`);
     }
     const ok = crypto.verify(null, Buffer.from(env.data, 'utf8'), this.pub, Buffer.from(env.sig, 'base64'));
     if (!ok) throw new LicenseError('bad_signature', 'reply was not signed by the license server');
@@ -327,15 +346,18 @@ class LicenseClient {
     const tick = async () => {
       try {
         const r = await this.heartbeat(key, machineId);
+        if (this._hb !== timer) return; // stopped or replaced while we waited on the server
         missed = 0;
         onOk(r);
       } catch (e) {
+        if (this._hb !== timer) return;
         const definite = e instanceof LicenseError && e.isRefusal;
         if (definite) { this.stopHeartbeat(); return onRevoked(e); }
         if (++missed >= maxMissed) { this.stopHeartbeat(); return onRevoked(new LicenseError('offline', 'license server unreachable')); }
       }
     };
-    this._hb = setInterval(tick, intervalSec * 1000);
+    const timer = setInterval(tick, intervalSec * 1000);
+    this._hb = timer;
     if (this._hb.unref) this._hb.unref();
     return this._hb;
   }
@@ -391,10 +413,11 @@ function rawMachineId() {
   const run = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, windowsHide: true });
   try {
     if (process.platform === 'win32') {
-      const m = /MachineGuid\s+REG_SZ\s+(\S+)/i.exec(run('reg', ['query', String.raw`HKLM\SOFTWARE\Microsoft\Cryptography`, '/v', 'MachineGuid', '/reg:64']));
+      // Full path: a bare "reg" would run a reg.exe lying in the current folder.
+      const m = /MachineGuid\s+REG_SZ\s+(\S+)/i.exec(run(`${process.env.SystemRoot || String.raw`C:\Windows`}\\System32\\reg.exe`, ['query', String.raw`HKLM\SOFTWARE\Microsoft\Cryptography`, '/v', 'MachineGuid', '/reg:64']));
       if (m) return m[1];
     } else if (process.platform === 'darwin') {
-      const m = /"IOPlatformUUID"\s*=\s*"([^"]+)"/.exec(run('ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice']));
+      const m = /"IOPlatformUUID"\s*=\s*"([^"]+)"/.exec(run('/usr/sbin/ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice']));
       if (m) return m[1];
     } else {
       for (const f of ['/etc/machine-id', '/var/lib/dbus/machine-id']) {
@@ -549,6 +572,7 @@ class Keystamp extends require('node:events').EventEmitter {
     if (!cur || gen !== this._gen) return;
     const cachedTs = this._cachedTs();
     const now = Math.floor(Date.now() / 1000);
+    let event = null; // told to the app last, so its listener can call stop() or throw without undoing our work
     try {
       let next;
       if (cur.offline || now - cachedTs > DAY) {
@@ -564,7 +588,7 @@ class Keystamp extends require('node:events').EventEmitter {
       }
       const changed = cur.offline || next.plan !== cur.plan || String(next.features) !== String(cur.features);
       this.license = next;
-      if (changed) this.emit('change', next);
+      if (changed) event = ['change', next];
     } catch (e) {
       if (gen !== this._gen) return; // signed out or restarted while we were waiting
       if (e instanceof LicenseError && e.isRefusal) {
@@ -575,13 +599,14 @@ class Keystamp extends require('node:events').EventEmitter {
       // Can't reach the server: keep running while the offline grace lasts.
       try {
         const cached = this._fromCache(cur.key);
-        if (!cur.offline) { this.license = cached; this.emit('offline', cached); }
+        if (!cur.offline) { this.license = cached; event = ['offline', cached]; }
       } catch (ge) {
         this.license = null;
         return this.emit('revoked', ge);
       }
     }
     this._schedule();
+    if (event) this.emit(...event);
   }
 
   // Age of the cached signed reply. The cache file is the user's to edit, so anything odd counts

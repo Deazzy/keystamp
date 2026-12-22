@@ -95,7 +95,8 @@ namespace Keystamp
         /// <summary>True when this came from the offline cache because the server was unreachable.</summary>
         public bool Offline { get; internal set; }
         public DateTimeOffset? OfflineUntil { get; internal set; }
-        public bool Has(string feature) => Features.Contains(feature);
+        /// <summary>True while the license is in date and includes the feature.</summary>
+        public bool Has(string feature) => (Expires == null || Expires.Value >= DateTimeOffset.UtcNow) && Features.Contains(feature);
         internal string EnvData, EnvSig;
 
         internal static License From(Dictionary<string, object> d)
@@ -129,7 +130,8 @@ namespace Keystamp
         /// stack (for example UnityWebRequest). Throw any exception for "couldn't reach the server".
         /// </summary>
         public Func<string, string, Task<(int status, string body)>> Transport { get; set; }
-        static readonly HttpClient Http = new HttpClient();
+        // Real replies are a few KB; anything over 1 MiB is refused instead of read into memory.
+        static readonly HttpClient Http = new HttpClient { MaxResponseContentBufferSize = 1 << 20 };
 
         public LicenseClient(string server, string product, string publicKeyBase64, TimeSpan? timeout = null)
         {
@@ -166,7 +168,7 @@ namespace Keystamp
         {
             var (status, text) = await Post(path, body).ConfigureAwait(false);
             Dictionary<string, object> env;
-            try { env = Json.Parse(text) as Dictionary<string, object>; } catch (FormatException) { env = null; }
+            try { env = Json.Parse(text) as Dictionary<string, object>; } catch (Exception) { env = null; }
             var data = env != null ? Json.Str(env, "data") : null;
             var sig = env != null ? Json.Str(env, "sig") : null;
             if (data == null || sig == null)
@@ -294,6 +296,10 @@ namespace Keystamp
         readonly string _dir;
         readonly SynchronizationContext _ctx;
         Timer _timer;
+        // Changes on every Stop/sign-out/new schedule. A background check that started under an older
+        // value drops its result instead of saving it, reinstating the license or rescheduling.
+        readonly object _lock = new object();
+        int _gen;
         const long Day = 86400;
 
         public KeystampClient(Options o)
@@ -318,8 +324,7 @@ namespace Keystamp
             License lic;
             try { lic = await Client.ActivateAsync(key, MachineId).ConfigureAwait(false); }
             catch (LicenseException e) when (e.IsRefusal && SavedKey == key) { Save(key, null, null); throw; }
-            Save(key, lic.EnvData, lic.EnvSig);
-            return Use(lic);
+            return Use(lic, true);
         }
 
         /// <summary>Re-check the saved key. Offline, the signed cache is accepted for OfflineGraceDays.</summary>
@@ -328,7 +333,7 @@ namespace Keystamp
             var key = SavedKey;
             if (string.IsNullOrEmpty(key)) throw new LicenseException("no_key");
             try { return await ActivateAsync(key).ConfigureAwait(false); }
-            catch (LicenseException e) when (!e.IsRefusal) { return Use(FromCache(key)); }
+            catch (LicenseException e) when (!e.IsRefusal) { return Use(FromCache(key), false); }
         }
 
         /// <summary>Start (or resume) this machine's free trial and activate it.</summary>
@@ -341,7 +346,7 @@ namespace Keystamp
             var key = SavedKey;
             Stop();
             try { if (!string.IsNullOrEmpty(key)) await Client.DeactivateAsync(key, MachineId).ConfigureAwait(false); }
-            finally { Save(null, null, null); License = null; }
+            finally { lock (_lock) { Save(null, null, null); License = null; } }
         }
 
         /// <summary>Call on exit. Floating licenses give their "running now" slot back.</summary>
@@ -353,32 +358,40 @@ namespace Keystamp
                 try { await Client.DeactivateAsync(lic.Key, MachineId).ConfigureAwait(false); } catch (LicenseException) { }
         }
 
-        public void Stop() { _timer?.Dispose(); _timer = null; }
+        public void Stop() { lock (_lock) { _gen++; _timer?.Dispose(); _timer = null; } }
         public void Dispose() => Stop();
 
         // ---- internals -------------------------------------------------------------------------
-        License Use(License lic)
+        License Use(License lic, bool store)
         {
-            License = lic;
-            if (_o.Heartbeat) Schedule();
+            lock (_lock)
+            {
+                if (store) Save(lic.Key, lic.EnvData, lic.EnvSig);
+                License = lic;
+                if (_o.Heartbeat) Schedule();
+            }
             return lic;
         }
 
         void Schedule()
         {
-            Stop();
-            var lic = License;
-            if (lic == null) return;
-            var sec = lic.Offline ? Math.Min(lic.HeartbeatSec, 60) : lic.HeartbeatSec;
-            _timer = new Timer(_ => { var _t = SafeTick(); }, null, TimeSpan.FromSeconds(sec), Timeout.InfiniteTimeSpan);
+            lock (_lock)
+            {
+                Stop();
+                var lic = License;
+                if (lic == null) return;
+                var sec = lic.Offline ? Math.Min(lic.HeartbeatSec, 60) : lic.HeartbeatSec;
+                var gen = _gen;
+                _timer = new Timer(_ => { var _t = SafeTick(gen); }, null, TimeSpan.FromSeconds(sec), Timeout.InfiniteTimeSpan);
+            }
         }
 
         // Tick handles its own errors. If something unexpected still escapes, keep checking rather
         // than leaving the current license in place with no further checks.
-        async Task SafeTick()
+        async Task SafeTick(int gen)
         {
-            try { await Tick().ConfigureAwait(false); }
-            catch (Exception) { if (License != null) Schedule(); }
+            try { await Tick(gen).ConfigureAwait(false); }
+            catch (Exception) { lock (_lock) { if (gen == _gen) Schedule(); } }
         }
 
         // Age of the cached signed reply. The cache file is the user's to edit, so anything odd
@@ -395,20 +408,16 @@ namespace Keystamp
 
         void Raise(Action a) { if (_ctx != null) _ctx.Post(_ => a(), null); else a(); }
 
-        async Task Tick()
+        async Task Tick(int gen)
         {
-            var cur = License;
-            if (cur == null) return;
-            long cachedTs = CachedTs();
+            License cur;
+            lock (_lock) { cur = License; if (cur == null || gen != _gen) return; }
+            bool full = cur.Offline || DateTimeOffset.UtcNow.ToUnixTimeSeconds() - CachedTs() > Day;
             LicenseException fail = null;
+            License next = null;
             try
             {
-                License next;
-                if (cur.Offline || DateTimeOffset.UtcNow.ToUnixTimeSeconds() - cachedTs > Day)
-                {
-                    next = await Client.ActivateAsync(cur.Key, MachineId).ConfigureAwait(false);
-                    Save(cur.Key, next.EnvData, next.EnvSig);
-                }
+                if (full) next = await Client.ActivateAsync(cur.Key, MachineId).ConfigureAwait(false);
                 else
                 {
                     var hb = await Client.HeartbeatAsync(cur.Key, MachineId).ConfigureAwait(false);
@@ -418,22 +427,40 @@ namespace Keystamp
                         Epoch = hb.Epoch, Seats = cur.Seats, SeatsUsed = cur.SeatsUsed, Concurrent = cur.Concurrent, HeartbeatSec = cur.HeartbeatSec,
                     };
                 }
-                var changed = cur.Offline || next.Plan != cur.Plan || !next.Features.SequenceEqual(cur.Features);
-                License = next;
-                if (changed) Raise(() => Changed?.Invoke(next));
             }
             catch (LicenseException e) { fail = e; }
             catch (Exception e) { fail = new LicenseException("bad_response", e.Message); } // a reply we couldn't read = couldn't reach the server
-            if (fail != null)
+            lock (_lock)
             {
-                if (fail.IsRefusal) { Save(cur.Key, null, null); Revoke(fail); return; }
-                try { var cached = FromCache(cur.Key); if (!cur.Offline) License = cached; }
-                catch (LicenseException ge) { Revoke(ge); return; }
+                if (gen != _gen) return; // stopped, signed out or given a new key while we waited on the server
+                if (fail == null)
+                {
+                    if (full) Save(cur.Key, next.EnvData, next.EnvSig);
+                    License = next;
+                    Schedule();
+                }
+                else
+                {
+                    if (fail.IsRefusal) Save(cur.Key, null, null);
+                    else
+                    {
+                        try
+                        {
+                            var cached = FromCache(cur.Key);
+                            if (!cur.Offline) License = cached;
+                            Schedule();
+                            return;
+                        }
+                        catch (LicenseException ge) { fail = ge; }
+                    }
+                    License = null;
+                    Stop();
+                }
             }
-            Schedule();
+            // Outside the lock, and last: a handler may call back into this object, or throw.
+            if (fail != null) Raise(() => Revoked?.Invoke(fail));
+            else if (cur.Offline || next.Plan != cur.Plan || !next.Features.SequenceEqual(cur.Features)) Raise(() => Changed?.Invoke(next));
         }
-
-        void Revoke(LicenseException e) { License = null; Raise(() => Revoked?.Invoke(e)); }
 
         License FromCache(string key)
         {
@@ -534,7 +561,8 @@ namespace Keystamp
         {
             if (IsWindows)
             {
-                var m = Regex.Match(Run("reg", @"query HKLM\SOFTWARE\Microsoft\Cryptography /v MachineGuid /reg:64"), @"MachineGuid\s+REG_SZ\s+(\S+)", RegexOptions.IgnoreCase);
+                // Full path: a bare "reg" could run a reg.exe lying in the current folder.
+                var m = Regex.Match(Run(Path.Combine(Environment.SystemDirectory, "reg.exe"), @"query HKLM\SOFTWARE\Microsoft\Cryptography /v MachineGuid /reg:64"), @"MachineGuid\s+REG_SZ\s+(\S+)", RegexOptions.IgnoreCase);
                 return m.Success ? m.Groups[1].Value : null;
             }
             if (IsMac)
