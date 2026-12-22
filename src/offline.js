@@ -12,7 +12,7 @@ const cfg = require('./config');
 function issue(product, row, hwid, days) {
   row = db.startKeyClock(row); // a first-use key starts its clock here too, so the file can't outlive it
   const issued = db.now();
-  let validUntil = issued + Math.round(days * 86_400);
+  let validUntil = db.expiryAt(issued, days);
   if (row.expires != null) validUntil = Math.min(validUntil, row.expires);
   const data = JSON.stringify({
     v: cfg.proto,

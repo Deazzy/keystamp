@@ -204,6 +204,7 @@ async function audit() {
   }
   const plainKey = await api('products/rev/keys', {});
   check('admin API: a key without limits still gets one machine', plainKey.code === 201 && plainKey.body.max_machines === 1);
+  check('admin API: an endless offline file is refused', (await api(`keys/${plainKey.body.key}/offline`, { hwid: 'X', days: 1e11 })).code === 400);
   server.close(); server.closeAllConnections();
 
   // A file issued by an admin (CLI, panel, API) holds the seat like one the app asked for.
@@ -224,6 +225,19 @@ async function audit() {
   const kept = db.createPolicy('rev', { name: 'team', ...ops.limitOpts({ max_ips: '' }) });
   check('limits: saving a plan without its limits keeps them', kept.max_machines === 7 && kept.max_concurrent === 2 && kept.max_ips === 3);
   check('limits: 0 and number text still work', db.mintKey({ product: 'rev', maxMachines: 0 }).max_machines === 0 && db.mintKey({ product: 'rev', maxMachines: '4' }).max_machines === 4);
+
+  // new Date(expires * 1000).toISOString() throws past year 275760, which broke the CSV export and CLI list.
+  const readable = (row) => { const x = row.expires ?? db.now() + (row.pending_days || 0) * DAY; return !throws(() => new Date(x * 1000).toISOString()); };
+  for (const days of [1e11, 1e300, -1e11]) for (const start of ['created', 'first_use']) {
+    const k1 = db.mintKey({ product: 'rev', days: 30, expiryStart: start }).key;
+    seen(() => ops.perform('extend', k1, { days }));
+    const minted = seen(() => db.mintKey({ product: 'rev', days, expiryStart: start }));
+    seen(() => db.createPolicy('rev', { name: 'far', kind: 'perpetual', days, expiryStart: start }));
+    const viaPlan = seen(() => db.mintKey({ product: 'rev', policy: 'far' }));
+    check(`expiry: ${days} days (${start}) never stores a date that can't be shown`, readable(db.getKey(k1)) && [minted, viaPlan].every((x) => x === 'refused' || readable(x)));
+  }
+  const far = db.mintKey({ product: 'rev', days: 36_500 }).key;
+  check('expiry: 100 years and a normal extension still work', ops.perform('extend', far, { days: 30 }).expires === db.now() + 36_530 * DAY);
 
   for (const ip of ['64:ff9b:1::7f00:1', '2001:0:1::1']) check(`ssrf: ${ip} refused`, webhooks.isPrivateIp(ip));
   other.close();

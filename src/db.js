@@ -385,6 +385,15 @@ function count(v) {
   return Number(v);
 }
 
+// The end of a period of `days` from `base`. Refuses a result outside 1970..9999: past year 275760
+// JavaScript can't format the date, and one such key broke every list and export it appeared in.
+const MAX_EXPIRY = 253_402_300_799;
+function expiryAt(base, days) {
+  const at = base + Math.round(Number(days) * 86_400);
+  if (!(at >= 0 && at <= MAX_EXPIRY)) throw new Error('days is out of range');
+  return at;
+}
+
 function createPolicy(product, { name, kind = 'perpetual', days = null, maxMachines = null, maxConcurrent = null, features = [], offlineDays = 0,
                                  maxIps = null, ipTimeoutDays = null, machineTimeoutDays = null, expiryStart = null, metadata = null } = {}) {
   if (!getProduct(product)) throw new Error('no such product: ' + product);
@@ -392,6 +401,7 @@ function createPolicy(product, { name, kind = 'perpetual', days = null, maxMachi
   if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(name)) throw new Error('policy name: 1-32 chars of a-z 0-9 _ -');
   if (!KINDS.includes(kind)) throw new Error('kind must be one of ' + KINDS.join(', '));
   if (days != null && !Number.isFinite(Number(days))) throw new Error('policy days must be a number'); // NaN would be stored as NULL = lifetime
+  if (days != null) expiryAt(now(), days);
   if ((kind === 'trial' || kind === 'subscription') && !(Number(days) > 0)) throw new Error(`a ${kind} policy needs --days`);
   // Fields left out keep the policy's current values, so an older client saving it doesn't reset them.
   const prev = getPolicy(product, name) || {};
@@ -720,7 +730,8 @@ function mintKey({ product = null, policy = null, plan = null, days, key = null,
   if (!EXPIRY_STARTS.has(start)) throw new Error('expiry start must be one of ' + [...EXPIRY_STARTS].join(', '));
   if (start === 'first_use' && d == null) throw new Error('expiry from first use needs days');
   const firstUse = start === 'first_use';
-  const expires = d == null || firstUse ? null : now() + Math.round(d * 86_400);
+  const end = d == null ? null : expiryAt(now(), d);
+  const expires = firstUse ? null : end;
   const k = key || genKeyString(p.key_prefix);
   q(`INSERT INTO keys (key, product, plan, created, expires, hwid_locked, max_machines, note,
                                 policy, kind, features, max_concurrent, offline_days, email,
@@ -779,9 +790,12 @@ function extendExpiry(key, days) {
   const row = getKey(key);
   if (!row) return 0;
   // Clock not started yet: lengthen what it will get at first use instead.
-  if (row.pending_days != null) return q('UPDATE keys SET pending_days = MAX(1, pending_days + ?) WHERE key = ?').run(days, key).changes;
+  if (row.pending_days != null) {
+    expiryAt(now(), row.pending_days + Number(days));
+    return q('UPDATE keys SET pending_days = MAX(1, pending_days + ?) WHERE key = ?').run(days, key).changes;
+  }
   const base = (row.expires && row.expires > now()) ? row.expires : now();
-  return q('UPDATE keys SET expires = ? WHERE key = ?').run(base + Math.round(days * 86_400), key).changes;
+  return q('UPDATE keys SET expires = ? WHERE key = ?').run(expiryAt(base, days), key).changes;
 }
 function makeLifetime(key) { return q('UPDATE keys SET expires = NULL, pending_days = NULL WHERE key = ?').run(key).changes; }
 function setMaxIps(key, n) { return q('UPDATE keys SET max_ips = ? WHERE key = ?').run(count(n), key).changes; }
@@ -1070,7 +1084,7 @@ module.exports = {
   createSession, consumeSession, sweepSessions, forgetOldIps,
   getKey, seatLimit, machinesOf, setMaxIps, setMetadata, metaOf, parseMetadata, purgeExpiredKeys,
   blockAdd, blockRemove, listBlocks, blocked, ipKey, startKeyClock, evaluateKey, heartbeatCheck, deactivate, activeWindowSec,
-  count, createPolicy, getPolicy, listPolicies, deletePolicy, keyKind, keyStatus, parseFeatures, setFeatures, setMaxConcurrent,
+  count, expiryAt, createPolicy, getPolicy, listPolicies, deletePolicy, keyKind, keyStatus, parseFeatures, setFeatures, setMaxConcurrent,
   usersPerDay, startTrial, findKeyBy, setBilling, setExpires, firstTimeEvent, forgetEvent, rememberPeriodEnd, periodEndOf,
   mintKey, setBanned, transaction, resetHwid, releaseMachine, setMaxMachines, deleteKey, listKeys, recentLogs, log,
   extendExpiry, makeLifetime, setPlan, setNote, loginsPerDay, requestsPerDay, topFailingKeys, checksByHourOfWeek,
