@@ -391,10 +391,11 @@ function rawMachineId() {
   const run = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, windowsHide: true });
   try {
     if (process.platform === 'win32') {
-      const m = /MachineGuid\s+REG_SZ\s+(\S+)/i.exec(run('reg', ['query', String.raw`HKLM\SOFTWARE\Microsoft\Cryptography`, '/v', 'MachineGuid', '/reg:64']));
+      // Full path: a bare "reg" would run a reg.exe lying in the current folder.
+      const m = /MachineGuid\s+REG_SZ\s+(\S+)/i.exec(run(`${process.env.SystemRoot || String.raw`C:\Windows`}\\System32\\reg.exe`, ['query', String.raw`HKLM\SOFTWARE\Microsoft\Cryptography`, '/v', 'MachineGuid', '/reg:64']));
       if (m) return m[1];
     } else if (process.platform === 'darwin') {
-      const m = /"IOPlatformUUID"\s*=\s*"([^"]+)"/.exec(run('ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice']));
+      const m = /"IOPlatformUUID"\s*=\s*"([^"]+)"/.exec(run('/usr/sbin/ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice']));
       if (m) return m[1];
     } else {
       for (const f of ['/etc/machine-id', '/var/lib/dbus/machine-id']) {

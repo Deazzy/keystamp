@@ -389,12 +389,13 @@ func rawMachineID() string {
 	switch runtime.GOOS {
 	case "windows":
 		m := regexp.MustCompile(`(?i)MachineGuid\s+REG_SZ\s+(\S+)`).FindStringSubmatch(
-			run("reg", "query", `HKLM\SOFTWARE\Microsoft\Cryptography`, "/v", "MachineGuid", "/reg:64"))
+			// Full path: a bare "reg" could pick up a reg.exe lying in the current folder.
+			run(filepath.Join(os.Getenv("SystemRoot"), "System32", "reg.exe"), "query", `HKLM\SOFTWARE\Microsoft\Cryptography`, "/v", "MachineGuid", "/reg:64"))
 		if m != nil {
 			return m[1]
 		}
 	case "darwin":
-		m := regexp.MustCompile(`"IOPlatformUUID"\s*=\s*"([^"]+)"`).FindStringSubmatch(run("ioreg", "-rd1", "-c", "IOPlatformExpertDevice"))
+		m := regexp.MustCompile(`"IOPlatformUUID"\s*=\s*"([^"]+)"`).FindStringSubmatch(run("/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"))
 		if m != nil {
 			return m[1]
 		}

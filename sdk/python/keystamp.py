@@ -382,14 +382,16 @@ def _raw_machine_id():
     try:
         system = platform.system()
         if system == "Windows":
-            out = subprocess.run(["reg", "query", r"HKLM\SOFTWARE\Microsoft\Cryptography", "/v", "MachineGuid", "/reg:64"],
+            # Full path: a bare "reg" would run a reg.exe lying in the current folder.
+            reg = os.environ.get("SystemRoot", r"C:\Windows") + r"\System32\reg.exe"
+            out = subprocess.run([reg, "query", r"HKLM\SOFTWARE\Microsoft\Cryptography", "/v", "MachineGuid", "/reg:64"],
                                  capture_output=True, text=True, timeout=5,
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
             m = re.search(r"MachineGuid\s+REG_SZ\s+(\S+)", out, re.I)
             if m:
                 return m.group(1)
         elif system == "Darwin":
-            out = subprocess.run(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], capture_output=True, text=True, timeout=5).stdout
+            out = subprocess.run(["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], capture_output=True, text=True, timeout=5).stdout
             m = re.search(r'"IOPlatformUUID"\s*=\s*"([^"]+)"', out)
             if m:
                 return m.group(1)

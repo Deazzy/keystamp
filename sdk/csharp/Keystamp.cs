@@ -535,7 +535,8 @@ namespace Keystamp
         {
             if (IsWindows)
             {
-                var m = Regex.Match(Run("reg", @"query HKLM\SOFTWARE\Microsoft\Cryptography /v MachineGuid /reg:64"), @"MachineGuid\s+REG_SZ\s+(\S+)", RegexOptions.IgnoreCase);
+                // Full path: a bare "reg" could run a reg.exe lying in the current folder.
+                var m = Regex.Match(Run(Path.Combine(Environment.SystemDirectory, "reg.exe"), @"query HKLM\SOFTWARE\Microsoft\Cryptography /v MachineGuid /reg:64"), @"MachineGuid\s+REG_SZ\s+(\S+)", RegexOptions.IgnoreCase);
                 return m.Success ? m.Groups[1].Value : null;
             }
             if (IsMac)
