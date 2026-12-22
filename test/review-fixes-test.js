@@ -205,6 +205,22 @@ async function audit() {
   const plainKey = await api('products/rev/keys', {});
   check('admin API: a key without limits still gets one machine', plainKey.code === 201 && plainKey.body.max_machines === 1);
   check('admin API: an endless offline file is refused', (await api(`keys/${plainKey.body.key}/offline`, { hwid: 'X', days: 1e11 })).code === 400);
+  // Every offline_days a plan can hold gets a signed answer; the file ends by the year 9999.
+  const kc = require('../src/crypto');
+  const LAST = 253_402_300_799, edge = Math.floor((LAST - db.now()) / DAY); // the last whole day that fits
+  for (const offlineDays of [0, 1, 36_500, 36_501, edge, edge + 1, 9_999_999, 999_999_999]) {
+    db.createPolicy('rev', { name: 'off', offlineDays });
+    const key = db.mintKey({ product: 'rev', policy: 'off' }).key;
+    const r = await fetch(`http://127.0.0.1:${server.address().port}/v1/products/rev/offline`, { method: 'POST', body: JSON.stringify({ key, hwid: 'PC', nonce: 'n' }) });
+    const env = await r.json();
+    const d = env.sig && kc.verify(p, env.data, env.sig) ? JSON.parse(env.data) : {};
+    const want = Math.min(db.now() + offlineDays * DAY, LAST);
+    check(`offline_days ${offlineDays}: signed answer, file ends in time`, r.status === 200 && (offlineDays ? d.t === 'offline' && d.valid_until === want : d.reason === 'offline_not_allowed'));
+    if (offlineDays) check(`offline_days ${offlineDays}: the admin API can issue it too`, (await api(`keys/${key}/offline`, { hwid: 'PC' })).code === 200);
+  }
+  const typed = db.mintKey({ product: 'rev', offlineDays: 30 });
+  check('offline: days typed by an admin are still refused outside the range',
+    (await api(`keys/${typed.key}/offline`, { hwid: 'PC', days: 36_501 })).code === 400 && throws(() => offline.issue(p, typed, 'PC', edge + 1)) && !throws(() => offline.issue(p, typed, 'PC', edge)));
   server.close(); server.closeAllConnections();
 
   // A file issued by an admin (CLI, panel, API) holds the seat like one the app asked for.

@@ -403,7 +403,7 @@ async function handleAdmin(req, res, ip, parts) {
     if (req.method === 'POST' && c === 'offline') {
       if (!body.hwid) return plainError(res, 400, 'hwid required');
       const days = body.days == null ? (row.offline_days || 30) : Number(body.days);
-      if (!(days > 0 && days <= 36_500)) return plainError(res, 400, 'days must be a positive number, up to 36500');
+      if (!(days > 0 && (body.days == null || days <= 36_500))) return plainError(res, 400, 'days must be a positive number, up to 36500');
       const { file } = offline.issue(db.getProduct(row.product), row, String(body.hwid), days);
       db.log('offline_issue', { key, hwid: String(body.hwid), detail: by, product: row.product });
       res.writeHead(200, { 'content-type': 'application/json' });

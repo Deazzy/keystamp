@@ -12,7 +12,9 @@ const cfg = require('./config');
 function issue(product, row, hwid, days) {
   row = db.startKeyClock(row); // a first-use key starts its clock here too, so the file can't outlive it
   const issued = db.now();
-  let validUntil = db.expiryAt(issued, days);
+  // The key's own offline_days is capped, so a customer always gets a file. Days typed by an admin
+  // are refused when out of range.
+  let validUntil = days === row.offline_days ? Math.min(issued + Math.round(days * 86_400), db.MAX_EXPIRY) : db.expiryAt(issued, days);
   if (row.expires != null) validUntil = Math.min(validUntil, row.expires);
   const data = JSON.stringify({
     v: cfg.proto,
