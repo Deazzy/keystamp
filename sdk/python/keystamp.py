@@ -531,8 +531,9 @@ class Keystamp:
             if e.is_refusal and self.saved_key == key:
                 self._save({"key": key})
             raise
-        self._save({"key": key, "envelope": d["_envelope"]})
-        return self._use(License(key, d))
+        with self._lock:  # one step, so a background check of the old key can't land in between
+            self._save({"key": key, "envelope": d["_envelope"]})
+            return self._use(License(key, d))
 
     def check(self, key=None):
         """Re-check the saved key. Offline, the signed cache is accepted for offline_grace_days."""

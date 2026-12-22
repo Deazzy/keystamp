@@ -568,7 +568,7 @@ public:
         if (!ok) throw LicenseError(lic["reason"].str().empty() ? "refused" : lic["reason"].str());
         if (lic["hwid"].str() != machineId) throw LicenseError("replay", "license reply is for another machine");
         License l = License::from(lic);
-        l.key = key; l.envData = lastData_; l.envSig = lastSig_;
+        l.key = key; l.envData = lic["__data"].str(); l.envSig = lic["__sig"].str();
         return l;
     }
 
@@ -600,7 +600,6 @@ public:
 private:
     std::vector<unsigned char> pub_;
     std::string base_;
-    std::string lastData_, lastSig_;
 
     HttpResponse post(const std::string& path, const std::vector<std::pair<std::string, std::string>>& body) {
         if (!transport) throw LicenseError("offline", "no transport set (KEYSTAMP_NO_CURL is defined)");
@@ -624,7 +623,10 @@ private:
         try { msg = json::parse(data); } catch (...) { throw LicenseError("bad_response", "bad signed data"); }
         if (msg["t"].str() != expectType || msg["product"].str() != product)
             throw LicenseError("bad_response", "reply is for a different request");
-        lastData_ = data; lastSig_ = sig;
+        // The signed original, for the cache. Kept in the reply, not in the client: a background check
+        // and a call from the app can be in here at the same time.
+        msg.o["__data"].type = msg.o["__sig"].type = json::Value::String;
+        msg.o["__data"].s = data; msg.o["__sig"].s = sig;
         return msg;
     }
 
@@ -686,11 +688,10 @@ public:
         License l;
         try { l = client.activate(key, mid_); }
         catch (const LicenseError& e) {
-            if (e.isRefusal() && savedKey() == key) save(key, "", "");
+            if (e.isRefusal() && savedKey() == key) { std::lock_guard<std::mutex> g(mu_); save(key, "", ""); }
             throw;
         }
-        save(key, l.envData, l.envSig);
-        return use(l);
+        return use(l, true);
     }
 
     // Re-check the saved key. Offline, the signed cache is accepted for offlineGraceDays.
@@ -700,7 +701,7 @@ public:
         try { return activate(key); }
         catch (const LicenseError& e) {
             if (e.isRefusal()) throw;
-            return use(fromCache(key));
+            return use(fromCache(key), false);
         }
     }
 
@@ -711,7 +712,7 @@ public:
     void deactivate() {
         auto key = savedKey();
         stop();
-        struct Reset { Keystamp* k; ~Reset() { k->save("", "", ""); std::lock_guard<std::mutex> g(k->mu_); k->lic_ = License(); } } reset{this};
+        struct Reset { Keystamp* k; ~Reset() { std::lock_guard<std::mutex> g(k->mu_); k->save("", "", ""); k->lic_ = License(); } } reset{this};
         if (!key.empty()) client.deactivate(key, mid_);
     }
 
@@ -729,10 +730,14 @@ public:
         {
             std::lock_guard<std::mutex> g(mu_);
             stopping_ = true;
+            gen_++;
+            if (thread_.get_id() == std::this_thread::get_id()) return;  // from a callback: the loop ends after it
+            joining_ = true;
         }
         cv_.notify_all();
-        if (thread_.joinable() && thread_.get_id() != std::this_thread::get_id()) thread_.join();
-        stopping_ = false;
+        if (thread_.joinable()) thread_.join();
+        std::lock_guard<std::mutex> g(mu_);
+        stopping_ = joining_ = false;
     }
 
 private:
@@ -743,79 +748,84 @@ private:
     mutable std::mutex mu_;
     std::condition_variable cv_;
     std::thread thread_;
-    bool stopping_ = false;
+    // Everything below is guarded by mu_, and so is writing the cache file.
+    bool stopping_ = false, joining_ = false, running_ = false;
+    // Changes on every stop() and every new license. A background check that started under an older
+    // value drops its result instead of saving it or reinstating the license.
+    unsigned long long gen_ = 0;
     std::atomic<bool> revoked_{false};
-    std::atomic<bool> running_{false};
     License lic_;
     LicenseError revokedErr_{"none", "not revoked"};
 
-    License use(const License& l) {
-        {
-            std::lock_guard<std::mutex> g(mu_);
-            lic_ = l;
-        }
+    License use(const License& l, bool store) {
+        std::lock_guard<std::mutex> g(mu_);
+        if (store) save(l.key, l.envData, l.envSig);
+        lic_ = l;
+        gen_++;
         revoked_ = false;
-        if (o_.heartbeat && !running_) {
-            if (thread_.joinable() && thread_.get_id() != std::this_thread::get_id()) thread_.join();
-            if (!thread_.joinable()) {
+        if (!joining_) {  // otherwise another thread is in stop(), and that wins
+            stopping_ = false;
+            if (o_.heartbeat && !running_) {
+                if (thread_.joinable()) thread_.join();  // already past its last use of mu_
                 running_ = true;
-                thread_ = std::thread([this] { loop(); running_ = false; });
+                thread_ = std::thread([this] { loop(); });
             }
         }
+        cv_.notify_all();
         return l;
     }
 
+    // Runs until stop(), or until there is no license left to check. Clearing running_ under the same
+    // lock as that decision means use() either sees a loop that will pick up its license, or starts one.
     void loop() {
-        for (;;) {
-            int sec;
-            {
-                std::lock_guard<std::mutex> g(mu_);
-                if (lic_.key.empty()) return;
-                sec = lic_.offline ? std::min(lic_.heartbeatSec, 60) : lic_.heartbeatSec;
-            }
-            {
-                std::unique_lock<std::mutex> lk(mu_);
-                if (cv_.wait_for(lk, std::chrono::seconds(sec), [this] { return stopping_; })) return;
-            }
-            if (!tick()) return;
+        std::unique_lock<std::mutex> lk(mu_);
+        while (!stopping_ && !lic_.key.empty()) {
+            const License cur = lic_;
+            const auto gen = gen_;
+            const int sec = cur.offline ? std::min(cur.heartbeatSec, 60) : cur.heartbeatSec;
+            if (cv_.wait_for(lk, std::chrono::seconds(sec), [&] { return stopping_ || gen != gen_; })) continue;
+            lk.unlock();
+            tick(cur, gen);
+            lk.lock();
         }
+        running_ = false;
     }
 
-    // Returns false when the license is gone and the loop should end.
-    bool tick() {
-        License cur = license();
+    void tick(const License& cur, unsigned long long gen) {
         long long cachedTs = 0;
         auto c = load();
         if (!c.data.empty()) { try { cachedTs = json::parse(c.data)["ts"].num(); } catch (...) {} }
+        const bool full = cur.offline || detail::now() - cachedTs > 86400;
+        License next;
+        LicenseError err("none");
+        bool failed = false, gone = false;
         try {
-            License next;
-            if (cur.offline || detail::now() - cachedTs > 86400) {
+            if (full) {
                 next = client.activate(cur.key, mid_);
-                save(cur.key, next.envData, next.envSig);
             } else {
                 auto hb = client.heartbeat(cur.key, mid_);
                 next = cur;
                 next.plan = hb.plan; next.kind = hb.kind; next.features = hb.features; next.expires = hb.expires; next.secret = hb.secret;
             }
-            next.key = cur.key; next.offline = false; next.offlineUntil = 0;
-            bool changed = cur.offline || next.plan != cur.plan || next.features != cur.features;
-            { std::lock_guard<std::mutex> g(mu_); lic_ = next; }
-            if (changed && o_.onChange) o_.onChange(next);
-            return true;
-        } catch (const LicenseError& e) {
-            if (e.isRefusal()) { save(cur.key, "", ""); revoke(e); return false; }
-            try {
-                auto cached = fromCache(cur.key);
-                if (!cur.offline) { std::lock_guard<std::mutex> g(mu_); lic_ = cached; }
-                return true;
-            } catch (const LicenseError& ge) { revoke(ge); return false; }
+        } catch (const LicenseError& e) { failed = true; err = e; }
+        bool changed = !failed && (cur.offline || next.plan != cur.plan || next.features != cur.features);
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            if (gen != gen_) return;  // stopped, signed out or given a new key while we waited on the server
+            if (!failed) {
+                if (full) save(cur.key, next.envData, next.envSig);
+                lic_ = next;
+            } else if (err.isRefusal()) {
+                save(cur.key, "", "");
+                gone = true;
+            } else {
+                try { auto cached = fromCache(cur.key); if (!cur.offline) lic_ = cached; }
+                catch (const LicenseError& e) { gone = true; err = e; }
+            }
+            if (gone) { lic_ = License(); revokedErr_ = err; revoked_ = true; }
         }
-    }
-
-    void revoke(const LicenseError& e) {
-        { std::lock_guard<std::mutex> g(mu_); lic_ = License(); revokedErr_ = e; }
-        revoked_ = true;
-        if (o_.onRevoked) o_.onRevoked(e);
+        if (gone && o_.onRevoked) o_.onRevoked(err);
+        if (changed && o_.onChange) o_.onChange(next);
     }
 
     License fromCache(const std::string& key) const {

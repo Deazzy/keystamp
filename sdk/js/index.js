@@ -346,15 +346,18 @@ class LicenseClient {
     const tick = async () => {
       try {
         const r = await this.heartbeat(key, machineId);
+        if (this._hb !== timer) return; // stopped or replaced while we waited on the server
         missed = 0;
         onOk(r);
       } catch (e) {
+        if (this._hb !== timer) return;
         const definite = e instanceof LicenseError && e.isRefusal;
         if (definite) { this.stopHeartbeat(); return onRevoked(e); }
         if (++missed >= maxMissed) { this.stopHeartbeat(); return onRevoked(new LicenseError('offline', 'license server unreachable')); }
       }
     };
-    this._hb = setInterval(tick, intervalSec * 1000);
+    const timer = setInterval(tick, intervalSec * 1000);
+    this._hb = timer;
     if (this._hb.unref) this._hb.unref();
     return this._hb;
   }
@@ -569,6 +572,7 @@ class Keystamp extends require('node:events').EventEmitter {
     if (!cur || gen !== this._gen) return;
     const cachedTs = this._cachedTs();
     const now = Math.floor(Date.now() / 1000);
+    let event = null; // told to the app last, so its listener can call stop() or throw without undoing our work
     try {
       let next;
       if (cur.offline || now - cachedTs > DAY) {
@@ -584,7 +588,7 @@ class Keystamp extends require('node:events').EventEmitter {
       }
       const changed = cur.offline || next.plan !== cur.plan || String(next.features) !== String(cur.features);
       this.license = next;
-      if (changed) this.emit('change', next);
+      if (changed) event = ['change', next];
     } catch (e) {
       if (gen !== this._gen) return; // signed out or restarted while we were waiting
       if (e instanceof LicenseError && e.isRefusal) {
@@ -595,13 +599,14 @@ class Keystamp extends require('node:events').EventEmitter {
       // Can't reach the server: keep running while the offline grace lasts.
       try {
         const cached = this._fromCache(cur.key);
-        if (!cur.offline) { this.license = cached; this.emit('offline', cached); }
+        if (!cur.offline) { this.license = cached; event = ['offline', cached]; }
       } catch (ge) {
         this.license = null;
         return this.emit('revoked', ge);
       }
     }
     this._schedule();
+    if (event) this.emit(...event);
   }
 
   // Age of the cached signed reply. The cache file is the user's to edit, so anything odd counts
