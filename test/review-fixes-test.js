@@ -239,6 +239,15 @@ async function audit() {
   const far = db.mintKey({ product: 'rev', days: 36_500 }).key;
   check('expiry: 100 years and a normal extension still work', ops.perform('extend', far, { days: 30 }).expires === db.now() + 36_530 * DAY);
 
+  // The README's copy-paste check runs on whatever a stranger posts to the customer's server.
+  const readme = fs.readFileSync(require('node:path').join(__dirname, '..', 'README.md'), 'utf8');
+  const code = /function verify\(rawBody[\s\S]*?\n}\n/.exec(readme)[0];
+  const verify = new Function('crypto', `${code} return verify;`)(require('node:crypto'));
+  const at = Math.floor(Date.now() / 1000), sig = (when) => `t=${when},v1=${webhooks.sign('s', when, '{}')}`;
+  check('README verify: a real signature passes', verify('{}', sig(at), 's') === true);
+  const forged = [undefined, '', 'x', `t=${at}`, `t=${at},v1=`, `t=${at},v1=${'\u00e9'.repeat(64)}`, `t=${at},v1=${'0'.repeat(64)}`, sig(at - 301), sig('NaN')];
+  check('README verify: bad, old or missing signatures return false and never throw', forged.every((h) => { try { return verify('{}', h, 's') === false; } catch { return false; } }));
+
   for (const ip of ['64:ff9b:1::7f00:1', '2001:0:1::1']) check(`ssrf: ${ip} refused`, webhooks.isPrivateIp(ip));
   other.close();
 }
