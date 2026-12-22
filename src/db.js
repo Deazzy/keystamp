@@ -134,6 +134,7 @@ function migrate() {
   addColumnIfMissing('keys', 'subscription_ref', 'TEXT');  // e.g. Stripe subscription id
   addColumnIfMissing('keys', 'ban_source', 'TEXT');        // who banned it: 'admin', 'refund' or 'dispute' (NULL on old rows = admin)
   addColumnIfMissing('machines', 'offline_until', 'INTEGER'); // latest valid_until of an offline file issued to this machine
+  addColumnIfMissing('machines', 'released_at', 'INTEGER');   // when it last gave its floating slot back (last_seen is NULL then)
   db.exec(`
     CREATE TABLE IF NOT EXISTS policies (
       product        TEXT    NOT NULL,
@@ -541,7 +542,7 @@ function evaluateKey(product, key, hwid, ip = null) {
 // limits. A machine holding an unexpired offline file is kept, since it may still be running.
 function dropTimedOut(row, t) {
   if (row.machine_timeout_days > 0) {
-    q('DELETE FROM machines WHERE key = ? AND COALESCE(last_seen, first_seen) < ? AND COALESCE(offline_until, 0) <= ?')
+    q('DELETE FROM machines WHERE key = ? AND COALESCE(last_seen, released_at, first_seen) < ? AND COALESCE(offline_until, 0) <= ?')
       .run(row.key, t - row.machine_timeout_days * 86_400, t);
   }
   if (row.ip_timeout_days > 0) q('DELETE FROM key_ips WHERE key = ? AND last_seen < ?').run(row.key, t - row.ip_timeout_days * 86_400);
@@ -624,7 +625,7 @@ function deactivateNow(product, key, hwid, via) {
   const d = rules.decideDeactivate({ row, productId: product.id, known, releasesLast30d, offlineActive });
   if (!d.ok) return d;
   if (d.released === 'running_slot') {
-    q('UPDATE machines SET last_seen = NULL WHERE key = ? AND hwid = ?').run(key, hwid);
+    q('UPDATE machines SET last_seen = NULL, released_at = ? WHERE key = ? AND hwid = ?').run(now(), key, hwid);
   } else {
     releaseMachine(key, hwid);
     q('INSERT INTO releases (key, ts) VALUES (?, ?)').run(key, now());
