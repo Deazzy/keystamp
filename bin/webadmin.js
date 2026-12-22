@@ -366,7 +366,7 @@ async function api(req, res, pathname, query, ip) {
     if (pathname === '/admin/api/mint') {
       const row = body.policy
         ? ops.mint({ product: body.product || null, policy: String(body.policy), note: body.note || null, email: body.email || null }, { via: 'web' })
-        : ops.mint({ product: body.product || null, plan: body.plan || 'default', days: body.days ? Number(body.days) : null,
+        : ops.mint({ product: body.product || null, plan: body.plan || 'default', days: body.days === '' || body.days == null ? null : Number(body.days),
             hwidLocked: body.lock !== false, note: body.note || null, email: body.email || null, ...ops.limitOpts(body) }, { via: 'web' });
       return json(res, 200, { key: row.key, row: oneKey(row.key) });
     }
@@ -418,10 +418,18 @@ async function api(req, res, pathname, query, ip) {
         return json(res, 200, { ok: true });
       case '/admin/api/policy-save': {
         const product = String(body.product || '');
+        // 0 means unlimited, so a mistyped limit is refused instead of being read as 0.
+        const whole = (name, blank) => {
+          const v = body[name];
+          if (v == null || v === '') return blank;
+          if (!['number', 'string'].includes(typeof v) || !/^\d+$/.test(String(v).trim())) throw new Error(`policy ${name} must be a whole number, 0 or more`);
+          return Number(v);
+        };
+        for (const f of ['max_ips', 'ip_timeout_days', 'machine_timeout_days']) whole(f);
         const pol = db.createPolicy(product, {
           name: body.name, kind: body.kind, days: body.days === '' || body.days == null ? null : Number(body.days),
-          maxMachines: Number(body.maxMachines), maxConcurrent: Number(body.maxConcurrent) || 0,
-          features: body.features || [], offlineDays: Number(body.offlineDays) || 0, ...ops.limitOpts(body),
+          maxMachines: whole('maxMachines', 1), maxConcurrent: whole('maxConcurrent', 0),
+          features: body.features || [], offlineDays: whole('offlineDays', 0), ...ops.limitOpts(body),
         });
         db.log('admin_policy_save', { product, ip, detail: pol.name });
         return json(res, 200, { ok: true, policy: pol });

@@ -52,6 +52,14 @@ async function main() {
   check('a plan with a mistyped length is refused', (await req('/admin/api/policy-save', { method: 'POST', body: { product: 'photoflow', name: 'typo', kind: 'perpetual', days: '3O' } })).status === 400 && !db.getPolicy('photoflow', 'typo'));
   check('the panel never says "ago" twice', !/ago\([^)]*\) \+ ' ago/.test((await req('/assets/app.js')).text));
 
+  const zero = await req('/admin/api/mint', { method: 'POST', body: { product: 'photoflow', days: 0 } });
+  check('days: 0 never makes a lifetime key', zero.status === 400 || db.getKey(zero.data.key).expires != null);
+  const seatsOf = async (extra) => { const r = await req('/admin/api/policy-save', { method: 'POST', body: { product: 'photoflow', name: 'seats', kind: 'perpetual', ...extra } }); return r.status === 200 ? r.data.policy.max_machines : r.status; };
+  check('only an explicit 0 makes a plan unlimited', (await seatsOf({ maxMachines: 0 })) === 0 && (await seatsOf({})) === 1 && (await seatsOf({ maxMachines: '' })) === 1 && (await seatsOf({ maxMachines: '2' })) === 2);
+  for (const f of ['maxMachines', 'maxConcurrent', 'offlineDays', 'max_ips', 'ip_timeout_days', 'machine_timeout_days']) {
+    for (const v of ['1O', -1, 2.5, [], {}, true]) if ((await seatsOf({ [f]: v })) !== 400) check(`a plan with ${f} = ${JSON.stringify(v)} is refused`, false);
+  }
+
   // ---- bulk actions ---------------------------------------------------------------
   const ks = [1, 2, 3].map(() => db.mintKey({ product: 'photoflow', policy: 'pro', email: 'Ann@Example.com' }).key);
   const b1 = await req('/admin/api/bulk', { method: 'POST', body: { action: 'ban', keys: [...ks, 'NOPE-KEY'] } });
