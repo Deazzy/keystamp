@@ -878,8 +878,9 @@ function recentLogs(limit = 50, product = null) {
 function log(event, { key = null, hwid = null, ip = null, detail = null, product = null } = {}) {
   const who = require('./actor').getStore();
   if (who) detail = (detail ? detail + ' ' : '') + `by=${who}`;
+  // Anyone can send any text as a key, so only the start of an oversized one is kept.
   q('INSERT INTO logs (ts, event, key, hwid, ip, detail, product) VALUES (?,?,?,?,?,?,?)')
-    .run(now(), event, key, hwid, ip, detail, product);
+    .run(now(), event, key && String(key).slice(0, 256), hwid, ip, detail, product);
 }
 
 // ---- settings you can change from the web panel ------------------------------------------

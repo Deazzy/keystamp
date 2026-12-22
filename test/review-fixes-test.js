@@ -186,6 +186,11 @@ async function audit() {
   });
   fs.createReadStream = realOpen;
   check('download: a cancelled download closes its file', !!file && file.destroyed);
+
+  // A junk key from a stranger is logged, but not all 8 KB of it.
+  await fetch(`http://127.0.0.1:${server.address().port}/v1/products/rev/heartbeat`, { method: 'POST', body: JSON.stringify({ key: 'J'.repeat(8000), hwid: 'H', nonce: 'n' }) });
+  check('log: an oversized key is shortened', db.recentLogs(1)[0].key.length === 256);
+  server.close(); server.closeAllConnections();
   other.close();
 }
 main().catch((e) => { console.error(e); process.exit(1); });
