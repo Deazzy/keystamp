@@ -167,6 +167,25 @@ async function audit() {
   for (let i = 1; i <= 50; i++) rateLimited(`2001:db8:8:8::${i.toString(16)}`);
   check('rate limit: one /64 is one visitor', [...rateHits.keys()].filter((x) => x.startsWith('2001:db8:8:8:')).length === 1);
   rateHits.clear();
+
+  // A download the customer cancels must not leave the file open.
+  await releases.add({ product: 'rev', version: '3.0.0', name: 'big.zip' }, Readable.from([Buffer.alloc(8 << 20)]));
+  releases.setPublished('rev', 'stable', '3.0.0', true);
+  const kd = db.mintKey({ product: 'rev' }).key;
+  db.evaluateKey(p, kd, 'DL');
+  await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
+  const realOpen = fs.createReadStream;
+  let file;
+  fs.createReadStream = (...a) => (file = realOpen(...a));
+  await new Promise((resolve) => {
+    const rq = http.request({ port: server.address().port, host: '127.0.0.1', method: 'POST', path: '/v1/products/rev/download' }, (r) => {
+      r.once('data', () => { r.destroy(); setTimeout(resolve, 300); });
+    });
+    rq.on('error', () => {});
+    rq.end(JSON.stringify({ key: kd, hwid: 'DL' }));
+  });
+  fs.createReadStream = realOpen;
+  check('download: a cancelled download closes its file', !!file && file.destroyed);
   other.close();
 }
 main().catch((e) => { console.error(e); process.exit(1); });

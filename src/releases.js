@@ -190,7 +190,9 @@ async function download({ res, ip, product }, { body, key, hwid }) {
     'content-type': 'application/octet-stream', 'content-length': st.size, 'x-content-type-options': 'nosniff',
     'content-disposition': `attachment; filename="${displayName(r.file_name, 'download')}"`, 'x-sha256': r.file_sha256,
   });
-  fs.createReadStream(filePath(r)).on('error', () => res.destroy()).pipe(res);
+  const file = fs.createReadStream(filePath(r)).on('error', () => res.destroy());
+  res.on('close', () => file.destroy()); // pipe() leaves the file open when the customer cancels
+  file.pipe(res);
 }
 
 // ---- web panel -----------------------------------------------------------------------------
