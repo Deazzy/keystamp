@@ -8,7 +8,7 @@
 //     server-side only as a SHA-256 hash. 30 min idle timeout, 12 h absolute limit.
 //   - Every state-changing request needs the session's CSRF token in X-CSRF-Token and, when the
 //     browser sends one, an Origin that matches the Host.
-//   - Failed sign-ins are throttled per address (5 tries, then a lockout that doubles each time)
+//   - Failed sign-ins are throttled per address (IPv6: per /64; 5 tries, then a lockout that doubles each time)
 //     and globally (40 failures in 15 min pauses all sign-ins for 15 min).
 //
 // Credentials are kept in keys/webadmin_auth.json (mode 0600). Locked out or lost your 2FA device?
@@ -19,6 +19,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const cfg = require('./config');
+const { ipKey } = require('./db');
 
 const IDLE_MS = 30 * 60 * 1000;
 const ABSOLUTE_MS = 12 * 60 * 60 * 1000;
@@ -225,11 +226,16 @@ function originOk(req) {
 const WINDOW_MS = 15 * 60 * 1000;
 const PER_IP = 5;
 const GLOBAL = 40;
-const ipState = new Map(); // ip -> { fails: [ts], lockedUntil, lockouts }
+// One IPv6 visitor owns a whole /64, so counting full addresses would hand out a fresh limit for
+// each one. Tailscale is the exception: it gives each device one fixed address, and many devices
+// share a /64, so those are counted one by one. Loopback stays one address for everybody behind it.
+const visitor = (ip) => (/^fd7a:115c:a1e0:/i.test(ip) ? ip : ipKey(ip));
+const ipState = new Map(); // visitor -> { fails: [ts], lockedUntil, lockouts }
 let globalFails = [];
 let globalLockedUntil = 0;
 
 function throttleState(ip) {
+  ip = visitor(ip);
   const t = Date.now();
   const st = ipState.get(ip) || { fails: [], lockedUntil: 0, lockouts: 0 };
   st.fails = st.fails.filter((x) => t - x < WINDOW_MS);
@@ -241,9 +247,10 @@ function throttleState(ip) {
 // Password checks still running count against the limits too, so a burst of parallel requests
 // can't each test a password before the first failures are recorded. Every reserve() must be
 // paired with release() (use try/finally).
-const pending = new Map(); // ip -> number of checks in flight
+const pending = new Map(); // visitor -> number of checks in flight
 let pendingAll = 0;
 function reserve(ip) {
+  ip = visitor(ip);
   const st = ipState.get(ip) || { fails: [] };
   const mine = pending.get(ip) || 0;
   if (st.fails.length + mine >= PER_IP || globalFails.length + pendingAll >= GLOBAL) return false;
@@ -251,12 +258,14 @@ function reserve(ip) {
   return true;
 }
 function release(ip) {
+  ip = visitor(ip);
   const mine = pending.get(ip) || 0;
   if (mine <= 1) pending.delete(ip); else pending.set(ip, mine - 1);
   if (mine > 0) pendingAll -= 1;
 }
 // Returns true when this failure just triggered a lockout.
 function noteFail(ip) {
+  ip = visitor(ip);
   const t = Date.now();
   const st = ipState.get(ip) || { fails: [], lockedUntil: 0, lockouts: 0 };
   st.fails.push(t); globalFails.push(t);
@@ -271,8 +280,8 @@ function noteFail(ip) {
   ipState.set(ip, st);
   return locked;
 }
-function noteSuccess(ip) { ipState.delete(ip); }
-function failsLeft(ip) { const st = ipState.get(ip); return PER_IP - (st ? st.fails.length : 0); }
+function noteSuccess(ip) { ipState.delete(visitor(ip)); }
+function failsLeft(ip) { const st = ipState.get(visitor(ip)); return PER_IP - (st ? st.fails.length : 0); }
 
 // Two-step sign-in: password first, then a short-lived ticket for the 2FA code.
 const tickets = new Map();

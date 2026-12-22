@@ -168,6 +168,24 @@ async function main() {
   check('finished attempts give their slot back', auth.reserve('203.0.113.9'));
   auth.release('203.0.113.9');
 
+  // One IPv6 visitor owns a whole /64: every address in it shares one limit, the next /64 does not.
+  const v6 = (n) => n.toString(16).padStart(32, '0').match(/.{4}/g).join(':');
+  const home = 0x20010db8000000010000000000000001n;
+  for (let i = 0; i < 5; i++) auth.noteFail(v6(home + BigInt(i)));
+  const flips = [...Array.from({ length: 128 }).keys()].filter((b) => auth.throttleState(v6(home ^ (1n << BigInt(b)))).locked);
+  check('a lockout covers exactly the visitor\'s IPv6 /64', flips.length === 64 && flips.every((b) => b < 64) && auth.throttleState('2001:DB8:0:1::9').locked);
+  got = 0;
+  for (let i = 0; i < 8; i++) if (auth.reserve(v6(home + (1n << 64n) + BigInt(i)))) got++;
+  check('attempts in flight are capped per /64', got === 5);
+  for (let i = 0; i < got; i++) auth.release(v6(home + (1n << 64n) + BigInt(99 + i)));
+  check('and are given back from any address in it', auth.reserve(v6(home + (1n << 64n))));
+  auth.release(v6(home + (1n << 64n)));
+  for (let i = 0; i < 5; i++) auth.noteFail('fd7a:115c:a1e0:ab12::1');
+  check('one tailnet device does not lock out another', auth.throttleState('fd7a:115c:a1e0:ab12::1').locked && !auth.throttleState('fd7a:115c:a1e0:ab12::2').locked);
+  auth.noteSuccess('fd7a:115c:a1e0:ab12::1');
+  check('that lockout leaves loopback alone', !auth.throttleState('::1').locked && !auth.throttleState('127.0.0.1').locked);
+  auth.noteSuccess(v6(home + 77n));
+
   // A password-stage ticket proved the OLD password; after a change it must not finish a sign-in.
   const pw3 = await req('/admin/api/auth/login', { method: 'POST', body: { password: PW } });
   check('a fresh ticket is issued before the change', pw3.data.step === 'totp' && typeof pw3.data.ticket === 'string');
