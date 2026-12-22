@@ -147,6 +147,18 @@ async function audit() {
     }
   }
   check(`two processes: no operation fails when the web admin writes at the same moment (${points} points, ${broke} failed)`, points > 30 && broke === 0);
+
+  // The once-a-minute cleanup runs in a timer: an exception there would end the whole server.
+  const realInterval = global.setInterval;
+  let tick;
+  global.setInterval = (fn, ms) => { if (ms === 60_000) tick = fn; return realInterval(fn, ms); };
+  const { server, rateLimited, rateHits } = require('../src/server');
+  global.setInterval = realInterval;
+  db.open().pragma('busy_timeout = 0');
+  other.exec('BEGIN IMMEDIATE');
+  check('cleanup: a locked database does not crash the server', !throws(tick));
+  other.exec('ROLLBACK');
+  db.open().pragma('busy_timeout = 5000');
   other.close();
 }
 main().catch((e) => { console.error(e); process.exit(1); });

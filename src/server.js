@@ -115,9 +115,11 @@ setInterval(() => {
     if (keep.length) hits.set(ip, keep); else hits.delete(ip);
   }
   for (const [ip, arr] of adminFails) if (!arr.some((x) => t - x < 60_000)) adminFails.delete(ip);
-  db.sweepSessions();
   webhooks.deliverDue().catch(() => {});
-  webhooks.prune();
+  // An exception in a timer ends the process. A busy or full database gets another try in a minute.
+  for (const job of [db.sweepSessions, webhooks.prune]) {
+    try { job(); } catch (e) { console.error('[cleanup]', e && e.message); }
+  }
   addon.emit('sweep', { n: ++sweeps });
 }, 60 * 1000).unref();
 
