@@ -29,7 +29,11 @@ function authFile() { return path.join(cfg.keysDir, 'webadmin_auth.json'); }
 
 // ---- credential store ------------------------------------------------------
 function loadStore() {
-  try { return JSON.parse(fs.readFileSync(authFile(), 'utf8')); } catch { return {}; }
+  let text;
+  // Only a missing file means "not set up yet". Any other error is thrown, so a file that can't be
+  // read never looks like "no password and no 2FA".
+  try { text = fs.readFileSync(authFile(), 'utf8'); } catch (e) { if (e.code === 'ENOENT') return {}; throw e; }
+  return JSON.parse(text);
 }
 function saveStore(s) {
   fs.mkdirSync(cfg.keysDir, { recursive: true });
@@ -297,7 +301,8 @@ function dropTicket(t) { if (t && typeof t.id === 'string') tickets.delete(t.id)
 // held by a panel that is still running.
 const newEpoch = () => crypto.randomBytes(12).toString('base64url');
 function resetTwoFactor() { const s = loadStore(); const had = !!s.totp; delete s.totp; s.sessionEpoch = newEpoch(); saveStore(s); return had; }
-function resetPassword() { const s = loadStore(); delete s.password; delete s.totp; s.sessionEpoch = newEpoch(); saveStore(s); tickets.clear(); }
+// Starts over from an empty record if the file is damaged: this is the way back in.
+function resetPassword() { let s = {}; try { s = loadStore(); } catch { /* damaged */ } delete s.password; delete s.totp; s.sessionEpoch = newEpoch(); saveStore(s); tickets.clear(); }
 
 module.exports = {
   IDLE_MS, ABSOLUTE_MS, MIN_PASSWORD, authFile,

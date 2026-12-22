@@ -181,6 +181,19 @@ async function main() {
   check('password change signs out other sessions', (await req('/admin/api/overview', { cookie: c2 })).status === 401);
   check('and keeps the current one', (await req('/admin/api/overview', { cookie })).status === 200);
 
+  // A sign-in file that exists but can't be read must not look like "no password, no 2FA".
+  const authFs = require('node:fs'), goodStore = authFs.readFileSync(auth.authFile());
+  authFs.writeFileSync(auth.authFile(), '{"password":');
+  console.error = () => {};
+  const closed = await req('/admin/api/session');
+  const reSetup = await req('/admin/api/auth/setup', { method: 'POST', body: { token: 'test-admin-token-xyz', password: PW } });
+  console.error = realError;
+  check('a damaged sign-in file does not reopen setup', closed.status === 500 && reSetup.status === 500 && !reSetup.setCookie);
+  let threw = false; try { auth.totpEnabled(); } catch { threw = true; }
+  check('a damaged sign-in file never reads as "2FA off"', threw);
+  authFs.writeFileSync(auth.authFile(), goodStore);
+  check('the session works again once the file is back', (await req('/admin/api/overview', { cookie })).status === 200);
+
   // idle timeout: background polls don't keep a session alive
   const sess = auth.getSession(decodeURIComponent(cookie.split('=')[1]), { touch: false });
   sess.seen -= auth.IDLE_MS + 1000;
@@ -193,6 +206,10 @@ async function main() {
   check('sessions made after a reset work', !!auth.getSession(live2.id));
   auth.resetPassword();
   check('CLI password reset ends live web admin sessions', auth.getSession(live2.id) === null);
+
+  require('node:fs').writeFileSync(auth.authFile(), 'not json');
+  auth.resetPassword();
+  check('CLI password reset also recovers a damaged file', auth.isSetUp() === false && !!auth.loadStore().sessionEpoch);
 
   server.close();
   db.close();
