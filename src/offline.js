@@ -29,6 +29,7 @@ function issue(product, row, hwid, days) {
     valid_until: validUntil,
   });
   const sig = kc.sign(product, data).toString('base64');
+  db.noteOfflineIssue(row.key, hwid, validUntil); // here, so files made by an admin hold the seat too
   return { file: JSON.stringify({ format: 'keystamp-license-v1', data, sig }, null, 2) + '\n', validUntil };
 }
 

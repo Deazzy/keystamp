@@ -191,6 +191,12 @@ async function audit() {
   await fetch(`http://127.0.0.1:${server.address().port}/v1/products/rev/heartbeat`, { method: 'POST', body: JSON.stringify({ key: 'J'.repeat(8000), hwid: 'H', nonce: 'n' }) });
   check('log: an oversized key is shortened', db.recentLogs(1)[0].key.length === 256);
   server.close(); server.closeAllConnections();
+
+  // A file issued by an admin (CLI, panel, API) holds the seat like one the app asked for.
+  const ko = db.mintKey({ product: 'rev', maxMachines: 1 }).key;
+  db.evaluateKey(p, ko, 'PC');
+  offline.issue(p, db.getKey(ko), 'PC', 30);
+  check('offline: the app cannot give back a seat whose admin-issued file still works', db.deactivate(p, ko, 'PC').reason === 'offline_active');
   other.close();
 }
 main().catch((e) => { console.error(e); process.exit(1); });
