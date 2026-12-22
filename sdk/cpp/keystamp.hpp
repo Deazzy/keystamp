@@ -262,12 +262,13 @@ namespace detail {
 inline std::vector<unsigned char> b64decode(const std::string& in) {
     static const std::string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::vector<unsigned char> out;
-    int val = 0, bits = -8;
+    unsigned val = 0;  // unsigned: only the low bits matter, and overflow must be harmless
+    int bits = -8;
     for (char c : in) {
         if (c == '=') break;
         auto p = chars.find(c);
         if (p == std::string::npos) throw LicenseError("bad_response", "bad base64");
-        val = (val << 6) + (int)p; bits += 6;
+        val = (val << 6) + (unsigned)p; bits += 6;
         if (bits >= 0) { out.push_back((unsigned char)((val >> bits) & 0xFF)); bits -= 8; }
     }
     return out;
@@ -276,7 +277,8 @@ inline std::vector<unsigned char> b64decode(const std::string& in) {
 inline std::string b64encode(const unsigned char* d, size_t n) {
     static const char* chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string out;
-    int val = 0, bits = -6;
+    unsigned val = 0;
+    int bits = -6;
     for (size_t i = 0; i < n; i++) {
         val = (val << 8) + d[i]; bits += 8;
         while (bits >= 0) { out += chars[(val >> bits) & 0x3F]; bits -= 6; }
