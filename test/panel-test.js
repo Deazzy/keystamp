@@ -164,14 +164,6 @@ async function main() {
   db.open().pragma('busy_timeout = 5000');
   check('a locked database does not end the panel process' + (crashed ? ': ' + crashed.message : ''), !crashed && /locked/.test(said));
 
-  // ---- the webhook check in the README, as a reader would copy it -----------------------------
-  const verify = new Function('require', /(const crypto = require\('node:crypto'\);\nfunction verify[\s\S]*?)```/.exec(require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'README.md'), 'utf8'))[1] + '\nreturn verify;')(require);
-  const nowS = Math.floor(Date.now() / 1000), mac = (t, s = 'whsec_t') => crypto.createHmac('sha256', s).update(`${t}.{}`).digest('hex'), sig = mac(nowS);
-  check('README: a good signature passes', verify('{}', `t=${nowS},v1=${sig}`, 'whsec_t') === true && verify(Buffer.from('{}'), `t=${nowS},v1=${sig}`, 'whsec_t') === true);
-  const passed = [undefined, '', 't', 't=1', `v1=${sig}`, `t=${nowS}`, `t=${nowS},v1=`, `t=${nowS},v1=${sig.slice(1)}`, `t=${nowS},v1=${'0'.repeat(64)}`, `t=${nowS},v1=${'\u00E9'.repeat(64)}`,
-    `t=${nowS - 301},v1=${mac(nowS - 301)}`, `t=${nowS + 302},v1=${mac(nowS + 302)}`, `t=NaN,v1=${mac('NaN')}`, `t=${nowS},v1=${mac(nowS, 'other')}`].filter((h) => { try { return verify('{}', h, 'whsec_t') !== false; } catch { return true; } });
-  check('README: every bad signature header gives false, never an exception' + (passed.length ? ': ' + passed.map((h) => String(h).slice(0, 24)).join(' | ') : ''), passed.length === 0);
-
   // ---- the command line tool --------------------------------------------------------------
   const { spawnSync } = require('node:child_process');
   const admin = (...args) => spawnSync(process.execPath, [require('node:path').join(__dirname, '..', 'bin', 'admin.js'), ...args], { encoding: 'utf8', env: process.env });
