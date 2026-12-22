@@ -106,12 +106,12 @@ function keyRow(k, now, onlineSet) {
 function onlineSet() { return new Set(db.onlineKeys(300).map((o) => o.key)); }
 function oneKey(key) { const k = db.getKey(key); return k ? keyRow(k, db.now(), onlineSet()) : null; }
 
-// CSV with spreadsheet formula injection blocked: a cell starting with = + - @ (or a tab / CR)
-// is prefixed with ' so Excel and Sheets show it as text instead of running it.
+// CSV with spreadsheet formula injection blocked: a ' goes before any = + - @ that starts a cell, so
+// Excel and Sheets show it as text. Where the list separator is a semicolon (most of Europe), Excel
+// also splits cells at ; so what follows a separator or line break counts as a start too.
 function csv(rows, cols) {
   const cell = (v) => {
-    let t = v == null ? '' : String(v);
-    if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
+    const t = (v == null ? '' : String(v)).replaceAll(/(^|[;\t\r\n])(["\s]*)(?=[=+\-@])/g, "$1$2'");
     return /[",\n\r]/.test(t) ? '"' + t.replaceAll('"', '""') + '"' : t;
   };
   return [cols.map((c) => cell(c[0])).join(','), ...rows.map((r) => cols.map((c) => cell(c[1](r))).join(','))].join('\r\n') + '\r\n';
@@ -604,4 +604,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server };
+module.exports = { server, csv };

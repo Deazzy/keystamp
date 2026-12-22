@@ -8,7 +8,7 @@ process.env.KEYSTAMP_ADMIN_TOKEN = 'test-admin-token-xyz';
 const crypto = require('node:crypto');
 const db = require('../src/db');
 const pro = require('../src/pro');
-const { server } = require('../bin/webadmin');
+const { server, csv } = require('../bin/webadmin');
 
 const PW = 'correct horse battery staple';
 
@@ -96,6 +96,28 @@ async function main() {
   const ex = await req('/admin/api/export?what=keys');
   check('export is a CSV download', /text\/csv/.test(ex.headers.get('content-type')) && /attachment/.test(ex.headers.get('content-disposition')));
   check('export blocks spreadsheet formulas', ex.text.includes(`"'=HYPERLINK(""http://evil"",""x"")"`) && !/,=HYPERLINK/.test(ex.text));
+  // Every short value, read back by spreadsheets that split on a comma, a semicolon or a tab.
+  const cells = (text, d) => {
+    const out = []; let cur = '', q = false, start = true;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (q) { if (c !== '"') cur += c; else if (text[i + 1] === '"') { cur += c; i++; } else q = false; }
+      else if (c === '"' && start) { q = true; start = false; }
+      else if (c === d || c === '\n' || c === '\r') { out.push(cur); cur = ''; start = true; }
+      else { cur += c; start = false; }
+    }
+    return out.concat(cur);
+  };
+  let vals = [''], tried = 0; const live = [], bare = (s) => s.replaceAll("'", '');
+  for (let len = 1; len <= 5; len++) {
+    vals = vals.flatMap((v) => ['a', '=', ';', ',', '"', '\n', '\t', ' '].map((c) => v + c));
+    for (const v of vals) {
+      tried++;
+      const row = csv([[v]], [['k', () => 'K'], ['v', (r) => r[0]]]).split('\r\n').slice(1).join('\r\n').slice(0, -2);
+      if ([',', ';', '\t'].some((d) => cells(row, d).some((c) => /^\s*[=+\-@]/.test(c))) || bare(cells(row, ',')[1]) !== v) live.push(JSON.stringify(v));
+    }
+  }
+  check(`no exported value becomes a formula (${tried} values x 3 separators)` + (live.length ? `: ${live.length} do, like ${live[0]}` : ''), live.length === 0);
   check('export needs a signed-in session', (await fetch(base + '/admin/api/export?what=keys')).status === 401);
 
   // ---- settings -------------------------------------------------------------------------
