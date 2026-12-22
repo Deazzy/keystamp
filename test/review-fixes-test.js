@@ -190,6 +190,20 @@ async function audit() {
   // A junk key from a stranger is logged, but not all 8 KB of it.
   await fetch(`http://127.0.0.1:${server.address().port}/v1/products/rev/heartbeat`, { method: 'POST', body: JSON.stringify({ key: 'J'.repeat(8000), hwid: 'H', nonce: 'n' }) });
   check('log: an oversized key is shortened', db.recentLogs(1)[0].key.length === 256);
+  // The admin API must not turn a blank limit into 0 on its way to those checks.
+  const cfg = require('../src/config');
+  cfg.adminApi = true;
+  const api = async (path, body) => {
+    const r = await fetch(`http://127.0.0.1:${server.address().port}/v1/admin/${path}`, { method: 'POST', headers: { authorization: `Bearer ${require('../src/admin-token').load()}` }, body: JSON.stringify(body) });
+    return { code: r.status, body: await r.json() };
+  };
+  for (const bad of ['', [], false, 'two']) {
+    const r = [];
+    for (const f of ['max_machines', 'max_concurrent']) for (const [path, extra] of [['products/rev/keys', {}], ['products/rev/policies', { name: 'api' }]]) r.push((await api(path, { ...extra, [f]: bad })).code);
+    check(`admin API: a limit of ${JSON.stringify(bad)} gets 400 (${r})`, r.every((c) => c === 400));
+  }
+  const plainKey = await api('products/rev/keys', {});
+  check('admin API: a key without limits still gets one machine', plainKey.code === 201 && plainKey.body.max_machines === 1);
   server.close(); server.closeAllConnections();
 
   // A file issued by an admin (CLI, panel, API) holds the seat like one the app asked for.
@@ -199,14 +213,16 @@ async function audit() {
   check('offline: the app cannot give back a seat whose admin-issued file still works', db.deactivate(p, ko, 'PC').reason === 'offline_active');
 
   // 0 means "no limit", so a value that is not a count must never turn into 0.
-  for (const bad of [-1, 0.5, 'two', Number.NaN, Infinity, false, '', []]) {
-    const made = [];
-    try { made.push(db.getKey(db.mintKey({ product: 'rev', maxMachines: bad }).key).max_machines); } catch { /* refused */ }
-    try { made.push(db.createPolicy('rev', { name: 'bad', maxMachines: bad }).max_machines); } catch { /* refused */ }
-    // A blank optional limit (an empty form field) still means "no limit"; a blank seat count doesn't.
-    for (const f of String(bad) === '' ? [] : ['maxConcurrent', 'maxIps']) try { db.mintKey({ product: 'rev', [f]: bad }); made.push(f); } catch { /* refused */ }
-    check(`limits: ${typeof bad} ${JSON.stringify(bad)} is refused, not read as unlimited`, made.length === 0);
+  const seen = (f) => { try { return f(); } catch { return 'refused'; } };
+  for (const bad of [-1, 0.5, 'two', Number.NaN, Infinity, false, '', ' ', []]) {
+    const got = ['maxMachines', 'maxConcurrent', 'maxIps'].flatMap((f) => [seen(() => db.mintKey({ product: 'rev', [f]: bad })), seen(() => db.createPolicy('rev', { name: 'bad', [f]: bad }))]);
+    for (const [act, f] of [['ips', 'ips'], ['seats', 'seats']]) got.push(seen(() => ops.perform(act, ko, { [f]: bad })));
+    check(`limits: ${typeof bad} ${JSON.stringify(bad)} is refused, not read as unlimited`, got.every((x) => x === 'refused'));
   }
+  check('limits: null is refused by the key actions', ['ips', 'seats'].every((f) => seen(() => ops.perform(f, ko, { [f]: null })) === 'refused'));
+  db.createPolicy('rev', { name: 'team', maxMachines: 7, maxConcurrent: 2, maxIps: 3 });
+  const kept = db.createPolicy('rev', { name: 'team', ...ops.limitOpts({ max_ips: '' }) });
+  check('limits: saving a plan without its limits keeps them', kept.max_machines === 7 && kept.max_concurrent === 2 && kept.max_ips === 3);
   check('limits: 0 and number text still work', db.mintKey({ product: 'rev', maxMachines: 0 }).max_machines === 0 && db.mintKey({ product: 'rev', maxMachines: '4' }).max_machines === 4);
 
   for (const ip of ['64:ff9b:1::7f00:1', '2001:0:1::1']) check(`ssrf: ${ip} refused`, webhooks.isPrivateIp(ip));

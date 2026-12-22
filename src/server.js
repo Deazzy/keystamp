@@ -366,7 +366,7 @@ async function handleAdmin(req, res, ip, parts) {
     if (req.method === 'POST') {
       try {
         const pol = db.createPolicy(p.id, { name: body.name, kind: body.kind || 'perpetual', days: body.days,
-          maxMachines: body.max_machines == null ? 1 : body.max_machines, maxConcurrent: body.max_concurrent || 0,
+          maxMachines: body.max_machines, maxConcurrent: body.max_concurrent,
           features: body.features || [], offlineDays: body.offline_days || 0, ...ops.limitOpts(body) });
         return json(res, 201, pol);
       } catch (e) { return plainError(res, 400, e.message); }
@@ -383,8 +383,8 @@ async function handleAdmin(req, res, ip, parts) {
       const row = ops.mint({
         product: p.id, policy: fromPolicy ? String(body.policy) : null,
         plan: body.plan ? String(body.plan) : null, days: days == null ? undefined : days,
-        maxMachines: body.max_machines != null ? Number(body.max_machines) : fromPolicy ? null : 1,
-        maxConcurrent: body.max_concurrent != null ? Number(body.max_concurrent) : null,
+        maxMachines: body.max_machines ?? (fromPolicy ? null : 1),
+        maxConcurrent: body.max_concurrent,
         features: body.features != null ? body.features : null,
         offlineDays: body.offline_days != null ? Number(body.offline_days) : null,
         key: body.key ? String(body.key) : null, note: body.note == null ? null : String(body.note),

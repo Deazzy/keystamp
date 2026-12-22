@@ -377,20 +377,15 @@ function parseMetadata(m) {
   return v;
 }
 const metaOf = (row) => { try { return parseMetadata(row.metadata); } catch { return {}; } };
-// 0 means "no limit" in all of these, so a value that isn't a count is refused, never read as 0.
+// 0 means "no limit" in all of these, so anything else that isn't a count (blank included) is
+// refused, never read as 0. Callers fill in the default for a limit that was left out.
 function count(v) {
   v = String(v ?? '').trim();
-  if (v === '') return 0;
-  if (!/^\d{1,9}$/.test(v)) throw new Error('limits must be whole numbers, 0 or more');
+  if (!/^\d{1,9}$/.test(v)) throw new Error('limits must be whole numbers, 0 or more (0 = no limit)');
   return Number(v);
 }
-// Seats have no blank value: leaving them empty must not sell an unlimited license.
-function seatCount(v) {
-  if (String(v ?? '').trim() === '') throw new Error('maxMachines must be a whole number (0 = unlimited)');
-  return count(v);
-}
 
-function createPolicy(product, { name, kind = 'perpetual', days = null, maxMachines = 1, maxConcurrent = 0, features = [], offlineDays = 0,
+function createPolicy(product, { name, kind = 'perpetual', days = null, maxMachines = null, maxConcurrent = null, features = [], offlineDays = 0,
                                  maxIps = null, ipTimeoutDays = null, machineTimeoutDays = null, expiryStart = null, metadata = null } = {}) {
   if (!getProduct(product)) throw new Error('no such product: ' + product);
   name = String(name || '').trim().toLowerCase();
@@ -400,7 +395,8 @@ function createPolicy(product, { name, kind = 'perpetual', days = null, maxMachi
   if ((kind === 'trial' || kind === 'subscription') && !(Number(days) > 0)) throw new Error(`a ${kind} policy needs --days`);
   // Fields left out keep the policy's current values, so an older client saving it doesn't reset them.
   const prev = getPolicy(product, name) || {};
-  maxIps ??= prev.max_ips; ipTimeoutDays ??= prev.ip_timeout_days; machineTimeoutDays ??= prev.machine_timeout_days;
+  maxMachines ??= prev.max_machines ?? 1; maxConcurrent ??= prev.max_concurrent ?? 0; maxIps ??= prev.max_ips ?? 0;
+  ipTimeoutDays ??= prev.ip_timeout_days ?? 0; machineTimeoutDays ??= prev.machine_timeout_days ?? 0;
   metadata ??= prev.metadata;
   expiryStart = expiryStart || prev.expiry_start || 'created';
   if (!EXPIRY_STARTS.has(expiryStart)) throw new Error('expiry start must be one of ' + [...EXPIRY_STARTS].join(', '));
@@ -413,8 +409,8 @@ function createPolicy(product, { name, kind = 'perpetual', days = null, maxMachi
                 features=excluded.features, offline_days=excluded.offline_days, max_ips=excluded.max_ips,
                 ip_timeout_days=excluded.ip_timeout_days, machine_timeout_days=excluded.machine_timeout_days,
                 expiry_start=excluded.expiry_start, metadata=excluded.metadata`)
-    .run(product, name, kind, days == null ? null : Number(days), seatCount(maxMachines), count(maxConcurrent),
-         JSON.stringify(parseFeatures(features)), count(offlineDays), count(maxIps), count(ipTimeoutDays),
+    .run(product, name, kind, days == null ? null : Number(days), count(maxMachines), count(maxConcurrent),
+         JSON.stringify(parseFeatures(features)), count(offlineDays ?? 0), count(maxIps), count(ipTimeoutDays),
          count(machineTimeoutDays), expiryStart, JSON.stringify(parseMetadata(metadata)), now());
   return getPolicy(product, name);
 }
@@ -717,7 +713,7 @@ function mintKey({ product = null, policy = null, plan = null, days, key = null,
     if (!pol) throw new Error(`no policy "${policy}" on product ${p.id}`);
   }
   const pick = (v, fromPol, def) => (v != null ? v : pol ? fromPol : def);
-  const seats = maxMachines != null ? seatCount(maxMachines) : pol ? pol.max_machines : (hwidLocked ? 1 : 0);
+  const seats = maxMachines != null ? count(maxMachines) : pol ? pol.max_machines : (hwidLocked ? 1 : 0);
   const d = days !== undefined && days !== null ? days : pol ? pol.days : null;
   if (d != null && !Number.isFinite(Number(d))) throw new Error('days must be a number'); // NaN would be stored as NULL = lifetime
   const start = pick(expiryStart, pol && pol.expiry_start, 'created');
@@ -774,7 +770,7 @@ function releaseMachine(key, hwid) {
 }
 
 function setMaxMachines(key, n) {
-  const seats = seatCount(n);
+  const seats = count(n);
   return q('UPDATE keys SET max_machines = ?, hwid_locked = ? WHERE key = ?').run(seats, seats === 0 ? 0 : 1, key).changes;
 }
 
@@ -1074,7 +1070,7 @@ module.exports = {
   createSession, consumeSession, sweepSessions, forgetOldIps,
   getKey, seatLimit, machinesOf, setMaxIps, setMetadata, metaOf, parseMetadata, purgeExpiredKeys,
   blockAdd, blockRemove, listBlocks, blocked, ipKey, startKeyClock, evaluateKey, heartbeatCheck, deactivate, activeWindowSec,
-  createPolicy, getPolicy, listPolicies, deletePolicy, keyKind, keyStatus, parseFeatures, setFeatures, setMaxConcurrent,
+  count, createPolicy, getPolicy, listPolicies, deletePolicy, keyKind, keyStatus, parseFeatures, setFeatures, setMaxConcurrent,
   usersPerDay, startTrial, findKeyBy, setBilling, setExpires, firstTimeEvent, forgetEvent, rememberPeriodEnd, periodEndOf,
   mintKey, setBanned, transaction, resetHwid, releaseMachine, setMaxMachines, deleteKey, listKeys, recentLogs, log,
   extendExpiry, makeLifetime, setPlan, setNote, loginsPerDay, requestsPerDay, topFailingKeys, checksByHourOfWeek,
