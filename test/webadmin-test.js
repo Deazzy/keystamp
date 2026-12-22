@@ -170,7 +170,7 @@ async function main() {
 
   // One IPv6 visitor owns a whole /64: every address in it shares one limit, the next /64 does not.
   const v6 = (n) => n.toString(16).padStart(32, '0').match(/.{4}/g).join(':');
-  const home = 0x20010db8000000010000000000000001n;
+  const home = BigInt('0x20010db8000000010000000000000001');
   for (let i = 0; i < 5; i++) auth.noteFail(v6(home + BigInt(i)));
   const flips = [...Array.from({ length: 128 }).keys()].filter((b) => auth.throttleState(v6(home ^ (1n << BigInt(b)))).locked);
   check('a lockout covers exactly the visitor\'s IPv6 /64', flips.length === 64 && flips.every((b) => b < 64) && auth.throttleState('2001:DB8:0:1::9').locked);
