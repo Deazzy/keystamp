@@ -179,9 +179,9 @@ function overview() {
 }
 
 // ---- sign-in endpoints (no session needed) ---------------------------------
-function startSession(req, res, ip, how, user = 'owner', role = 'owner') {
+function startSession(req, res, ip, how, user = 'owner', role = 'owner', stamp = null) {
   const { id, sess } = auth.createSession({ ip, ua: req.headers['user-agent'], user });
-  if (user !== 'owner') sess.stamp = team.sessionStamp(user);
+  sess.stamp = stamp;
   if (user === 'owner') auth.noteSuccess(ip); // a team login must not wipe failed guesses at the owner password
   db.log('admin_login', { ip, detail: `web ${how} by=${user}` });
   return json(res, 200, { ok: true, csrf: sess.csrf, totp: auth.totpEnabled(), user, role }, { 'set-cookie': auth.sessionCookie(req, id) });
@@ -240,10 +240,10 @@ async function signIn(req, res, pathname, ip, body, lockedOut) {
   }
   if (pathname === '/admin/api/auth/login' && typeof body.user === 'string' && body.user.trim() && body.user.trim().toLowerCase() !== 'owner') {
     // A named team user (see src/team.js). Same throttling as the owner; no 2FA step.
-    const role = await team.verifyUser(body.user, body.password);
-    if (!role) return refuse(res, ip, 'Wrong user name or password.');
+    const ok = await team.verifyUser(body.user, body.password);
+    if (!ok) return refuse(res, ip, 'Wrong user name or password.');
     if (lockedOut()) return;
-    return startSession(req, res, ip, 'password', body.user.trim().toLowerCase(), role);
+    return startSession(req, res, ip, 'password', body.user.trim().toLowerCase(), ok.role, ok.stamp);
   }
   if (pathname === '/admin/api/auth/login') {
     if (!auth.isSetUp()) return json(res, 409, { error: 'Not set up yet.', setup: false });
