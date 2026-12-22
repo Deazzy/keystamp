@@ -3,6 +3,8 @@
 // one finding and checks it is fixed.
 const { check, done } = require('./_tmpenv'); // must load first: throwaway DB + keys
 const fs = require('node:fs');
+const http = require('node:http');
+const Database = require('better-sqlite3');
 const { Readable } = require('node:stream');
 const L = require('../src/licensing');
 const db = require('../src/db');
@@ -113,6 +115,38 @@ async function main() {
   check('upload race: one wins, one gets 409', res2.filter((r) => r.status === 'fulfilled').length === 1);
   check('upload race: the winner\'s file is still on disk', !!won && fs.existsSync(releases.filePath(won)));
 
+  await audit();
   done();
+}
+
+// ---- December 2026 audit of the license server ----------------------------------------------
+async function audit() {
+  const other = new Database(process.env.KEYSTAMP_DB, { timeout: 0 }); // stands in for the web admin's process
+  const poke = other.prepare("INSERT INTO settings (k, v) VALUES ('poke', '1') ON CONFLICT(k) DO UPDATE SET v = v + 1");
+
+  // The other process tries to write before every single statement of each operation.
+  const proto = Object.getPrototypeOf(db.open().prepare('SELECT 1'));
+  const ops3 = { get: proto.get, run: proto.run, all: proto.all };
+  const k = db.mintKey({ product: 'rev', maxMachines: 5, maxIps: 5 }).key;
+  let points = 0, broke = 0, n = 0;
+  const operations = {
+    login: () => db.evaluateKey(p, k, 'M1', '4.4.4.4'), heartbeat: () => db.heartbeatCheck(p, k, 'M1', '4.4.4.4'),
+    trial: () => db.startTrial(p, 'race-' + n, null, '4.4.' + n + '.1'), ban: () => ops.perform('ban', db.mintKey({ product: 'rev' }).key),
+    'give a seat back': () => { db.evaluateKey(p, k, 'M2'); db.open().prepare('DELETE FROM releases').run(); return db.deactivate(p, k, 'M2'); },
+  };
+  for (const fn of Object.values(operations)) {
+    for (let at = 1, more = true; more; at++, n++) {
+      let i = 0, busy = false;
+      for (const m of Object.keys(ops3)) proto[m] = function (...a) {
+        if (!busy && this.database !== other && ++i === at) { busy = true; try { ops3.run.call(poke); } catch { /* it has to wait */ } busy = false; }
+        return ops3[m].apply(this, a);
+      };
+      try { fn(); } catch { broke++; } finally { Object.assign(proto, ops3); }
+      more = i >= at;
+      if (more) points++;
+    }
+  }
+  check(`two processes: no operation fails when the web admin writes at the same moment (${points} points, ${broke} failed)`, points > 30 && broke === 0);
+  other.close();
 }
 main().catch((e) => { console.error(e); process.exit(1); });

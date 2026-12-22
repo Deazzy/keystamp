@@ -745,8 +745,10 @@ function setBanned(key, banned, source = 'admin') {
 }
 
 // Runs fn inside one database transaction: either every write in it lands, or none do.
+// Immediate = take the write lock first. The license server and the web admin share this file, and a
+// transaction that reads before it writes fails at once if the other one wrote in between.
 function transaction(fn) {
-  return open().transaction(fn)();
+  return open().transaction(fn).immediate();
 }
 
 // Frees every seat: the key can be activated on fresh machines again.
