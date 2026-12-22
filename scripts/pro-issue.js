@@ -30,6 +30,8 @@ if (!keyPath || !email) fail('usage: node scripts/pro-issue.js --key <pro-signin
 const now = Math.floor(Date.now() / 1000);
 const modes = ['updates', 'days', 'lifetime', 'renew'].filter((m) => args.includes('--' + m));
 if (modes.length > 1) fail('pick one of --updates, --days, --lifetime and --renew');
+const bare = ['updates', 'days', 'renew'].find((m) => args.includes('--' + m) && (!opt(m) || opt(m).startsWith('--')));
+if (bare) fail(`--${bare} needs a value`);
 let key;
 try { key = sign.loadSigningKey(keyPath); } catch (e) { fail(e.message); }
 const term = {};

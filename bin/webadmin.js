@@ -83,6 +83,7 @@ function readBody(req, limit = 16_384) {
     req.on('end', () => {
       let body;
       try { body = c.length ? JSON.parse(Buffer.concat(c).toString('utf8')) : {}; } catch (e) { return reject(e); }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return reject(new Error('not an object'));
       resolve(body);
     });
     req.on('error', reject);
@@ -105,12 +106,12 @@ function keyRow(k, now, onlineSet) {
 function onlineSet() { return new Set(db.onlineKeys(300).map((o) => o.key)); }
 function oneKey(key) { const k = db.getKey(key); return k ? keyRow(k, db.now(), onlineSet()) : null; }
 
-// CSV with spreadsheet formula injection blocked: a cell starting with = + - @ (or a tab / CR)
-// is prefixed with ' so Excel and Sheets show it as text instead of running it.
+// CSV with spreadsheet formula injection blocked: a ' goes before any = + - @ that starts a cell, so
+// Excel and Sheets show it as text. Where the list separator is a semicolon (most of Europe), Excel
+// also splits cells at ; so what follows a separator or line break counts as a start too.
 function csv(rows, cols) {
   const cell = (v) => {
-    let t = v == null ? '' : String(v);
-    if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
+    const t = (v == null ? '' : String(v)).replaceAll(/(^|[;\t\r\n])(["\s]*)(?=[=+\-@])/g, "$1$2'");
     return /[",\n\r]/.test(t) ? '"' + t.replaceAll('"', '""') + '"' : t;
   };
   return [cols.map((c) => cell(c[0])).join(','), ...rows.map((r) => cols.map((c) => cell(c[1](r))).join(','))].join('\r\n') + '\r\n';
@@ -178,9 +179,9 @@ function overview() {
 }
 
 // ---- sign-in endpoints (no session needed) ---------------------------------
-function startSession(req, res, ip, how, user = 'owner', role = 'owner') {
+function startSession(req, res, ip, how, user = 'owner', role = 'owner', stamp = null) {
   const { id, sess } = auth.createSession({ ip, ua: req.headers['user-agent'], user });
-  if (user !== 'owner') sess.stamp = team.sessionStamp(user);
+  sess.stamp = stamp;
   if (user === 'owner') auth.noteSuccess(ip); // a team login must not wipe failed guesses at the owner password
   db.log('admin_login', { ip, detail: `web ${how} by=${user}` });
   return json(res, 200, { ok: true, csrf: sess.csrf, totp: auth.totpEnabled(), user, role }, { 'set-cookie': auth.sessionCookie(req, id) });
@@ -239,10 +240,10 @@ async function signIn(req, res, pathname, ip, body, lockedOut) {
   }
   if (pathname === '/admin/api/auth/login' && typeof body.user === 'string' && body.user.trim() && body.user.trim().toLowerCase() !== 'owner') {
     // A named team user (see src/team.js). Same throttling as the owner; no 2FA step.
-    const role = await team.verifyUser(body.user, body.password);
-    if (!role) return refuse(res, ip, 'Wrong user name or password.');
+    const ok = await team.verifyUser(body.user, body.password);
+    if (!ok) return refuse(res, ip, 'Wrong user name or password.');
     if (lockedOut()) return;
-    return startSession(req, res, ip, 'password', body.user.trim().toLowerCase(), role);
+    return startSession(req, res, ip, 'password', body.user.trim().toLowerCase(), ok.role, ok.stamp);
   }
   if (pathname === '/admin/api/auth/login') {
     if (!auth.isSetUp()) return json(res, 409, { error: 'Not set up yet.', setup: false });
@@ -330,7 +331,7 @@ async function api(req, res, pathname, query, ip) {
     }
     if (pathname === '/admin/api/webhooks') return json(res, 200, { webhooks: webhooks.list(), events: webhooks.EVENTS, deliveries: webhooks.deliveries(null, 30), now });
     if (pathname === '/admin/api/blocklist') return json(res, 200, { blocklist: db.listBlocks(), now });
-    if (pathname === '/admin/api/logs') return json(res, 200, { logs: db.recentLogs(Math.min(500, Number(query.n) || 200)), now });
+    if (pathname === '/admin/api/logs') return json(res, 200, { logs: db.recentLogs(Math.min(500, Math.max(1, Math.floor(Number(query.n)) || 200))), now });
     if (pathname === '/admin/api/activity') {
       return json(res, 200, { events: db.eventsSince(Number(query.since) || 0), now });
     }
@@ -365,7 +366,7 @@ async function api(req, res, pathname, query, ip) {
     if (pathname === '/admin/api/mint') {
       const row = body.policy
         ? ops.mint({ product: body.product || null, policy: String(body.policy), note: body.note || null, email: body.email || null }, { via: 'web' })
-        : ops.mint({ product: body.product || null, plan: body.plan || 'default', days: body.days ? Number(body.days) : null,
+        : ops.mint({ product: body.product || null, plan: body.plan || 'default', days: body.days === '' || body.days == null ? null : Number(body.days),
             hwidLocked: body.lock !== false, note: body.note || null, email: body.email || null, ...ops.limitOpts(body) }, { via: 'web' });
       return json(res, 200, { key: row.key, row: oneKey(row.key) });
     }
@@ -417,10 +418,18 @@ async function api(req, res, pathname, query, ip) {
         return json(res, 200, { ok: true });
       case '/admin/api/policy-save': {
         const product = String(body.product || '');
+        // 0 means unlimited, so a mistyped limit is refused instead of being read as 0.
+        const whole = (name, blank) => {
+          const v = body[name];
+          if (v == null || v === '') return blank;
+          if (!['number', 'string'].includes(typeof v) || !/^\d+$/.test(String(v).trim())) throw new Error(`policy ${name} must be a whole number, 0 or more`);
+          return Number(v);
+        };
+        for (const f of ['max_ips', 'ip_timeout_days', 'machine_timeout_days']) whole(f);
         const pol = db.createPolicy(product, {
           name: body.name, kind: body.kind, days: body.days === '' || body.days == null ? null : Number(body.days),
-          maxMachines: Number(body.maxMachines), maxConcurrent: Number(body.maxConcurrent) || 0,
-          features: body.features || [], offlineDays: Number(body.offlineDays) || 0, ...ops.limitOpts(body),
+          maxMachines: whole('maxMachines', 1), maxConcurrent: whole('maxConcurrent', 0),
+          features: body.features || [], offlineDays: whole('offlineDays', 0), ...ops.limitOpts(body),
         });
         db.log('admin_policy_save', { product, ip, detail: pol.name });
         return json(res, 200, { ok: true, policy: pol });
@@ -464,11 +473,12 @@ async function api(req, res, pathname, query, ip) {
         return json(res, 200, proStatus());
       case '/admin/api/settings': {
         if (Object.keys(body.settings || {}).some((k) => db.runtimeSpec(k)?.pro) && needPro(res)) return;
-        const saved = {};
-        for (const [k, v] of Object.entries(body.settings || {})) {
-          try { saved[k] = db.setRuntime(k, v); } catch (e) { return json(res, 400, { error: e.message, field: k }); }
-        }
-        db.log('admin_settings', { ip, detail: Object.keys(saved).join(', ').slice(0, 200) });
+        const wanted = Object.entries(body.settings || {});
+        let field;
+        // All or nothing: a refused value must not leave earlier ones saved with no log line.
+        try { db.transaction(() => { for (const [k, v] of wanted) { field = k; db.setRuntime(k, v); } }); }
+        catch (e) { return json(res, 400, { error: e.message, field }); }
+        db.log('admin_settings', { ip, detail: wanted.map(([k]) => k).join(', ').slice(0, 200) });
         return json(res, 200, { ok: true, settings: db.runtimeAll() });
       }
     }
@@ -593,9 +603,15 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+function cleanup() {
+  webhooks.deliverDue().catch(() => {});
+  // An exception in a timer ends the process. A busy or full database gets another try next time.
+  try { webhooks.prune(); } catch (e) { console.error('[cleanup]', e && e.message); }
+}
+
 if (require.main === module) {
   db.open();
-  setInterval(() => { webhooks.deliverDue().catch(() => {}); webhooks.prune(); }, 30_000).unref();
+  setInterval(cleanup, 30_000).unref();
   server.listen(cfg.adminPort, cfg.adminHost, () => {
     console.log(`${cfg.BRAND} web admin on http://${cfg.adminHost}:${cfg.adminPort}  (localhost only - reach via tailnet or ssh -L)`);
     if (!auth.isSetUp()) console.log(`First visit: paste the admin token (${cfg.env('ADMIN_TOKEN', null) ? 'KEYSTAMP_ADMIN_TOKEN' : adminToken.tokenFile()}) and choose a password.`);
@@ -603,4 +619,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server };
+module.exports = { server, csv, cleanup };

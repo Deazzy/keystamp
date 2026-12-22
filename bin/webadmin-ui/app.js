@@ -301,6 +301,8 @@
           r = await post('/admin/api/auth/login', { user: v.user, password: v.password });
           if (r.step === 'totp') { ticket = r.ticket; showAuth('totp'); return; }
         }
+        // Whoever was signed in here before may have had a different role: drop everything they loaded.
+        if (Object.keys(S.built).length) return location.reload();
         S.csrf = r.csrf; ticket = null; S.role = r.role || 'owner';
         enterApp();
       });
@@ -327,7 +329,7 @@
   function enterApp() {
     $('#boot').classList.add('hidden'); $('#auth').classList.add('hidden'); $('#app').classList.remove('hidden');
     // The server refuses these for support anyway; hiding them just avoids dead ends.
-    $$('[data-nav=settings], [data-nav=apps], [data-nav=customers], [data-nav=sales]').forEach((a) => a.classList.toggle('hidden', S.role !== 'owner'));
+    $$('[data-nav=settings], [data-nav=apps], [data-nav=customers], [data-nav=sales], [data-nav=releases]').forEach((a) => a.classList.toggle('hidden', S.role !== 'owner'));
     route(); startPolling();
   }
   function parseHash() {
@@ -1120,7 +1122,7 @@
   async function mintDialog() {
     let cat;
     try { cat = await api('/admin/api/catalog'); } catch (e) { return fail(e); }
-    S.cat = cat.products;
+    S.cat = cat;
     if (!cat.products.length) {
       openModal('<h2>' + tx('mint.noProductT') + '</h2><p>' + tx('mint.noProduct') + '</p><div class="secret"><span>npm run admin -- product create myapp</span></div><div class="modal-foot"><button class="btn primary" data-m="ok">' + tx('common.ok') + '</button></div>',
         (c) => { $('[data-m=ok]', c).onclick = () => closeModal(); });
@@ -1128,7 +1130,7 @@
     }
     const def = (cat.products.find((p) => p.isDefault) || cat.products[0]).id;
     const polOpts = (pid) => {
-      const p = S.cat.find((x) => x.id === pid);
+      const p = S.cat.products.find((x) => x.id === pid);
       return p.policies.map((x) => '<option value="' + esc(x.name) + '">' + esc(x.name) + ' (' + esc(x.kind) + (x.days ? ', ' + pl(x.days, 'n.day') : '') +
         (x.max_machines === 0 ? ', ' + esc(t('mint.unlimitedMachines')) : ', ' + pl(x.max_machines, 'n.machine')) + ')</option>').join('') + '<option value="">' + tx('mint.custom') + '</option>';
     };
@@ -1578,7 +1580,7 @@
     if (sortTh) { const k = sortTh.dataset.sort; if (S.sort === k) S.dir *= -1; else { S.sort = k; S.dir = k === 'key' || k === 'product' || k === 'plan' ? 1 : -1; } return updateKeys(); }
     const segB = tg.closest('[data-status]');
     if (segB) { S.status = segB.dataset.status; return updateKeys(); }
-    for (const h of EXT.clicks) if (await h(t, ev)) return;
+    for (const h of EXT.clicks) if (await h(tg, ev)) return;
     const logB = tg.closest('[data-logf]');
     if (logB) { S.logFilter = logB.dataset.logf; return updateLogs(); }
     const a = tg.closest('[data-action]');

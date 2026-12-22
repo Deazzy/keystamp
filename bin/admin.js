@@ -27,10 +27,17 @@ function parse(argv) {
 }
 const str = (v) => (v != null && v !== true ? String(v) : null);
 // null when --days is absent. A bare --days becomes NaN, which db.js refuses, never a lifetime key.
-const daysOf = (a) => (a.days == null ? null : Number(str(a.days) ?? Number.NaN));
-const num = (v) => (str(v) != null ? Number(v) : null);
+const daysOf = (a) => (a.days == null ? null : Number(str(a.days)?.trim() || Number.NaN));
+// A limit, or `none` when the flag is absent. 0 means unlimited, so a missing or mistyped number is
+// refused instead of being read as 0.
+function whole(v, what, none = null) {
+  if (v == null) return none;
+  if (!/^\d+$/.test(String(v))) throw new Error(`${what} needs a whole number, 0 or more`);
+  return Number(v);
+}
+const num = (a, flag, none) => whole(a[flag], '--' + flag, none);
 // The abuse limits, first-use expiry and metadata flags shared by `policy create` and `mint`.
-const limitFlags = (a) => ({ maxIps: num(a['max-ips']), ipTimeoutDays: num(a['ip-timeout']), machineTimeoutDays: num(a['machine-timeout']),
+const limitFlags = (a) => ({ maxIps: num(a, 'max-ips'), ipTimeoutDays: num(a, 'ip-timeout'), machineTimeoutDays: num(a, 'machine-timeout'),
                              expiryStart: a['first-use'] ? 'first_use' : null, metadata: str(a.meta) });
 
 function fmtExpiry(e) {
@@ -110,8 +117,8 @@ const policy = {
     if (!name) throw new Error('usage: policy create <name> [--product id] --kind perpetual|subscription|trial [--days N] [--seats N] [--concurrent N] [--features a,b] [--offline-days N]');
     const pol = db.createPolicy(p.id, {
       name, kind: str(a.kind) || 'perpetual', days: daysOf(a),
-      maxMachines: str(a.seats) != null ? Number(a.seats) : 1, maxConcurrent: str(a.concurrent) != null ? Number(a.concurrent) : 0,
-      features: str(a.features) || [], offlineDays: str(a['offline-days']) != null ? Number(a['offline-days']) : 0,
+      maxMachines: num(a, 'seats', 1), maxConcurrent: num(a, 'concurrent', 0),
+      features: str(a.features) || [], offlineDays: num(a, 'offline-days', 0),
       ...limitFlags(a),
     });
     console.log(`Policy "${pol.name}" on ${p.id}: ${describePolicy(pol)}`);
@@ -173,7 +180,7 @@ const commands = {
     if (sub === 'list') {
       const rows = db.listBlocks();
       if (!rows.length) return console.log('(blocklist is empty)');
-      for (const r of rows) console.log(`${r.kind.padEnd(5)} ${r.value.padEnd(40)} ${String(r.hits).padStart(6)} hits  ${r.note || ''}`);
+      for (const r of rows) console.log(`${r.kind.padEnd(5)} ${safe(r.value).padEnd(40)} ${String(r.hits).padStart(6)} hits  ${safe(r.note)}`);
       return;
     }
     if (!['add', 'remove'].includes(sub) || !kind || !value) throw new Error('usage: block add|remove hwid|ip <value> [--note "..."]   block list');
@@ -274,10 +281,10 @@ const commands = {
       plan: str(a.plan),
       days: daysOf(a),
       key: str(a.key),
-      maxMachines: str(a.seats) != null ? Number(a.seats) : pol ? null : (a['no-hwid-lock'] ? 0 : 1),
-      maxConcurrent: str(a.concurrent) != null ? Number(a.concurrent) : null,
+      maxMachines: num(a, 'seats', pol ? null : (a['no-hwid-lock'] ? 0 : 1)),
+      maxConcurrent: num(a, 'concurrent'),
       features: str(a.features),
-      offlineDays: str(a['offline-days']) != null ? Number(a['offline-days']) : null,
+      offlineDays: num(a, 'offline-days'),
       note: str(a.note),
       email: str(a.email),
       ...limitFlags(a),
@@ -334,7 +341,7 @@ const commands = {
   seats(a) {
     const [k, n] = a._;
     if (!k || n == null) throw new Error('usage: seats <key> <N>   (0 = unlimited)');
-    ops.perform('seats', k, { seats: n }, { via: 'cli' });
+    ops.perform('seats', k, { seats: whole(n, 'seats') }, { via: 'cli' });
     console.log(`${k} may now run on ${fmtSeats(Number(n))}`);
   },
   machines(a) {

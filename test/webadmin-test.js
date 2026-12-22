@@ -168,6 +168,24 @@ async function main() {
   check('finished attempts give their slot back', auth.reserve('203.0.113.9'));
   auth.release('203.0.113.9');
 
+  // One IPv6 visitor owns a whole /64: every address in it shares one limit, the next /64 does not.
+  const v6 = (n) => n.toString(16).padStart(32, '0').match(/.{4}/g).join(':');
+  const home = BigInt('0x20010db8000000010000000000000001');
+  for (let i = 0; i < 5; i++) auth.noteFail(v6(home + BigInt(i)));
+  const flips = [...Array.from({ length: 128 }).keys()].filter((b) => auth.throttleState(v6(home ^ (1n << BigInt(b)))).locked);
+  check('a lockout covers exactly the visitor\'s IPv6 /64', flips.length === 64 && flips.every((b) => b < 64) && auth.throttleState('2001:DB8:0:1::9').locked);
+  got = 0;
+  for (let i = 0; i < 8; i++) if (auth.reserve(v6(home + (1n << 64n) + BigInt(i)))) got++;
+  check('attempts in flight are capped per /64', got === 5);
+  for (let i = 0; i < got; i++) auth.release(v6(home + (1n << 64n) + BigInt(99 + i)));
+  check('and are given back from any address in it', auth.reserve(v6(home + (1n << 64n))));
+  auth.release(v6(home + (1n << 64n)));
+  for (let i = 0; i < 5; i++) auth.noteFail('fd7a:115c:a1e0:ab12::1');
+  check('one tailnet device does not lock out another', auth.throttleState('fd7a:115c:a1e0:ab12::1').locked && !auth.throttleState('fd7a:115c:a1e0:ab12::2').locked);
+  auth.noteSuccess('fd7a:115c:a1e0:ab12::1');
+  check('that lockout leaves loopback alone', !auth.throttleState('::1').locked && !auth.throttleState('127.0.0.1').locked);
+  auth.noteSuccess(v6(home + 77n));
+
   // A password-stage ticket proved the OLD password; after a change it must not finish a sign-in.
   const pw3 = await req('/admin/api/auth/login', { method: 'POST', body: { password: PW } });
   check('a fresh ticket is issued before the change', pw3.data.step === 'totp' && typeof pw3.data.ticket === 'string');
@@ -181,6 +199,29 @@ async function main() {
   check('password change signs out other sessions', (await req('/admin/api/overview', { cookie: c2 })).status === 401);
   check('and keeps the current one', (await req('/admin/api/overview', { cookie })).status === 200);
 
+  // A sign-in file that exists but can't be read must not look like "no password, no 2FA".
+  const authFs = require('node:fs'), goodStore = authFs.readFileSync(auth.authFile());
+  authFs.writeFileSync(auth.authFile(), '{"password":');
+  console.error = () => {};
+  const closed = await req('/admin/api/session');
+  const reSetup = await req('/admin/api/auth/setup', { method: 'POST', body: { token: 'test-admin-token-xyz', password: PW } });
+  console.error = realError;
+  check('a damaged sign-in file does not reopen setup', closed.status === 500 && reSetup.status === 500 && !reSetup.setCookie);
+  let threw = false; try { auth.totpEnabled(); } catch { threw = true; }
+  check('a damaged sign-in file never reads as "2FA off"', threw);
+  authFs.writeFileSync(auth.authFile(), goodStore);
+  check('the session works again once the file is back', (await req('/admin/api/overview', { cookie })).status === 200);
+
+  // malformed input is a 400, not a server error
+  const errs = []; console.error = (...a) => errs.push(a.join(' '));
+  const nullBody = await req('/admin/api/auth/login', { method: 'POST', body: null });
+  const half = await req('/admin/api/logs?n=1.5', { cookie });
+  console.error = realError;
+  check('a JSON body that is not an object is a 400', nullBody.status === 400 && errs.length === 0);
+  for (let i = 0; i < 510; i++) db.log('filler');
+  const counts = []; for (const n of ['-1', '0', '1.5', '7', '9999', 'x']) counts.push((await req('/admin/api/logs?n=' + n, { cookie })).data.logs?.length);
+  check('the log page size stays between 1 and 500', half.status === 200 && counts.join() === '1,200,1,7,500,200');
+
   // idle timeout: background polls don't keep a session alive
   const sess = auth.getSession(decodeURIComponent(cookie.split('=')[1]), { touch: false });
   sess.seen -= auth.IDLE_MS + 1000;
@@ -193,6 +234,10 @@ async function main() {
   check('sessions made after a reset work', !!auth.getSession(live2.id));
   auth.resetPassword();
   check('CLI password reset ends live web admin sessions', auth.getSession(live2.id) === null);
+
+  require('node:fs').writeFileSync(auth.authFile(), 'not json');
+  auth.resetPassword();
+  check('CLI password reset also recovers a damaged file', auth.isSetUp() === false && !!auth.loadStore().sessionEpoch);
 
   server.close();
   db.close();

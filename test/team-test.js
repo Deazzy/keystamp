@@ -82,6 +82,29 @@ async function main() {
   check('the key survived', !!db.getKey(key));
   check('audit log names the acting user', db.recentLogs(200).some((l) => l.event === 'admin_reset_hwid' && /by=sam/.test(l.detail)) && db.recentLogs(200).some((l) => l.event === 'admin_mint' && /by=owner/.test(l.detail)));
 
+  // A password reset that lands while the old password is still being checked wins.
+  const realVerify = wa.verifyPassword;
+  wa.verifyPassword = async (...a) => { const ok = await realVerify(...a); wa.verifyPassword = realVerify; await team.resetPassword('gen', 'a brand new passphrase'); return ok; };
+  const raced = await login('gen', gen.data.password);
+  check('a sign-in with the old password gives no access after a reset', (await as(raced)('/admin/api/keys')).status === 401);
+  gen.data.password = 'a brand new passphrase';
+
+  // Every route in the source, as nobody, as support and as the owner without a CSRF token.
+  const fs = require('node:fs'), path = require('node:path');
+  const src = ['bin/webadmin.js', 'src/team.js'].map((f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8')).join('\n');
+  const routes = [...new Set([...src.matchAll(/'(?:GET |POST )?(\/admin\/api\/[a-z0-9/-]*[a-z0-9])'/g)].map((m) => m[1]))].filter((p) => !p.startsWith('/admin/api/auth/') && p !== '/admin/api/session')
+    .concat('/admin/api/versions', ...['upload', 'publish', 'unpublish', 'delete'].map((a) => '/admin/api/versions/' + a), '/admin/api/no-such-route');
+  const SUPPORT = new Set(['GET overview', 'GET keys', 'GET catalog', 'GET key', 'GET export', 'GET blocklist', 'GET logs', 'GET activity', 'POST ban', 'POST reset', 'POST release', 'POST note']);
+  const wrong = [];
+  for (const p of routes) for (const method of ['GET', 'POST', 'PUT', 'DELETE']) {
+    const body = method === 'GET' ? undefined : {}, may = SUPPORT.has(method + ' ' + p.slice(11));
+    const anon = (await call(pbase, p, { method, body })).status, s = (await sup(p, { method, body })).status;
+    if (anon !== 401) wrong.push(`nobody ${method} ${p} ${anon}`);
+    if ((s === 403) === may) wrong.push(`support ${method} ${p} ${s}`);
+    if (method === 'POST' && (await call(pbase, p, { method, body, headers: { cookie: ownerS.cookie } })).status !== 403) wrong.push(`no CSRF ${p}`);
+  }
+  check(`role matrix over ${routes.length} routes x 4 methods` + (wrong.length ? ': ' + wrong.join('; ') : ''), routes.length > 50 && wrong.length === 0);
+
   // disable / delete end sessions
   await owner('/admin/api/team/user-disable', { method: 'POST', body: { name: 'sam', on: true } });
   check('disabling a user ends their session', (await sup('/admin/api/keys')).status === 401);
