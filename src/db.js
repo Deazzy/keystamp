@@ -269,7 +269,9 @@ function migrate() {
 
 function addColumnIfMissing(table, col, decl) {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all();
-  if (!cols.some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${decl}`);
+  if (cols.some((c) => c.name === col)) return;
+  // The server and the panel often start together after an upgrade: the other one may have just added it.
+  try { db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${decl}`); } catch (e) { if (!/duplicate column name/.test(e.message)) throw e; }
 }
 
 // Upgrading a single-app install (from before products existed): its keys already live in keys/ and its
