@@ -99,6 +99,18 @@ async function main() {
   try { await c.requestOfflineLicense(a.key, 'PC-SIG'); } catch (e) { reason = e.reason; }
   check('the JS SDK reports the signed offline refusal reason', reason === 'offline_not_allowed');
 
+  // ---- the server and the panel start together after an upgrade ------------------------------
+  {
+    const path = require('node:path'), { spawn } = require('node:child_process'), Database = require('better-sqlite3');
+    const old = path.join(path.dirname(process.env.KEYSTAMP_DB), 'old.db'), run = () => new Promise((r) => {
+      const c = spawn(process.execPath, ['-e', "require('./src/db').open()"], { cwd: path.join(__dirname, '..'), env: { ...process.env, KEYSTAMP_DB: old }, stdio: 'ignore' }); c.on('exit', r);
+    });
+    await run();
+    const d = new Database(old); for (const c of ['lifetime', 'pending_days', 'metadata']) d.exec(`ALTER TABLE keys DROP COLUMN ${c}`); d.close();
+    const codes = await Promise.all(Array.from({ length: 8 }, run));
+    check('eight processes upgrade the same old database at once and none crashes', codes.every((c) => c === 0));
+  }
+
   server.close();
   done();
 }
