@@ -1,16 +1,36 @@
 # Keystamp
 
-Keystamp is a license server for desktop apps, plugins and anything else you sell with a license
-key. You host it yourself. Your app asks it "can this key run on this machine?" and gets back a
-signed yes or no.
-
-It's one Node process with a SQLite database, it can serve several apps at once, and it runs fine
-on a Raspberry Pi. There are client SDKs for [JavaScript](sdk/js), [Python](sdk/python),
-[Go](sdk/go), [C#](sdk/csharp) (including [Unity](examples/unity)) and [C++](sdk/cpp).
+Keystamp is a license server you host yourself, for apps you sell with a license key. Your app asks
+it "can this key run on this machine?" and gets back a signed yes or no.
 
 ![Banning a key in the web admin. The running app closes at its next check.](.github/media/license-flow.gif)
 
 *Banning a key while the app is running. The app closes at its next check.*
+
+## Introduction
+
+If you sell an app with a license key, something has to create the keys, check them, limit how many
+machines each one works on, and turn one off after a refund. Keystamp does that for developers of
+desktop apps, plugins and games.
+
+The free core gives you:
+
+- A license server that can handle several apps at once. It's one Node process with a SQLite
+  database, and it runs fine on a Raspberry Pi.
+- A web admin and a command line for managing keys.
+- Client SDKs for [JavaScript](sdk/js), [Python](sdk/python), [Go](sdk/go), [C#](sdk/csharp)
+  (including [Unity](examples/unity)) and [C++](sdk/cpp).
+
+[Keystamp Pro](#keystamp-pro) is a paid add-on with Stripe and Polar payments, license emails and a
+customer portal.
+
+Because you host it, the private signing keys and the license database, including customer emails,
+stay on your server. Keystamp doesn't report back to us. In return, keeping the server online and
+backed up is your job.
+
+Keystamp can't stop someone determined enough to patch the check out of your app. A ban also only
+reaches an app when it next contacts your server, and by default an app can run offline for up to 7
+days after its last full check.
 
 ## Try the demo
 
@@ -85,13 +105,13 @@ shipped stops trusting your server. If you lose the database, you lose the licen
   that never go online
 - Banning a key, locking one app, or locking the whole server
 
-Keys can be managed from the web admin, the command line or an HTTP API. The commands and
+Keys can be managed from the web admin, the command line or an HTTP API (off by default). The commands and
 endpoints are in [docs/ADMIN.md](docs/ADMIN.md).
 
 ![The web admin overview page](.github/media/admin-overview-dark.png)
 
-Scroll past the last panel on the Overview and the menu slides away, leaving the background you chose and the
-day's figures. The panel comes with two backgrounds, and you can use your own picture. The animated scene below is part of
+Scroll past the last panel on the Overview and the menu slides away, leaving the background you chose and
+a few key figures. The panel comes with two backgrounds, and you can use your own picture. The animated scene below is part of
 Keystamp Pro.
 
 ![The open background view at the end of the overview](.github/media/admin-open-view-dark.png)
@@ -117,7 +137,7 @@ The wire format is in [docs/PROTOCOL.md](docs/PROTOCOL.md) if you want to write 
 
 Keystamp can POST a signed JSON event to your own HTTPS endpoint. Add one with
 `npm run admin -- webhook add https://example.com/hook [--events key.created,trial.started]`
-(or in the panel under Settings). The signing secret (`whsec_...`) is shown once; the panel can show it again.
+(or in the panel under Settings). The command line shows the signing secret (`whsec_...`) once; the panel can show it again.
 
 Events: `key.created`, `key.updated`, `key.deleted`, `trial.started`, `product.created`, `release.published`.
 The body is `{ id, type, created, data }`. A 2xx reply counts as delivered; anything else is retried after
@@ -157,7 +177,7 @@ The web panel has a Releases page with the same actions. Files are stored next t
 
 ## Team logins and API keys
 
-The panel has one owner account. In Settings (or `npm run admin -- user add <name> --role support`) the owner can add more logins. A `support` user signs in with their name and can look up keys, reset or release machines, add notes and ban or unban. Everything else (minting, deleting, plans, settings, users, API keys, blocklist) is refused by the server, and a disabled or deleted user is signed out at once. The owner leaves the user box blank. Every audit line says who did it (`by=<name>`).
+The panel has one owner account. In Settings (or `npm run admin -- user add <name> --role support`) the owner can add more logins. A `support` user signs in with their name and can look up and export keys, reset or release machines, add notes, ban or unban, and view the logs and blocklist. Everything else (minting, deleting, plans, settings, users, API keys, changing the blocklist) is refused by the server, and a disabled or deleted user is signed out at once. The owner leaves the user box blank. Every audit line says who did it (`by=<name>`).
 
 The HTTP admin API takes the admin token or a named key: `npm run admin -- apikey create ci` (add `--read` for GET-only), `apikey list`, `apikey revoke <id>`. Use it as `Authorization: Bearer ksk_<id>_<secret>`. The key is shown once and only a hash is kept.
 
@@ -165,7 +185,8 @@ The HTTP admin API takes the admin token or a named key: `npm run admin -- apike
 
 [Keystamp Pro](https://keystamp.dev/pricing) is a paid add-on, bought once, for selling keys:
 Stripe and Polar payments, license emails, a customer portal, and customer, sales and alert pages
-in the web admin. Everything described above is in this repo and doesn't need it.
+in the web admin. Apart from the animated background, the features
+described above are in this repo and don't need it.
 [How to install it](DEPLOY.md#keystamp-pro).
 
 ## Tests
