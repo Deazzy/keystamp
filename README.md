@@ -4,6 +4,7 @@
 </picture>
 
 <div align="center">
+<br>
 
 [![License: FCL-1.0-MIT](https://img.shields.io/badge/license-FCL--1.0--MIT-b8341a?style=flat&labelColor=1b1b1b)](LICENSE.md)
 [![Node 18 or newer](https://img.shields.io/badge/node-18%2B-b8341a?style=flat&labelColor=1b1b1b)](package.json)
