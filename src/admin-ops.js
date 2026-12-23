@@ -52,13 +52,15 @@ const ACTIONS = {
 
 // Runs one action on one key and logs it, all in one transaction.
 // Returns the key row after the change (null after delete).
-function perform(action, key, args = {}, { via = 'unknown' } = {}) {
+// role: 'support' may not touch a ban made by a refund or chargeback (re-banning would relabel it).
+function perform(action, key, args = {}, { via = 'unknown', role = 'owner' } = {}) {
   const spec = ACTIONS[action];
   if (!spec) throw new AdminError(404, `unknown action: ${action}`);
   key = String(key || '');
   return db.transaction(() => {
     const row = db.getKey(key);
     if (!row) throw new AdminError(404, 'no such key');
+    if (role !== 'owner' && (action === 'ban' || action === 'unban') && db.moneyBan(row)) throw new AdminError(403, 'This key is banned because of a refund or chargeback. Only the owner can change that.');
     try { spec.run(key, args); } catch (e) { throw e instanceof AdminError ? e : new AdminError(400, e.message); }
     const extra = spec.detail ? ' ' + spec.detail(args) : '';
     db.log(spec.event, { key, hwid: spec.hwid ? spec.hwid(args) : null, detail: `via=${via}${extra}`, product: row.product });

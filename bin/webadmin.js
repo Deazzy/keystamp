@@ -380,7 +380,7 @@ async function api(req, res, pathname, query, ip) {
     if (Object.hasOwn(KEY_ACTIONS, pathname)) {
       const [action, args] = KEY_ACTIONS[pathname]();
       const key = String(body.key || '');
-      ops.perform(action, key, args, { via: 'web' });
+      ops.perform(action, key, args, { via: 'web', role });
       return action === 'delete' ? json(res, 200, { ok: true }) : json(res, 200, { ok: true, key: oneKey(key) });
     }
   } catch (e) {
@@ -397,7 +397,7 @@ async function api(req, res, pathname, query, ip) {
     const args = action === 'extend' ? { days: body.days } : {};
     let ok = 0; const failed = [];
     for (const key of keys) {
-      try { ops.perform(action, key, args, { via: 'web bulk' }); ok++; }
+      try { ops.perform(action, key, args, { via: 'web bulk', role }); ok++; }
       catch (e) {
         if (!(e instanceof ops.AdminError)) throw e;
         if (e.status === 400) return json(res, 400, { error: e.message, field: 'days' }); // same bad input for every key

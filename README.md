@@ -174,7 +174,7 @@ The web panel has a Releases page with the same actions. Files are stored next t
 
 ## Team logins and API keys
 
-The panel has one owner account. In Settings (or `npm run admin -- user add <name> --role support`) the owner can add more logins. A `support` user signs in with their name and can look up and export keys, reset or release machines, add notes, ban or unban, and view the logs and blocklist. Everything else (minting, deleting, plans, settings, users, API keys, changing the blocklist) is refused by the server, and a disabled or deleted user is signed out at once. The owner leaves the user box blank. Every audit line says who did it (`by=<name>`).
+The panel has one owner account. In Settings (or `npm run admin -- user add <name> --role support`) the owner can add more logins. A `support` user signs in with their name and can look up and export keys, reset or release machines, add notes, ban or unban, and view the logs and blocklist. Only the owner can lift a ban that came from a refund or chargeback. Everything else (minting, deleting, plans, settings, users, API keys, changing the blocklist) is refused by the server, and a disabled or deleted user is signed out at once. The owner leaves the user box blank. Every audit line says who did it (`by=<name>`).
 
 The HTTP admin API takes the admin token or a named key: `npm run admin -- apikey create ci` (add `--read` for GET-only), `apikey list`, `apikey revoke <id>`. Use it as `Authorization: Bearer ksk_<id>_<secret>`. The key is shown once and only a hash is kept.
 

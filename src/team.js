@@ -3,7 +3,8 @@
 //
 //   Users     the original single account stays the owner (keys/webadmin_auth.json, no migration).
 //             Extra users live in admin_users with a role: owner (everything) or support (see
-//             SUPPORT_ALLOWED: look things up, reset/release machines, notes, ban/unban).
+//             SUPPORT_ALLOWED: look things up, reset/release machines, notes, ban/unban
+//             except a refund or chargeback ban, see admin-ops.js).
 //   API keys  /v1/admin accepts the admin token or `ksk_<id>_<secret>`. Only SHA-256 of the secret
 //             is stored; the key is shown once. scope `read` may only GET.
 const crypto = require('node:crypto');
