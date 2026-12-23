@@ -190,7 +190,7 @@ this download: Pro buyers get a separate **Pro add-on** folder together with a s
    `KEYSTAMP_PRO_LICENSE` points to.
 
 The license is checked on your own server with a public key built into Keystamp; nothing is sent
-anywhere. An expired Pro license keeps working for 14 more days. After that, Stripe payments stop
-turning into keys (Stripe keeps retrying for a few days, so renewing quickly catches them up) and
-the Pro pages lock. Nothing is deleted. Settings > Keystamp Pro shows whether the
+anywhere. Pro doesn't switch off. Your license covers every Pro version released during its year of
+updates, and those keep working for good. Later versions need a renewal, so if you don't renew, stay
+on the version you have. Settings > Keystamp Pro shows whether the
 add-on is installed.
