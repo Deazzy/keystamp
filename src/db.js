@@ -252,6 +252,7 @@ function migrate() {
     addColumnIfMissing(t, 'metadata', "TEXT NOT NULL DEFAULT '{}'");             // JSON object added to the signed reply as meta
   }
   addColumnIfMissing('policies', 'expiry_start', "TEXT NOT NULL DEFAULT 'created'"); // created | first_use
+  addColumnIfMissing('keys', 'lifetime', 'INTEGER');     // 1 = the owner made it lifetime: a billing renewal or cancellation leaves its expiry alone
   addColumnIfMissing('keys', 'pending_days', 'INTEGER'); // first_use keys: days to grant at first activation (expires stays NULL until then)
   if (db.prepare('SELECT COUNT(*) c FROM releases').get().c === 0) {
     db.prepare(`INSERT INTO releases (key, ts) SELECT key, ts FROM logs
@@ -797,7 +798,7 @@ function extendExpiry(key, days) {
   const base = (row.expires && row.expires > now()) ? row.expires : now();
   return q('UPDATE keys SET expires = ? WHERE key = ?').run(expiryAt(base, days), key).changes;
 }
-function makeLifetime(key) { return q('UPDATE keys SET expires = NULL, pending_days = NULL WHERE key = ?').run(key).changes; }
+function makeLifetime(key) { return q('UPDATE keys SET expires = NULL, pending_days = NULL, lifetime = 1 WHERE key = ?').run(key).changes; }
 function setMaxIps(key, n) { return q('UPDATE keys SET max_ips = ? WHERE key = ?').run(count(n), key).changes; }
 function setMetadata(key, m) { return q('UPDATE keys SET metadata = ? WHERE key = ?').run(JSON.stringify(parseMetadata(m)), key).changes; }
 function setPlan(key, plan) { return q('UPDATE keys SET plan = ? WHERE key = ?').run(String(plan), key).changes; }

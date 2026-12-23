@@ -34,6 +34,8 @@ POST   /v1/admin/keys/<key>/ban | unban | reset-machines | extend {"days":30} | 
 DELETE /v1/admin/keys/<key>
 ```
 
+`extend` answers 409 for a key that never expires: adding days would give it an end date.
+
 ## Project layout
 
 ```

@@ -53,10 +53,16 @@ const ASSETS = {
   '/assets/app.css': { type: 'text/css; charset=utf-8', body: fs.readFileSync(path.join(UI, 'app.css'), 'utf8') },
   '/assets/app.js': { type: 'text/javascript; charset=utf-8', body: fs.readFileSync(path.join(UI, 'app.js'), 'utf8') },
   '/assets/theme.js': { type: 'text/javascript; charset=utf-8', body: fs.readFileSync(path.join(UI, 'theme.js'), 'utf8') },
+  '/assets/backdrop.js': { type: 'text/javascript; charset=utf-8', body: fs.readFileSync(path.join(UI, 'backdrop.js'), 'utf8') },
 };
 // IBM Plex, the same type as the product site (SIL Open Font License, see fonts/LICENSE-OFL.txt).
 for (const f of fs.readdirSync(path.join(UI, 'fonts')).filter((n) => n.endsWith('.woff2'))) {
   ASSETS['/assets/fonts/' + f] = { type: 'font/woff2', body: fs.readFileSync(path.join(UI, 'fonts', f)) };
+}
+
+// Background pictures. The only assets a browser may keep: they are large, public and rarely change.
+for (const f of fs.readdirSync(path.join(UI, 'backgrounds')).filter((n) => n.endsWith('.webp'))) {
+  ASSETS['/assets/backgrounds/' + f] = { type: 'image/webp', body: fs.readFileSync(path.join(UI, 'backgrounds', f)), headers: { 'cache-control': 'public, max-age=86400' } };
 }
 
 // Translations: one script per language; English is the fallback for any missing key.
@@ -65,7 +71,7 @@ for (const f of fs.readdirSync(path.join(UI, 'i18n')).filter((n) => /^[a-z]{2}\.
 }
 
 const SECURITY_HEADERS = {
-  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   'x-frame-options': 'DENY',
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
@@ -168,6 +174,7 @@ function overview() {
     failingKeys: db.topFailingKeys(30, 8),
     server: {
       uptime: now - STARTED,
+      lastCheck: keys.reduce((m, k) => Math.max(m, k.last_seen || 0), 0) || null,
       epoch: db.defaultProduct() ? db.productEpoch(db.defaultProduct()) : null,
       products: db.listProducts().map((p) => ({ id: p.id, name: p.name, locked: !!p.locked })),
       proto: cfg.proto,
@@ -594,7 +601,7 @@ const server = http.createServer(async (req, res) => {
   let u; try { u = new URL(req.url, 'http://localhost'); } catch { return send(res, 400, 'text/plain', 'bad request'); }
   try {
     const asset = req.method === 'GET' && Object.hasOwn(ASSETS, u.pathname) && ASSETS[u.pathname];
-    if (asset) return send(res, 200, asset.type, asset.body);
+    if (asset) return send(res, 200, asset.type, asset.body, asset.headers);
     if (u.pathname.startsWith('/admin/api/')) return await api(req, res, u.pathname, Object.fromEntries(u.searchParams), ip);
     send(res, 404, 'text/plain', 'not found');
   } catch (e) {
