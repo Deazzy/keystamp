@@ -765,6 +765,15 @@ function setBanned(key, banned, source = 'admin') {
     .run(banned ? 1 : 0, banned ? source : null, key).changes;
 }
 
+// Is this ban about money? Its source says so, or a refund or chargeback arrived while the key was
+// already banned by hand (billing keeps the 'admin' label then). An unban by the owner settles it.
+function moneyBan(row) {
+  if (!row.banned) return false;
+  if (row.ban_source === 'refund' || row.ban_source === 'dispute') return true;
+  return !!q(`SELECT 1 FROM logs WHERE key = @key AND event IN ('billing_refund', 'billing_dispute')
+    AND id > (SELECT COALESCE(MAX(id), 0) FROM logs WHERE key = @key AND event = 'admin_unban') LIMIT 1`).get({ key: row.key });
+}
+
 // Runs fn inside one database transaction: either every write in it lands, or none do.
 // Immediate = take the write lock first. The license server and the web admin share this file, and a
 // transaction that reads before it writes fails at once if the other one wrote in between.
@@ -1089,7 +1098,7 @@ module.exports = {
   blockAdd, blockRemove, listBlocks, blocked, ipKey, startKeyClock, evaluateKey, heartbeatCheck, deactivate, activeWindowSec,
   count, expiryAt, MAX_EXPIRY, createPolicy, getPolicy, listPolicies, deletePolicy, keyKind, keyStatus, parseFeatures, setFeatures, setMaxConcurrent,
   usersPerDay, startTrial, findKeyBy, setBilling, setExpires, firstTimeEvent, forgetEvent, rememberPeriodEnd, periodEndOf,
-  mintKey, setBanned, transaction, resetHwid, releaseMachine, setMaxMachines, deleteKey, listKeys, recentLogs, log,
+  mintKey, setBanned, moneyBan, transaction, resetHwid, releaseMachine, setMaxMachines, deleteKey, listKeys, recentLogs, log,
   extendExpiry, makeLifetime, setPlan, setNote, loginsPerDay, requestsPerDay, topFailingKeys, checksByHourOfWeek,
   getSetting, setSetting, runtime, runtimeAll, setRuntime, registerRuntime, runtimeSpec, recordSale, replaceRefund,
   renameProduct, backupTo, isLockedDown, onlineKeys, keyStats,

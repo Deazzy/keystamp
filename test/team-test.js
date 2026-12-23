@@ -66,6 +66,15 @@ async function main() {
   check('support can reset machines', (await sup('/admin/api/reset', { method: 'POST', body: { key } })).status === 200);
   check('support can add notes', (await sup('/admin/api/note', { method: 'POST', body: { key, note: 'hi' } })).status === 200);
   check('support can ban and unban', (await sup('/admin/api/ban', { method: 'POST', body: { key, banned: true } })).status === 200 && (await sup('/admin/api/ban', { method: 'POST', body: { key, banned: false } })).status === 200);
+  const ban = (who, banned) => who('/admin/api/ban', { method: 'POST', body: { key, banned } }).then((r) => r.status);
+  for (const source of ['refund', 'dispute']) {
+    db.setBanned(key, true, source);
+    check(`support cannot lift or relabel a ${source} ban`, await ban(sup, false) === 403 && await ban(sup, true) === 403 && db.getKey(key).ban_source === source);
+    check(`the owner can lift a ${source} ban`, await ban(owner, false) === 200 && !db.getKey(key).banned);
+  }
+  await ban(sup, true); db.log('billing_refund', { key, product: 'app' }); // refunded while support had it banned
+  check('support cannot ban first and lift it after the refund', await ban(sup, false) === 403 && db.getKey(key).banned === 1);
+  check('once the owner lifts it, support can ban and unban again', await ban(owner, false) === 200 && await ban(sup, true) === 200 && await ban(sup, false) === 200);
   for (const [name, p, body] of [
     ['mint', '/admin/api/mint', { product: 'app' }], ['delete', '/admin/api/delete', { key }], ['extend', '/admin/api/extend', { key, days: 5 }],
     ['settings save', '/admin/api/settings', { settings: {} }], ['bulk', '/admin/api/bulk', { action: 'delete', keys: [key] }],
