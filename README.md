@@ -1,16 +1,36 @@
 # Keystamp
 
-Keystamp is a license server for desktop apps, plugins and anything else you sell with a license
-key. You host it yourself. Your app asks it "can this key run on this machine?" and gets back a
-signed yes or no.
-
-It's one Node process with a SQLite database, it can serve several apps at once, and it runs fine
-on a Raspberry Pi. There are client SDKs for [JavaScript](sdk/js), [Python](sdk/python),
-[Go](sdk/go), [C#](sdk/csharp) (including [Unity](examples/unity)) and [C++](sdk/cpp).
+Keystamp is a license server you host yourself, for apps you sell with a license key. Your app asks
+it "can this key run on this machine?" and gets back a signed yes or no.
 
 ![Banning a key in the web admin. The running app closes at its next check.](.github/media/license-flow.gif)
 
 *Banning a key while the app is running. The app closes at its next check.*
+
+## Introduction
+
+If you sell an app with a license key, something has to create the keys, check them, limit how many
+machines each one works on, and turn one off after a refund. Keystamp does that for developers of
+desktop apps, plugins and games.
+
+The free core gives you:
+
+- A license server that can handle several apps at once. It's one Node process with a SQLite
+  database, and it runs fine on a Raspberry Pi.
+- A web admin and a command line for managing keys.
+- Client SDKs for [JavaScript](sdk/js), [Python](sdk/python), [Go](sdk/go), [C#](sdk/csharp)
+  (including [Unity](examples/unity)) and [C++](sdk/cpp).
+
+[Keystamp Pro](#keystamp-pro) is a paid add-on with Stripe and Polar payments, license emails and a
+customer portal.
+
+Because you host it, the private signing keys and the license database, including customer emails,
+stay on your server. Keystamp doesn't report back to us. In return, keeping the server online and
+backed up is your job.
+
+Keystamp can't stop someone determined enough to patch the check out of your app. A ban also only
+reaches an app when it next contacts your server, and by default an app can run offline for up to 7
+days after its last full check.
 
 ## Try the demo
 
