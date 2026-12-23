@@ -1,7 +1,7 @@
-<a href="https://keystamp.dev"><picture>
+<picture>
   <source media="(prefers-color-scheme: light)" srcset=".github/media/banner-light.webp">
   <img src=".github/media/banner-dark.webp" alt="Keystamp. Sell your app. Keep the keys." width="100%">
-</picture></a>
+</picture>
 
 <div align="center">
 
