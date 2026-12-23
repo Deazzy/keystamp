@@ -83,13 +83,14 @@ async function resetPassword(name, password) {
   return generated ? pw : undefined;
 }
 // Sign-in check for a named user. Always runs a full scrypt, so timing doesn't reveal which
-// names exist. Returns the role, or null.
+// names exist. Returns { role, stamp } or null. The stamp is of the record that was checked, so a
+// password reset during the check ends the new session at once.
 async function verifyUser(name, password) {
   let u = null;
   try { u = getUser(cleanName(name)); } catch { /* bad name: treated like an unknown one */ }
   const usable = u && !u.disabled && u.pw_hash;
   const ok = await auth.verifyPassword(password, usable ? JSON.parse(u.pw_hash) : null);
-  return ok && usable ? u.role : null;
+  return ok && usable ? { role: u.role, stamp: stampOf(u) } : null;
 }
 // The role a live session has right now. A user disabled or deleted (even by the CLI, in another
 // process) loses access on the next request.

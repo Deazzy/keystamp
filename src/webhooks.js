@@ -26,8 +26,9 @@ const now = () => Math.floor(Date.now() / 1000);
 const PRIVATE = new net.BlockList();
 for (const [a, n] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12],
   ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4]]) PRIVATE.addSubnet(a, n, 'ipv4');
-// ::/96 also covers the old IPv4-compatible form (::127.0.0.1); 2002::/16 (6to4) can embed any IPv4.
-for (const [a, n] of [['::', 96], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8], ['64:ff9b::', 96], ['2002::', 16]]) PRIVATE.addSubnet(a, n, 'ipv6');
+// ::/96 also covers the old IPv4-compatible form (::127.0.0.1); 2002::/16 (6to4), 2001::/32 (Teredo)
+// and 64:ff9b:1::/48 (local NAT64) can embed any IPv4.
+for (const [a, n] of [['::', 96], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8], ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['2001::', 32], ['2002::', 16]]) PRIVATE.addSubnet(a, n, 'ipv6');
 
 const allowPrivate = () => process.env.KEYSTAMP_WEBHOOKS_ALLOW_PRIVATE === '1';
 

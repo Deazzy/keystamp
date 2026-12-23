@@ -12,7 +12,9 @@ const cfg = require('./config');
 function issue(product, row, hwid, days) {
   row = db.startKeyClock(row); // a first-use key starts its clock here too, so the file can't outlive it
   const issued = db.now();
-  let validUntil = issued + Math.round(days * 86_400);
+  // The key's own offline_days is capped, so a customer always gets a file. Days typed by an admin
+  // are refused when out of range.
+  let validUntil = days === row.offline_days ? Math.min(issued + Math.round(days * 86_400), db.MAX_EXPIRY) : db.expiryAt(issued, days);
   if (row.expires != null) validUntil = Math.min(validUntil, row.expires);
   const data = JSON.stringify({
     v: cfg.proto,
@@ -29,6 +31,7 @@ function issue(product, row, hwid, days) {
     valid_until: validUntil,
   });
   const sig = kc.sign(product, data).toString('base64');
+  db.noteOfflineIssue(row.key, hwid, validUntil); // here, so files made by an admin hold the seat too
   return { file: JSON.stringify({ format: 'keystamp-license-v1', data, sig }, null, 2) + '\n', validUntil };
 }
 

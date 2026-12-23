@@ -97,6 +97,7 @@ function plainError(res, code, msg) { json(res, code, { error: msg }); }
 // so a client hammering the server can't grow the list that every later request has to scan.
 const hits = new Map(); // ip -> [timestamps]
 function rateLimited(ip) {
+  ip = db.ipKey(ip); // IPv6 by /64: one visitor owns every address in it
   const t = Date.now();
   const win = cfg.rateWindowSec * 1000;
   let arr = hits.get(ip);
@@ -115,9 +116,11 @@ setInterval(() => {
     if (keep.length) hits.set(ip, keep); else hits.delete(ip);
   }
   for (const [ip, arr] of adminFails) if (!arr.some((x) => t - x < 60_000)) adminFails.delete(ip);
-  db.sweepSessions();
   webhooks.deliverDue().catch(() => {});
-  webhooks.prune();
+  // An exception in a timer ends the process. A busy or full database gets another try in a minute.
+  for (const job of [db.sweepSessions, webhooks.prune]) {
+    try { job(); } catch (e) { console.error('[cleanup]', e && e.message); }
+  }
   addon.emit('sweep', { n: ++sweeps });
 }, 60 * 1000).unref();
 
@@ -288,7 +291,6 @@ async function handleOffline(ctx) {
   const r = db.evaluateKey(product, key, hwid, ip);
   if (!r.ok) return fail(r.reason);
   const { file, validUntil } = offline.issue(product, db.getKey(key), hwid, row.offline_days);
-  db.noteOfflineIssue(key, hwid, validUntil);
   db.log('offline_issue', { key, hwid, ip, detail: `until ${validUntil}`, product: product.id });
   res.writeHead(200, { 'content-type': 'application/json', 'content-disposition': `attachment; filename="${product.id}.lic"` });
   res.end(file);
@@ -337,13 +339,14 @@ function publicKeyRow(k) {
 
 async function handleAdmin(req, res, ip, parts) {
   if (!cfg.adminApi) return plainError(res, 404, 'not found');
-  if (adminThrottled(ip)) return plainError(res, 429, 'slow down');
+  const visitor = db.ipKey(ip);
+  if (adminThrottled(visitor)) return plainError(res, 429, 'slow down');
   // The admin token, or a named API key (src/team.js). Failures of either feed the same throttle.
   const bearer = adminToken.fromRequest(req);
   let by = 'admin_api';
   if (!adminToken.matches(bearer, adminToken.load())) {
     const k = team.apiKeyAuth(bearer);
-    if (!k) { adminFails.get(ip).push(Date.now()); return plainError(res, 401, 'unauthorized'); }
+    if (!k) { adminFails.get(visitor).push(Date.now()); return plainError(res, 401, 'unauthorized'); }
     if (k.scope === 'read' && req.method !== 'GET') return plainError(res, 403, 'this API key is read-only');
     by = `api:${k.name}`;
   }
@@ -363,7 +366,7 @@ async function handleAdmin(req, res, ip, parts) {
     if (req.method === 'POST') {
       try {
         const pol = db.createPolicy(p.id, { name: body.name, kind: body.kind || 'perpetual', days: body.days,
-          maxMachines: body.max_machines == null ? 1 : body.max_machines, maxConcurrent: body.max_concurrent || 0,
+          maxMachines: body.max_machines, maxConcurrent: body.max_concurrent,
           features: body.features || [], offlineDays: body.offline_days || 0, ...ops.limitOpts(body) });
         return json(res, 201, pol);
       } catch (e) { return plainError(res, 400, e.message); }
@@ -380,8 +383,8 @@ async function handleAdmin(req, res, ip, parts) {
       const row = ops.mint({
         product: p.id, policy: fromPolicy ? String(body.policy) : null,
         plan: body.plan ? String(body.plan) : null, days: days == null ? undefined : days,
-        maxMachines: body.max_machines != null ? Number(body.max_machines) : fromPolicy ? null : 1,
-        maxConcurrent: body.max_concurrent != null ? Number(body.max_concurrent) : null,
+        maxMachines: body.max_machines ?? (fromPolicy ? null : 1),
+        maxConcurrent: body.max_concurrent,
         features: body.features != null ? body.features : null,
         offlineDays: body.offline_days != null ? Number(body.offline_days) : null,
         key: body.key ? String(body.key) : null, note: body.note == null ? null : String(body.note),
@@ -400,7 +403,7 @@ async function handleAdmin(req, res, ip, parts) {
     if (req.method === 'POST' && c === 'offline') {
       if (!body.hwid) return plainError(res, 400, 'hwid required');
       const days = body.days == null ? (row.offline_days || 30) : Number(body.days);
-      if (!(days > 0)) return plainError(res, 400, 'days must be a positive number');
+      if (!(days > 0 && (body.days == null || days <= 36_500))) return plainError(res, 400, 'days must be a positive number, up to 36500');
       const { file } = offline.issue(db.getProduct(row.product), row, String(body.hwid), days);
       db.log('offline_issue', { key, hwid: String(body.hwid), detail: by, product: row.product });
       res.writeHead(200, { 'content-type': 'application/json' });

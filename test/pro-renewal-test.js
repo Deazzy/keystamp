@@ -76,6 +76,11 @@ try {
   if (out.updatesUntil !== oldEnd + YEAR || out.buyer !== 'buyer_A' || out.expires !== null) { failed++; console.log('FAIL pro-issue --renew: ' + JSON.stringify(out)); }
   const other = crypto.generateKeyPairSync('ed25519');
   fs.writeFileSync(path.join(dir, 'k2'), other.privateKey.export({ format: 'pem', type: 'pkcs8' }));
+  for (const flag of ['--updates', '--days', '--renew']) {
+    let made = true;
+    try { run(flag); } catch { made = false; }
+    if (made) { failed++; console.log(`FAIL pro-issue made a license from ${flag} with no value`); }
+  }
   let refused = false;
   try { execFileSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'pro-issue.js'), '--key', path.join(dir, 'k2'), '--email', 'a@example.com', '--renew', path.join(dir, 'old.lic')], { stdio: 'ignore' }); } catch { refused = true; }
   if (!refused) { failed++; console.log('FAIL pro-issue --renew accepted a license signed by another key'); }

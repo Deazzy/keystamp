@@ -3,6 +3,8 @@
 // one finding and checks it is fixed.
 const { check, done } = require('./_tmpenv'); // must load first: throwaway DB + keys
 const fs = require('node:fs');
+const http = require('node:http');
+const Database = require('better-sqlite3');
 const { Readable } = require('node:stream');
 const L = require('../src/licensing');
 const db = require('../src/db');
@@ -113,6 +115,156 @@ async function main() {
   check('upload race: one wins, one gets 409', res2.filter((r) => r.status === 'fulfilled').length === 1);
   check('upload race: the winner\'s file is still on disk', !!won && fs.existsSync(releases.filePath(won)));
 
+  await audit();
   done();
+}
+
+// ---- December 2026 audit of the license server ----------------------------------------------
+async function audit() {
+  const other = new Database(process.env.KEYSTAMP_DB, { timeout: 0 }); // stands in for the web admin's process
+  const poke = other.prepare("INSERT INTO settings (k, v) VALUES ('poke', '1') ON CONFLICT(k) DO UPDATE SET v = v + 1");
+
+  // The other process tries to write before every single statement of each operation.
+  const proto = Object.getPrototypeOf(db.open().prepare('SELECT 1'));
+  const ops3 = { get: proto.get, run: proto.run, all: proto.all };
+  const k = db.mintKey({ product: 'rev', maxMachines: 5, maxIps: 5 }).key;
+  let points = 0, broke = 0, n = 0;
+  const operations = {
+    login: () => db.evaluateKey(p, k, 'M1', '4.4.4.4'), heartbeat: () => db.heartbeatCheck(p, k, 'M1', '4.4.4.4'),
+    trial: () => db.startTrial(p, 'race-' + n, null, '4.4.' + n + '.1'), ban: () => ops.perform('ban', db.mintKey({ product: 'rev' }).key),
+    'give a seat back': () => { db.evaluateKey(p, k, 'M2'); db.open().prepare('DELETE FROM releases').run(); return db.deactivate(p, k, 'M2'); },
+  };
+  for (const fn of Object.values(operations)) {
+    for (let at = 1, more = true; more; at++, n++) {
+      let i = 0, busy = false;
+      for (const m of Object.keys(ops3)) proto[m] = function (...a) {
+        if (!busy && this.database !== other && ++i === at) { busy = true; try { ops3.run.call(poke); } catch { /* it has to wait */ } busy = false; }
+        return ops3[m].apply(this, a);
+      };
+      try { fn(); } catch { broke++; } finally { Object.assign(proto, ops3); }
+      more = i >= at;
+      if (more) points++;
+    }
+  }
+  check(`two processes: no operation fails when the web admin writes at the same moment (${points} points, ${broke} failed)`, points > 30 && broke === 0);
+
+  // The once-a-minute cleanup runs in a timer: an exception there would end the whole server.
+  const realInterval = global.setInterval;
+  let tick;
+  global.setInterval = (fn, ms) => { if (ms === 60_000) tick = fn; return realInterval(fn, ms); };
+  const { server, rateLimited, rateHits } = require('../src/server');
+  global.setInterval = realInterval;
+  db.open().pragma('busy_timeout = 0');
+  other.exec('BEGIN IMMEDIATE');
+  check('cleanup: a locked database does not crash the server', !throws(tick));
+  other.exec('ROLLBACK');
+  db.open().pragma('busy_timeout = 5000');
+
+  // One IPv6 home or VPS owns 2^64 addresses.
+  let trials = 0;
+  for (let i = 1; i <= 20; i++) if (db.startTrial(p, 'v6-' + i, null, `2001:db8:7:7::${i.toString(16)}`, 3).ok) trials++;
+  check(`trials: IPv6 rotation inside one /64 stays under the cap (${trials} of 3)`, trials === 3);
+  for (let i = 1; i <= 50; i++) rateLimited(`2001:db8:8:8::${i.toString(16)}`);
+  check('rate limit: one /64 is one visitor', [...rateHits.keys()].filter((x) => x.startsWith('2001:db8:8:8:')).length === 1);
+  rateHits.clear();
+
+  // A download the customer cancels must not leave the file open.
+  await releases.add({ product: 'rev', version: '3.0.0', name: 'big.zip' }, Readable.from([Buffer.alloc(8 << 20)]));
+  releases.setPublished('rev', 'stable', '3.0.0', true);
+  const kd = db.mintKey({ product: 'rev' }).key;
+  db.evaluateKey(p, kd, 'DL');
+  await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
+  const realOpen = fs.createReadStream;
+  let file;
+  fs.createReadStream = (...a) => (file = realOpen(...a));
+  await new Promise((resolve) => {
+    const rq = http.request({ port: server.address().port, host: '127.0.0.1', method: 'POST', path: '/v1/products/rev/download' }, (r) => {
+      r.once('data', () => { r.destroy(); setTimeout(resolve, 300); });
+    });
+    rq.on('error', () => {});
+    rq.end(JSON.stringify({ key: kd, hwid: 'DL' }));
+  });
+  fs.createReadStream = realOpen;
+  check('download: a cancelled download closes its file', !!file && file.destroyed);
+
+  // A junk key from a stranger is logged, but not all 8 KB of it.
+  await fetch(`http://127.0.0.1:${server.address().port}/v1/products/rev/heartbeat`, { method: 'POST', body: JSON.stringify({ key: 'J'.repeat(8000), hwid: 'H', nonce: 'n' }) });
+  check('log: an oversized key is shortened', db.recentLogs(1)[0].key.length === 256);
+  // The admin API must not turn a blank limit into 0 on its way to those checks.
+  const cfg = require('../src/config');
+  cfg.adminApi = true;
+  const api = async (path, body) => {
+    const r = await fetch(`http://127.0.0.1:${server.address().port}/v1/admin/${path}`, { method: 'POST', headers: { authorization: `Bearer ${require('../src/admin-token').load()}` }, body: JSON.stringify(body) });
+    return { code: r.status, body: await r.json() };
+  };
+  for (const bad of ['', [], false, 'two']) {
+    const r = [];
+    for (const f of ['max_machines', 'max_concurrent']) for (const [path, extra] of [['products/rev/keys', {}], ['products/rev/policies', { name: 'api' }]]) r.push((await api(path, { ...extra, [f]: bad })).code);
+    check(`admin API: a limit of ${JSON.stringify(bad)} gets 400 (${r})`, r.every((c) => c === 400));
+  }
+  const plainKey = await api('products/rev/keys', {});
+  check('admin API: a key without limits still gets one machine', plainKey.code === 201 && plainKey.body.max_machines === 1);
+  check('admin API: an endless offline file is refused', (await api(`keys/${plainKey.body.key}/offline`, { hwid: 'X', days: 1e11 })).code === 400);
+  // Every offline_days a plan can hold gets a signed answer; the file ends by the year 9999.
+  const kc = require('../src/crypto');
+  const LAST = 253_402_300_799, edge = Math.floor((LAST - db.now()) / DAY); // the last whole day that fits
+  for (const offlineDays of [0, 1, 36_500, 36_501, edge, edge + 1, 9_999_999, 999_999_999]) {
+    db.createPolicy('rev', { name: 'off', offlineDays });
+    const key = db.mintKey({ product: 'rev', policy: 'off' }).key;
+    const r = await fetch(`http://127.0.0.1:${server.address().port}/v1/products/rev/offline`, { method: 'POST', body: JSON.stringify({ key, hwid: 'PC', nonce: 'n' }) });
+    const env = await r.json();
+    const d = env.sig && kc.verify(p, env.data, env.sig) ? JSON.parse(env.data) : {};
+    const want = Math.min(db.now() + offlineDays * DAY, LAST);
+    check(`offline_days ${offlineDays}: signed answer, file ends in time`, r.status === 200 && (offlineDays ? d.t === 'offline' && d.valid_until === want : d.reason === 'offline_not_allowed'));
+    if (offlineDays) check(`offline_days ${offlineDays}: the admin API can issue it too`, (await api(`keys/${key}/offline`, { hwid: 'PC' })).code === 200);
+  }
+  const typed = db.mintKey({ product: 'rev', offlineDays: 30 });
+  check('offline: days typed by an admin are still refused outside the range',
+    (await api(`keys/${typed.key}/offline`, { hwid: 'PC', days: 36_501 })).code === 400 && throws(() => offline.issue(p, typed, 'PC', edge + 1)) && !throws(() => offline.issue(p, typed, 'PC', edge)));
+  server.close(); server.closeAllConnections();
+
+  // A file issued by an admin (CLI, panel, API) holds the seat like one the app asked for.
+  const ko = db.mintKey({ product: 'rev', maxMachines: 1 }).key;
+  db.evaluateKey(p, ko, 'PC');
+  offline.issue(p, db.getKey(ko), 'PC', 30);
+  check('offline: the app cannot give back a seat whose admin-issued file still works', db.deactivate(p, ko, 'PC').reason === 'offline_active');
+
+  // 0 means "no limit", so a value that is not a count must never turn into 0.
+  const seen = (f) => { try { return f(); } catch { return 'refused'; } };
+  for (const bad of [-1, 0.5, 'two', Number.NaN, Infinity, false, '', ' ', []]) {
+    const got = ['maxMachines', 'maxConcurrent', 'maxIps'].flatMap((f) => [seen(() => db.mintKey({ product: 'rev', [f]: bad })), seen(() => db.createPolicy('rev', { name: 'bad', [f]: bad }))]);
+    for (const [act, f] of [['ips', 'ips'], ['seats', 'seats']]) got.push(seen(() => ops.perform(act, ko, { [f]: bad })));
+    check(`limits: ${typeof bad} ${JSON.stringify(bad)} is refused, not read as unlimited`, got.every((x) => x === 'refused'));
+  }
+  check('limits: null is refused by the key actions', ['ips', 'seats'].every((f) => seen(() => ops.perform(f, ko, { [f]: null })) === 'refused'));
+  db.createPolicy('rev', { name: 'team', maxMachines: 7, maxConcurrent: 2, maxIps: 3 });
+  const kept = db.createPolicy('rev', { name: 'team', ...ops.limitOpts({ max_ips: '' }) });
+  check('limits: saving a plan without its limits keeps them', kept.max_machines === 7 && kept.max_concurrent === 2 && kept.max_ips === 3);
+  check('limits: 0 and number text still work', db.mintKey({ product: 'rev', maxMachines: 0 }).max_machines === 0 && db.mintKey({ product: 'rev', maxMachines: '4' }).max_machines === 4);
+
+  // new Date(expires * 1000).toISOString() throws past year 275760, which broke the CSV export and CLI list.
+  const readable = (row) => { const x = row.expires ?? db.now() + (row.pending_days || 0) * DAY; return !throws(() => new Date(x * 1000).toISOString()); };
+  for (const days of [1e11, 1e300, -1e11]) for (const start of ['created', 'first_use']) {
+    const k1 = db.mintKey({ product: 'rev', days: 30, expiryStart: start }).key;
+    seen(() => ops.perform('extend', k1, { days }));
+    const minted = seen(() => db.mintKey({ product: 'rev', days, expiryStart: start }));
+    seen(() => db.createPolicy('rev', { name: 'far', kind: 'perpetual', days, expiryStart: start }));
+    const viaPlan = seen(() => db.mintKey({ product: 'rev', policy: 'far' }));
+    check(`expiry: ${days} days (${start}) never stores a date that can't be shown`, readable(db.getKey(k1)) && [minted, viaPlan].every((x) => x === 'refused' || readable(x)));
+  }
+  const far = db.mintKey({ product: 'rev', days: 36_500 }).key;
+  check('expiry: 100 years and a normal extension still work', ops.perform('extend', far, { days: 30 }).expires === db.now() + 36_530 * DAY);
+
+  // The README's copy-paste check runs on whatever a stranger posts to the customer's server.
+  const readme = fs.readFileSync(require('node:path').join(__dirname, '..', 'README.md'), 'utf8');
+  const code = /function verify\(rawBody[\s\S]*?\n}\n/.exec(readme)[0];
+  const verify = new Function('crypto', `${code} return verify;`)(require('node:crypto'));
+  const at = Math.floor(Date.now() / 1000), sig = (when) => `t=${when},v1=${webhooks.sign('s', when, '{}')}`;
+  check('README verify: a real signature passes', verify('{}', sig(at), 's') === true);
+  const forged = [undefined, '', 'x', `t=${at}`, `t=${at},v1=`, `t=${at},v1=${'\u00e9'.repeat(64)}`, `t=${at},v1=${'0'.repeat(64)}`, sig(at - 301), sig('NaN')];
+  check('README verify: bad, old or missing signatures return false and never throw', forged.every((h) => { try { return verify('{}', h, 's') === false; } catch { return false; } }));
+
+  for (const ip of ['64:ff9b:1::7f00:1', '2001:0:1::1']) check(`ssrf: ${ip} refused`, webhooks.isPrivateIp(ip));
+  other.close();
 }
 main().catch((e) => { console.error(e); process.exit(1); });

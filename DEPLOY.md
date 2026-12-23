@@ -161,7 +161,7 @@ The panel binds to **localhost only. Never put it on a public tunnel.** Reach it
 
 To keep it running, install `deploy/keystamp-web.service` the same way as the server.
 
-**Lockdown** (top-right toggle) refuses every login and heartbeat on the server at once.
+**Lockdown** (Settings > Server) refuses every login and heartbeat on the server at once.
 `npm run admin -- product lock <id>` does the same for one product.
 
 ## HTTP admin API (optional)

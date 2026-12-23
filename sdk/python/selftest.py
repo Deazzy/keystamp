@@ -1,11 +1,14 @@
 """Self-check used by test/sdks-test.js (see quickstart.py for a readable example):
-    python selftest.py <server> <product> <pubkey> <key> <machine> <key2> <cache-dir>
+    python selftest.py <server> <product> <pubkey> <key> <machine> <key2> <cache-dir> <flaky-server>
 """
+import ntpath
 import os
 import sys
 import time
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import keystamp  # noqa: E402
 from keystamp import Keystamp, LicenseClient, LicenseError, machine_id  # noqa: E402
 
 
@@ -71,6 +74,33 @@ def main():
     except LicenseError as e:
         assert e.reason == "invalid_key" and "typos" in str(e) and ks.saved_key == key2
     print("high-level ok")
+
+    # Replies that can't be read count as "couldn't reach the server", so the offline grace applies.
+    for mode in ("cut", "types", "deep", "utf8"):
+        try:
+            lic = Keystamp(sys.argv[8] + "/" + mode, product, pub, cache_dir=cache, heartbeat=False).check()
+        except Exception as e:
+            sys.exit("FAIL: unreadable reply (%s) raised %r" % (mode, e))
+        assert lic.offline, mode
+    for text in ('{"data":1,"sig":"AA=="}', '{"data":"x","sig":1}', "[" * 200000):
+        try:
+            c.verify_license_file(text, machine)
+            sys.exit("FAIL: broken license file accepted")
+        except LicenseError as e:
+            assert e.reason == "bad_file", e.reason
+    print("unreadable replies ok")
+
+    # Windows: never run a reg.exe planted in the current folder.
+    ran = []
+
+    def fake_run(cmd, **_kw):
+        ran.append(cmd[0])
+        return mock.Mock(stdout="    MachineGuid    REG_SZ    abc")
+    with mock.patch.object(keystamp.platform, "system", return_value="Windows"), \
+            mock.patch.object(keystamp.subprocess, "run", fake_run):
+        machine_id(product, cache)
+    assert len(ran) == 1 and ntpath.isabs(ran[0]), ran
+    print("reg.exe path ok")
     print("ALL OK")
 
 

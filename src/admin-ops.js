@@ -39,17 +39,11 @@ const ACTIONS = {
   plan:         { event: 'admin_plan',       run: (k, a) => db.setPlan(k, a.plan || 'default'), detail: (a) => `plan=${a.plan || 'default'}` },
   note:         { event: 'admin_note',       run: (k, a) => db.setNote(k, a.note == null || a.note === '' ? null : String(a.note)) },
   features:     { event: 'admin_features',   run: (k, a) => db.setFeatures(k, a.features || ''), detail: (a) => `features=${db.parseFeatures(a.features || '').join(',')}` },
-  ips:          { event: 'admin_ips',        run: (k, a) => db.setMaxIps(k, seatCount(a.ips)), detail: (a) => `max_ips=${seatCount(a.ips)}` },
+  ips:          { event: 'admin_ips',        run: (k, a) => db.setMaxIps(k, a.ips), detail: (a) => `max_ips=${db.count(a.ips)}` },
   metadata:     { event: 'admin_metadata',   run: (k, a) => db.setMetadata(k, a.metadata ?? requireArg(a, 'metadata')) },
-  seats:        { event: 'admin_seats',      run: (k, a) => db.setMaxMachines(k, seatCount(a.seats)), detail: (a) => `seats=${seatCount(a.seats)}` },
+  seats:        { event: 'admin_seats',      run: (k, a) => db.setMaxMachines(k, a.seats), detail: (a) => `seats=${db.count(a.seats)}` },
   delete:       { event: 'admin_delete',     run: (k) => db.deleteKey(k) },
 };
-
-function seatCount(v) {
-  const n = Number(v);
-  if (!Number.isInteger(n) || n < 0) throw new AdminError(400, 'seats must be a whole number, 0 or more (0 = unlimited)');
-  return n;
-}
 
 // Runs one action on one key and logs it, all in one transaction.
 // Returns the key row after the change (null after delete).
@@ -80,9 +74,10 @@ function mint(opts, { via = 'unknown' } = {}) {
 }
 
 // The abuse limits, first-use expiry and metadata from an API or panel body (snake_case).
-// Missing fields are null, so a policy's own values apply.
+// Missing fields are null, so a policy's own values apply. A form field left blank counts as missing.
 function limitOpts(b = {}) {
-  return { maxIps: b.max_ips ?? null, ipTimeoutDays: b.ip_timeout_days ?? null, machineTimeoutDays: b.machine_timeout_days ?? null,
+  const given = (v) => (v === '' ? null : v ?? null);
+  return { maxIps: given(b.max_ips), ipTimeoutDays: given(b.ip_timeout_days), machineTimeoutDays: given(b.machine_timeout_days),
            expiryStart: b.expiry_start ?? null, metadata: b.metadata ?? null };
 }
 

@@ -16,16 +16,21 @@ const RELEASES_PER_30D = 3;             // self-service seat releases allowed pe
 //   seats     max machines (0 = unlimited)
 //   conc      max machines running at once (0 = no limit)
 //   days      key length, or null for a key that never ends
-function seatModel({ id, seats, conc, days = null, hwids = ['A', 'B', 'C'], waits = ['minute', 'stale', '10days'],
+//   timeout   days a machine may go unused before it frees its seat (0 = never)
+function seatModel({ id, seats, conc, days = null, timeout = 0, hwids = ['A', 'B', 'C'], waits = ['minute', 'stale', '10days'],
                      admin = ['ban', 'unban', 'reset', 'one-seat', 'sweep'], depth = 6, quickDepth = 5, label = '' }) {
   const product = { id };
   let key = null;
 
   const spec = {
     init: (ctx) => ({ t: ctx.t, banned: false, expires: days == null ? null : ctx.t + days * DAY,
-                      seats, lowered: false, machines: {}, releases: [] }),
+                      seats, lowered: false, machines: {}, first: {}, used: {}, releases: [] }),
     step(s, action) {
       const [verb, h] = action.split(' ');
+      // used = when each machine last did anything, giving its floating slot back included.
+      if (timeout > 0 && (verb === 'login' || verb === 'heartbeat')) {
+        for (const m of Object.keys(s.machines)) if (s.used[m] < s.t - timeout * DAY) delete s.machines[m];
+      }
       const running = (others) => Object.entries(s.machines)
         .filter(([m, seen]) => (others ? m !== h : true) && seen != null && seen >= s.t - W).length;
       const usable = () => {
@@ -43,7 +48,7 @@ function seatModel({ id, seats, conc, days = null, hwids = ['A', 'B', 'C'], wait
         if (bad) expect = { ok: false, reason: bad };
         else if (conc > 0 && running(true) >= conc) expect = { ok: false, reason: 'concurrent_limit' };
         else if (!known && s.seats > 0 && count >= s.seats) expect = { ok: false, reason: noSeat() };
-        else s.machines[h] = s.t;
+        else { if (!known) s.first[h] = s.t; s.machines[h] = s.used[h] = s.t; }
       } else if (verb === 'heartbeat') {
         const bad = usable();
         const stale = !known || s.machines[h] == null || s.machines[h] < s.t - W;
@@ -51,11 +56,11 @@ function seatModel({ id, seats, conc, days = null, hwids = ['A', 'B', 'C'], wait
         else if (s.seats > 0 && !known) expect = { ok: false, reason: count === 0 ? 'not_activated' : noSeat() };
         else if (conc > 0 && !known) expect = { ok: false, reason: 'not_activated' };
         else if (conc > 0 && stale && running(true) >= conc) expect = { ok: false, reason: 'concurrent_limit' };
-        else if (known) s.machines[h] = s.t;
+        else if (known) s.machines[h] = s.used[h] = s.t;
       } else if (verb === 'release') {
         const recent = s.releases.filter((r) => r >= s.t - 30 * DAY).length;
         if (!known) expect = { ok: false, reason: 'not_activated' };
-        else if (conc > 0) s.machines[h] = null;               // stops counting as running
+        else if (conc > 0) { s.machines[h] = null; s.used[h] = s.t; } // stops counting as running
         else if (recent >= RELEASES_PER_30D) expect = { ok: false, reason: 'release_limit' };
         else { delete s.machines[h]; s.releases.push(s.t); }
       } else if (verb === 'wait') {
@@ -99,11 +104,11 @@ function seatModel({ id, seats, conc, days = null, hwids = ['A', 'B', 'C'], wait
   const recentReleases = (rs, t) => rs.filter((r) => r >= t - 30 * DAY).map((r) => Math.min(t - r, 31 * DAY)).sort((a, b) => a - b);
 
   return {
-    name: `seats=${seats} floating=${conc}${days == null ? '' : ` ${days}-day key`}${label}`,
+    name: `seats=${seats} floating=${conc}${days == null ? '' : ` ${days}-day key`}${timeout ? ` ${timeout}-day machine timeout` : ''}${label}`,
     depth, quickDepth,
     setup(ctx) {
       db.createProduct({ id });
-      key = db.mintKey({ product: id, maxMachines: seats, maxConcurrent: conc, days }).key;
+      key = db.mintKey({ product: id, maxMachines: seats, maxConcurrent: conc, days, machineTimeoutDays: timeout }).key;
       ctx.key = key;
     },
     spec, actions,
@@ -124,7 +129,8 @@ function seatModel({ id, seats, conc, days = null, hwids = ['A', 'B', 'C'], wait
     },
     key(s, ctx) {
       const v = this.view(s, ctx);
-      return JSON.stringify([v, s.lowered, s.expires == null ? null : Math.max(-1, Math.min(s.expires - s.t, 100 * DAY))]);
+      const idle = timeout ? Object.keys(s.machines).sort().map((m) => [s.used[m], s.first[m]].map((x) => Math.min(s.t - x, timeout * DAY + 1))) : 0; // first_seen is hidden state
+      return JSON.stringify([v, idle, s.lowered, s.expires == null ? null : Math.max(-1, Math.min(s.expires - s.t, 100 * DAY))]);
     },
     properties: [
       { name: 'never more machines than seats (unless the admin lowered the limit)',
@@ -265,6 +271,9 @@ const models = () => [
               depth: 10, quickDepth: 9, label: ' (release limit)' }),
   seatModel({ id: 'model_float', seats: 0, conc: 1, hwids: ['A', 'B'] }),
   seatModel({ id: 'model_both', seats: 2, conc: 1 }),
+  // Two short waits fit inside the timeout and three do not.
+  seatModel({ id: 'model_idle', seats: 1, conc: 1, timeout: 25, hwids: ['A', 'B'], waits: ['stale', '10days'], admin: ['reset'], depth: 8, quickDepth: 7 }),
+  seatModel({ id: 'model_idle2', seats: 2, conc: 0, timeout: 15, waits: ['10days'], admin: [] }),
   trialModel(),
   sessionModel(),
 ];
