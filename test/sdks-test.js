@@ -189,7 +189,9 @@ async function main() {
     require('node:fs').copyFileSync(path.join(__dirname, '..', 'sdk', 'python', 'keystamp.py'), path.join(dir, 'keystamp.py'));
     spawnSync(process.execPath, [path.join(__dirname, '..', 'sdk', 'snippet.js'), '--lang', 'python', '--product', 'sdkapp', '--server', base, '--out', path.join(dir, 'app.py')]);
     const key3 = db.mintKey({ product: 'sdkapp', policy: 'pro' }).key;
-    const q = await runEnv(python, [path.join(dir, 'app.py')], { ...quickEnv(dir), KEYSTAMP_LICENSE_KEY: key3 });
+    // quickEnv moves HOME, which would hide a cryptography installed with `pip install --user`.
+    const PYTHONUSERBASE = spawnSync(python, ['-m', 'site', '--user-base'], { encoding: 'utf8' }).stdout.trim();
+    const q = await runEnv(python, [path.join(dir, 'app.py')], { ...quickEnv(dir), KEYSTAMP_LICENSE_KEY: key3, PYTHONUSERBASE });
     if (!/Licensed: pro/.test(q.stdout)) console.log(q.stdout, q.stderr);
     check('snippet: generated Python quickstart runs', q.status === 0 && /Licensed: pro/.test(q.stdout));
   } else console.log('  skip  Python SDK (python + `pip install cryptography` not found)');
