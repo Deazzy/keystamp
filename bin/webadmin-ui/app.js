@@ -105,7 +105,19 @@
   const STATUS = { active: ['green', t('status.active')], new: ['blue', t('status.new')], expired: ['amber', t('status.expired')], banned: ['red', t('status.banned')] };
   // A "trial" plan of kind "trial" from policy "trial" reads as one word, not three.
   const planMeta = (s) => { const x = [s.kind !== s.plan && s.kind, s.policy && s.policy !== s.plan && t('plan.policy', { name: s.policy })].filter(Boolean); return x.length ? ' <span class="faint">' + esc(x.join(', ')) + '</span>' : ''; };
-  const statusHtml = (st) => { const [c, l] = STATUS[st] || ['', st]; return '<span class="status pill' + (c ? ' ' + c : '') + '"><span class="dot ' + c + '"></span>' + esc(l) + '</span>'; };
+  const statusHtml = (st) => { const [c, l] = STATUS[st] || ['', st]; return '<span class="status ' + c + '">' + esc(l) + '</span>'; };
+  const ICONS = {
+    extend: 'M2.5 4h11v9.5h-11zM2.5 7h11M5.5 2.5V5M10.5 2.5V5M8 8.7v3.2M6.4 10.3h3.2',
+    lifetime: 'M8 8C6.8 6.3 5.6 5.5 4.4 5.5a2.5 2.5 0 0 0 0 5C5.6 10.5 6.8 9.7 8 8s2.4-2.5 3.6-2.5a2.5 2.5 0 0 1 0 5C10.4 10.5 9.2 9.7 8 8z',
+    reset: 'M3.2 8a5 5 0 1 0 1.6-3.7L3 6M3 2.8V6h3.2',
+    'key-ips': 'M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM2.5 8h11M8 2.5c-3 3.3-3 7.7 0 11 3-3.3 3-7.7 0-11',
+    'key-metadata': 'M6 2.5c-1.5 0-2 .7-2 2v1.7C4 7.4 3.5 8 2.5 8c1 0 1.5.6 1.5 1.8v1.7c0 1.3.5 2 2 2M10 2.5c1.5 0 2 .7 2 2v1.7c0 1.2.5 1.8 1.5 1.8-1 0-1.5.6-1.5 1.8v1.7c0 1.3-.5 2-2 2',
+    ban: 'M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM4.2 11.8l7.6-7.6',
+    unban: 'M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM5.4 8.2l1.8 1.8 3.4-3.8',
+    delete: 'M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.5 9h6l.5-9M6.8 7v4M9.2 7v4',
+    copy: 'M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3',
+  };
+  const icon = (n) => '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="' + ICONS[n] + '"/></svg>';
 
   const EVENTS = {
     license_ok: ['green', t('ev.license_ok')], license_fail: ['red', t('ev.license_fail')],
@@ -133,6 +145,7 @@
   const evName = (ev) => { const [c, l] = evLabel(ev); return '<span class="dot ' + c + '"></span><span>' + esc(l) + '</span>'; };
 
   // ---- DOM helpers -----------------------------------------------------------
+  function press(b, on) { b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
   function setText(el, v) { if (el && el.textContent !== String(v)) el.textContent = v; }
   function setHTML(el, h) { if (el && el._h !== h) { el.innerHTML = h; el._h = h; } }
   // Keyed list update: reuse nodes by id, touch only rows whose markup changed, keep order.
@@ -228,7 +241,7 @@
   // A modal with a form; submit(values, card) returns true to close or throws to show an error.
   function formDialog({ title, lead = '', fields, ok = t('common.save'), danger = false, submit, onOpen }) {
     openModal('<h2>' + esc(title) + '</h2>' + (lead ? '<p>' + lead + '</p>' : '') + '<form novalidate>' + fields +
-      '<div class="form-error" data-err></div><div class="modal-foot"><button type="button" class="btn" data-m="cancel">' + tx('common.cancel') + '</button><button type="submit" class="btn ' + (danger ? 'danger solid' : 'primary') + '" data-m="ok">' + esc(ok) + '</button></div></form>',
+      '<div class="form-error" data-err role="alert"></div><div class="modal-foot"><button type="button" class="btn" data-m="cancel">' + tx('common.cancel') + '</button><button type="submit" class="btn ' + (danger ? 'danger solid' : 'primary') + '" data-m="ok">' + esc(ok) + '</button></div></form>',
       (c) => {
         $('[data-m=cancel]', c).onclick = () => closeModal();
         $('form', c).onsubmit = async (ev) => {
@@ -329,7 +342,7 @@
   function enterApp() {
     $('#boot').classList.add('hidden'); $('#auth').classList.add('hidden'); $('#app').classList.remove('hidden');
     // The server refuses these for support anyway; hiding them just avoids dead ends.
-    $$('[data-nav=settings], [data-nav=apps], [data-nav=customers], [data-nav=sales], [data-nav=releases]').forEach((a) => a.classList.toggle('hidden', S.role !== 'owner'));
+    $$('[data-nav=settings], [data-nav=apps], [data-nav=customers], [data-nav=sales], [data-nav=releases], .page-head [data-action=mint]').forEach((a) => a.classList.toggle('hidden', S.role !== 'owner'));
     route(); startPolling();
   }
   function parseHash() {
@@ -343,10 +356,11 @@
     if (view !== S.view) {
       S.view = view;
       $$('.view').forEach((v) => v.classList.toggle('hidden', v.id !== 'v-' + view));
-      $$('[data-nav]').forEach((a) => a.classList.toggle('on', a.dataset.nav === view));
+      $$('[data-nav]').forEach((a) => { const on = a.dataset.nav === view; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
       setText($('#pageTitle'), TITLES[view]);
       document.title = TITLES[view] + ' · ' + document.title.split(' · ').pop();
       build(view);
+      $('#main').scrollTop = 0; // every page scrolls the same element
       void load(view); // load() shows its own errors
     }
     if (key && key !== S.openKey) void openKey(key);
@@ -380,19 +394,29 @@
   function setOffline(on) {
     if (S.offline === on) return;
     S.offline = on;
-    if (S.ov) applyOverview(S.ov);
+    renderSys();
+  }
+  // Server status: the state in words, a fact under it, and a stamp whose shape changes with the state.
+  function renderSys() {
+    const ov = S.ov, el = $('#sysState');
+    const [cls, mark, label, fact] = S.offline ? ['lost', '', t('sys.reconnecting'), ov ? t('sys.lastReached', { time: new Date(S.now * 1000).toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit' }) }) : '']
+      : !ov ? ['', '', t('sys.connecting'), '']
+      : ov.lockdown ? ['locked', '<path d="M.5 10h19"/>', t('reason.locked'), ov.server.lockChanged ? t('sys.lockedSince', { ago: ago(+ov.server.lockChanged) }) : '']
+      : ['serving', '<rect class="core" x="6" y="6" width="8" height="8" rx="1"/>', t('sys.serving'), ov.server.lastCheck ? t('sys.lastCheck', { ago: ago(ov.server.lastCheck) }) : t('sys.noChecks')];
+    el.className = 'sys ' + cls;
+    el.title = fact ? label + '\n' + fact : label; // the narrow sidebar shows only the stamp
+    const wide = $('#scState'); if (wide) wide.className = el.className;
+    for (const box of [el, wide]) if (box) setHTML(box, '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="2.5" width="15" height="15" rx="2.5"/>' + mark + '</svg><span><b>' + esc(label) + '</b>' + (fact ? '<span>' + esc(fact) + '</span>' : '') + '</span>');
   }
   function applyOverview(ov) {
     S.ov = ov; S.now = ov.now;
     $('#lockBanner').classList.toggle('hidden', !ov.lockdown);
     renderPro();
-    const sys = $('#sysState');
-    setHTML(sys, S.offline ? '<span class="dot amber"></span><span>' + tx('sys.reconnecting') + '</span>'
-      : ov.lockdown ? '<span class="dot red"></span><span>' + tx('reason.locked') + '</span>'
-      : '<span class="dot green"></span><span>' + tx('sys.serving') + '</span>');
+    renderSys();
     const n = $('#navOnline'); if (n) setText(n, ov.keys.online || '');
   }
   async function load(view) {
+    drawScene();
     routeBar(true);
     try {
       if (!S.ov) applyOverview(await api('/admin/api/overview', { bg: true }));
@@ -415,30 +439,30 @@
     const el = $('#v-' + view);
     if (view === 'overview') {
       // Overview dashboard. Everything here is fixed markup; numbers arrive later via setText/countTo.
-      const kpi = (id, l, icon, dot = '') => '<div class="kpi"><div class="l">' + (dot ? '<span class="dot ' + dot + '"></span>' : '') + esc(l) + '</div><div class="v" id="' + id + '">–</div><div class="d" id="' + id + 'd">&nbsp;</div></div>';
+      const kpi = (id, l) => '<div class="kpi"><div class="l">' + esc(l) + '</div><div class="v" id="' + id + '">–</div><div class="d" id="' + id + 'd">&nbsp;</div></div>';
       el.innerHTML =
         '<div class="dash">' +
-          '<div class="kpis">' +
-            '<div class="kpi ink"><div class="l">' + tx('ov.weekChecks') + '</div><div class="v" id="stWeek">–</div><div class="d"><span id="stWeekDelta" class="delta flat">–</span><span id="stWeekd">' + tx('ov.vsPrev7') + '</span></div>' +
+          '<div class="panel kpis">' +
+            '<div class="kpi"><div class="l">' + tx('ov.weekChecks') + '</div><div class="v" id="stWeek">–</div><div class="d"><span id="stWeekDelta" class="delta flat">–</span><span id="stWeekd">' + tx('ov.vsPrev7') + '</span></div>' +
               '</div>' +
-            kpi('stTotal', t('ov.totalKeys'), '<circle cx="5" cy="8" r="3"/><path d="M8 8h6M12 8v2.5"/>') +
-            kpi('stActive', t('status.active'), '<path d="M2 8h3l2-4 2 8 2-4h3"/>') +
-            kpi('stOnline', t('ov.onlineNow'), '', 'green') +
-            kpi('stAttn', t('ov.expOrBan'), '<path d="M8 2l6 11H2z"/><path d="M8 6.5v3M8 11.3v.1"/>') +
+            kpi('stTotal', t('ov.totalKeys')) +
+            kpi('stActive', t('status.active')) +
+            kpi('stOnline', t('ov.onlineNow')) +
+            kpi('stAttn', t('ov.expOrBan')) +
           '</div>' +
-          '<div class="panel span-8"><div class="pane-head"><div><h2>' + tx('ov.checksPerDay') + '</h2><div class="sub">' + tx('ov.checks14') + '</div></div><span class="spacer"></span>' +
+          '<div class="panel pair span-12"><div class="span-8"><div class="pane-head"><div><h2>' + tx('ov.checksPerDay') + '</h2><div class="sub">' + tx('ov.checks14') + '</div></div><span class="spacer"></span>' +
             '<div class="legend2"><span><i class="prev"></i>' + tx('ov.weekBefore') + '</span><span><i></i>' + tx('ov.thisWeek') + '</span></div></div>' +
             '<div class="barsx" id="bx"><div class="plot" id="bxPlot" role="img" aria-labelledby="bxDesc"><span class="lens" id="bxLens"></span></div><div class="xl" id="bxX"></div><div class="tip" id="bxTip"></div>' +
             '<p class="sr-only" id="bxDesc"></p><p class="empty-note hidden" id="bxEmpty">' + tx('ov.noChecks14') + '</p></div></div>' +
-          '<div class="panel span-4"><div class="pane-head"><div><h2>' + tx('ov.checkSuccess') + '</h2><div class="sub">' + tx('ov.last24') + '</div></div></div>' +
+          '<div class="span-4"><div class="pane-head"><div><h2>' + tx('ov.checkSuccess') + '</h2><div class="sub">' + tx('ov.last24') + '</div></div></div>' +
             '<div class="gauge"><div class="dial"><svg viewBox="0 0 220 124" id="gSvg" role="img" aria-labelledby="gDesc"><desc id="gDesc"></desc></svg>' +
             '<div class="read"><b id="gPct">–</b><span>' + tx('ov.ofChecksPassed') + '</span></div></div>' +
             '<div class="split"><span><i class="k-active"></i>' + tv('ov.nPassed', { n: '<b id="ok24">0</b>' }) + '</span><span><i class="k-banned"></i>' + tv('ov.nFailed', { n: '<b id="fail24">0</b>' }) + '</span></div>' +
-            '<div class="split faint small"><span>' + tv('ov.lastHour', { ok: '<b id="ok1h">0</b>', fail: '<b id="fail1h">0</b>' }) + '</span></div></div></div>' +
+            '<div class="split faint small"><span>' + tv('ov.lastHour', { ok: '<b id="ok1h">0</b>', fail: '<b id="fail1h">0</b>' }) + '</span></div></div></div></div>' +
           '<div class="panel span-12" id="usersPanel"><div class="users-head">' +
             '<div><div class="big" id="uTotal">–</div><div class="cap">' + tx('ov.users') + ' <span class="faint">· ' + tx('ov.usersSub') + '</span></div></div>' +
             '<div class="side"><div><b id="uNew">–</b><span>' + tx('ov.new30') + '</span></div><div><b id="uToday">–</b><span>' + tx('ov.activeToday') + '</span></div></div>' +
-            '<div class="seg" id="uSeg"><button data-useries="total" class="on">' + tx('ov.totalUsers') + '</button><button data-useries="active">' + tx('ov.activeEachDay') + '</button></div>' +
+            '<div class="seg" id="uSeg"><button data-useries="total" class="on" aria-pressed="true">' + tx('ov.totalUsers') + '</button><button data-useries="active" aria-pressed="false">' + tx('ov.activeEachDay') + '</button></div>' +
           '</div><div class="uchart" id="uChart"><svg id="uSvg" role="img" aria-labelledby="uDesc"><desc id="uDesc"></desc></svg><div class="tip" id="uTip"></div><p class="empty-note hidden" id="uEmpty">' + tx('ov.noUsers') + '</p></div>' +
           '<table class="sr-only"><caption>' + tx('ov.usersCaption') + '</caption><thead><tr><th>' + tx('ov.day') + '</th><th>' + tx('ov.totalUsers') + '</th><th>' + tx('ov.activeThatDay') + '</th></tr></thead><tbody id="uTable"></tbody></table></div>' +
           '<div class="panel span-12"><div class="pane-head"><div><h2>' + tx('ov.reqPerDay') + '</h2><div class="sub">' + tx('ov.checks30') + '</div></div><span class="spacer"></span>' +
@@ -448,17 +472,22 @@
           '<div class="panel flush span-12"><div class="panel-head"><h2>' + tx('ov.failingKeys') + '</h2><span class="sub">' + tx('ov.failingSub') + '</span></div>' +
             '<div class="table-wrap"><table><thead><tr><th>' + tx('common.key') + '</th><th class="num">' + tx('ov.failed') + '</th><th>' + tx('ov.mostCommon') + '</th><th class="num">' + tx('ov.ips') + '</th><th class="num">' + tx('common.machines') + '</th><th>' + tx('ov.lastFailure') + '</th></tr></thead><tbody id="failKeys"></tbody></table></div>' +
             '<div id="failKeysEmpty" class="empty hidden">' + tx('ov.noFailKeys') + '</div></div>' +
-          '<div class="panel span-7"><div class="pane-head"><div><h2>' + tx('ov.whenCheckIn') + '</h2><div class="sub">' + tx('ov.heatSub') + '</div></div></div>' +
+          '<div class="panel pair span-12"><div class="span-7"><div class="pane-head"><div><h2>' + tx('ov.whenCheckIn') + '</h2><div class="sub">' + tx('ov.heatSub') + '</div></div></div>' +
             '<div class="heat"><div class="grid" id="hGrid"></div><div class="foot"><span>' + tx('ov.fewer') + '</span><i></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i><span>' + tx('ov.more') + '</span><span class="read" id="hRead" aria-live="polite"></span></div></div></div>' +
-          '<div class="panel span-5"><div class="pane-head"><div><h2>' + tx('ov.keysByStatus') + '</h2><div class="sub">' + tx('ov.everyKey') + '</div></div><span class="spacer"></span><a class="btn ghost sm" href="#/keys">' + tx('ov.openKeys') + '</a></div>' +
-            '<div class="donut" id="dn"><div class="ring"><svg viewBox="0 0 160 160" aria-hidden="true"><circle class="track" cx="80" cy="80" r="62"/><g id="dnSegs"></g></svg><div class="mid"><b id="dnMid">–</b><span id="dnMidL">' + tx('ov.keysWord') + '</span></div></div><ul id="dnList"></ul></div></div>' +
-          '<div class="panel flush span-5"><div class="panel-head"><h2>' + tx('ov.whyFailed') + '</h2><span class="sub">' + tx('ov.last24') + '</span></div><div class="panel-body" id="failReasons"></div></div>' +
-          '<div class="panel flush span-7"><div class="panel-head"><h2>' + tx('ov.recent') + '</h2><span class="spacer"></span><a class="btn ghost sm" href="#/logs">' + tx('ov.allLogs') + '</a></div><div class="panel-body" id="ovFeed"></div></div>' +
-        '</div>';
+          '<div class="span-5"><div class="pane-head"><div><h2>' + tx('ov.keysByStatus') + '</h2><div class="sub">' + tx('ov.everyKey') + '</div></div><span class="spacer"></span><a class="btn ghost sm" href="#/keys">' + tx('ov.openKeys') + '</a></div>' +
+            '<div class="donut" id="dn"><div class="ring"><svg viewBox="0 0 160 160" aria-hidden="true"><circle class="track" cx="80" cy="80" r="62"/><g id="dnSegs"></g></svg><div class="mid"><b id="dnMid">–</b><span id="dnMidL">' + tx('ov.keysWord') + '</span></div></div><ul id="dnList"></ul></div></div></div>' +
+          '<div class="panel flush pair span-12"><div class="span-5"><div class="panel-head"><h2>' + tx('ov.whyFailed') + '</h2><span class="sub">' + tx('ov.last24') + '</span></div><div class="panel-body" id="failReasons"></div></div>' +
+          '<div class="span-7"><div class="panel-head"><h2>' + tx('ov.recent') + '</h2><span class="spacer"></span><a class="btn ghost sm" href="#/logs">' + tx('ov.allLogs') + '</a></div><div class="panel-body" id="ovFeed"></div></div></div>' +
+        '</div>' +
+        // past the last panel: the whole background, with the day's figures on one strip
+        '<section class="scene" id="scene" aria-label="' + esc(t('ov.glance')) + '"><div class="scene-pin"><div class="scene-strip"><div class="sys" id="scState"></div><dl>' +
+          [['week', 'ov.weekChecks'], ['rate', 'ov.checkSuccess'], ['online', 'ov.onlineNow'], ['active', 'ov.activeKeys'], ['users', 'ov.totalUsers']].map(([id, l]) => '<div><dt>' + tx(l) + '</dt><dd><span aria-hidden="true" data-sc="' + id + '"></span><span class="sr-only" data-sr="' + id + '"></span></dd></div>').join('') +
+        '</dl><button type="button" class="btn" data-action="scene-top">' + UP + '<span>' + tx('ov.backTop') + '</span></button></div></div></section>';
+      renderSys();
       $('#uSeg').addEventListener('click', (e) => {
         const b = e.target.closest('button[data-useries]'); if (!b) return;
         S.useries = b.dataset.useries;
-        $$('#uSeg button').forEach((x) => x.classList.toggle('on', x === b));
+        $$('#uSeg button').forEach((x) => press(x, x === b));
         drawUsers();
       });
       const svg = $('#uSvg');
@@ -481,6 +510,7 @@
       dn.addEventListener('pointerleave', () => dFocus(null));
     }
     if (view === 'keys') {
+      const bulkBtn = (act, label, cls = '') => '<button class="btn ghost sm' + cls + '" data-action="bulk" data-bulk="' + act + '">' + icon(act) + '<span>' + tx(label) + '</span></button>';
       el.innerHTML =
         '<div class="toolbar">' +
           '<div class="search"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg><input id="keyQ" placeholder="' + esc(t('keys.search')) + '" autocomplete="off" spellcheck="false"><kbd>/</kbd></div>' +
@@ -488,15 +518,14 @@
           '<select id="prodSel" class="hidden"></select>' +
           '<span class="spacer"></span><span class="muted small" id="keyCount"></span><button class="btn sm" data-action="export" data-what="keys">' + tx('keys.export') + '</button>' +
         '</div>' +
-        '<div class="bulk hidden" id="bulkBar" role="region" aria-label="' + esc(t('keys.selectedAria')) + '"><b id="bulkN"></b><span class="spacer"></span>' +
-          '<button class="btn sm" data-action="bulk" data-bulk="extend">' + tx('keys.extend') + '</button><button class="btn sm" data-action="bulk" data-bulk="reset">' + tx('keys.resetMachines') + '</button>' +
-          '<button class="btn sm" data-action="bulk" data-bulk="unban">' + tx('keys.unban') + '</button><button class="btn sm danger" data-action="bulk" data-bulk="ban">' + tx('keys.ban') + '</button>' +
-          '<button class="btn sm danger" data-action="bulk" data-bulk="delete">' + tx('common.delete') + '</button><button class="btn ghost sm" data-action="bulk-clear">' + tx('common.clear') + '</button></div>' +
-        '<div class="panel flush"><div class="table-wrap"><table><thead><tr id="keysHead"></tr></thead><tbody id="keysBody">' + skelRows(10) + '</tbody></table></div><div id="keysEmpty" class="empty hidden"></div></div>';
+        '<span class="sr-only" id="bulkSay" role="status"></span>' +
+        '<div class="bulk hidden" id="bulkBar" role="region" aria-label="' + esc(t('keys.selectedAria')) + '"><b id="bulkN"></b><button class="btn ghost sm" data-action="bulk-clear">' + tx('common.clear') + '</button><span class="spacer"></span>' +
+          bulkBtn('extend', 'keys.extend') + bulkBtn('reset', 'keys.resetMachines') + bulkBtn('unban', 'keys.unban') + '<span class="bulk-sep" aria-hidden="true"></span>' + bulkBtn('ban', 'keys.ban', ' danger') + bulkBtn('delete', 'common.delete', ' danger') + '</div>' +
+        '<div class="panel flush"><div class="table-wrap"><table><thead><tr id="keysHead"></tr></thead><tbody id="keysBody">' + skelRows(9) + '</tbody></table></div><div id="keysEmpty" class="empty hidden"></div></div>';
       $('#keyQ').addEventListener('input', (e) => { S.q = e.target.value; updateKeys(); });
       $('#prodSel').addEventListener('change', (e) => { S.product = e.target.value; updateKeys(); });
-      const cols = [['<span class="sr-only">' + tx('keys.online') + '</span>', null], [t('common.key'), 'key'], [t('common.status'), 'status'], [t('common.product'), 'product'], [t('common.plan'), 'plan'], [t('keys.machine'), 'bound'], [t('keys.checks'), 'uses', 'num'], [t('common.lastSeen'), 'last_seen'], [t('common.expires'), 'expires']];
-      $('#keysHead').innerHTML = '<th class="selcol"><input type="checkbox" id="selAll" aria-label="' + esc(t('keys.selectAll')) + '"></th>' + cols.map(([l, k, c]) => '<th' + (k ? ' class="sort ' + (c || '') + '" data-sort="' + k + '" tabindex="0"' : ' width="20"') + '>' + (k ? esc(l) : l) + (k ? ' <span class="arrow"></span>' : '') + '</th>').join('');
+      const cols = [[t('common.key'), 'key'], [t('common.status'), 'status'], [t('common.product'), 'product'], [t('common.plan'), 'plan'], [t('keys.machine'), 'bound'], [t('keys.checks'), 'uses', 'num'], [t('common.lastSeen'), 'last_seen'], [t('common.expires'), 'expires']];
+      $('#keysHead').innerHTML = '<th class="selcol"><input type="checkbox" id="selAll" aria-label="' + esc(t('keys.selectAll')) + '"></th>' + cols.map(([l, k, c]) => '<th class="sort ' + (c || '') + '" data-sort="' + k + '" tabindex="0">' + esc(l) + ' <span class="arrow"></span></th>').join('');
     }
     if (PRO_VIEWS[view]) {
       // These pages come with the Pro add-on. Without it, the page explains what it is.
@@ -514,7 +543,7 @@
         field('feature', t('rel.featureNeeded'), { attrs: 'spellcheck="false" autocomplete="off"', hint: t('rel.featureHint') }) +
         field('notes', t('rel.notes'), { attrs: 'autocomplete="off"' }) +
         '<div class="field"><label for="r-file">' + tx('rel.file') + '</label><input id="r-file" type="file" required></div>' +
-        '<div class="form-error" data-err></div><div><button class="btn primary" type="submit">' + tx('rel.draft') + '</button></div></form></div></div><div id="relList"></div>';
+        '<div class="form-error" data-err role="alert"></div><div><button class="btn primary" type="submit">' + tx('rel.draft') + '</button></div></form></div></div><div id="relList"></div>';
       $('#relForm').addEventListener('submit', uploadRelease);
     }
     if (view === 'activity') {
@@ -530,7 +559,7 @@
     if (view === 'logs') {
       el.innerHTML =
         '<div class="toolbar"><div class="seg" id="logSeg">' +
-          [['all', t('common.all')], ['license', t('logs.license')], ['fail', t('logs.failures')], ['admin', t('logs.admin')]].map(([k, l]) => '<button data-logf="' + k + '"' + (k === 'all' ? ' class="on"' : '') + '>' + esc(l) + '</button>').join('') +
+          [['all', t('common.all')], ['license', t('logs.license')], ['fail', t('logs.failures')], ['admin', t('logs.admin')]].map(([k, l]) => '<button data-logf="' + k + '"' + (k === 'all' ? ' class="on"' : '') + ' aria-pressed="' + (k === 'all') + '">' + esc(l) + '</button>').join('') +
         '</div><div class="search"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg><input id="logQ" placeholder="' + esc(t('logs.filter')) + '" autocomplete="off" spellcheck="false"></div><span class="spacer"></span><span class="muted small" id="logCount"></span></div>' +
         '<div class="panel flush"><div class="table-wrap"><table><thead><tr><th>' + tx('common.time') + '</th><th>' + tx('common.event') + '</th><th>' + tx('common.key') + '</th><th>' + tx('logs.detail') + '</th><th>' + tx('logs.ip') + '</th></tr></thead><tbody id="logsBody">' + skelRows(5) + '</tbody></table></div><div id="logsEmpty" class="empty hidden">' + tx('logs.none') + '</div></div>';
       $('#logQ').addEventListener('input', (e) => { S.logQ = e.target.value; updateLogs(); });
@@ -556,6 +585,15 @@
           row(t('set.language'), t('set.languageSub'), '<select data-lang aria-label="' + esc(t('set.language')) + '"></select>') +
           '<div class="setting stack"><div class="set-txt"><div class="t" id="palLabel">' + tx('set.colour') + '</div><div class="s">' + tx('set.colourSub') + '</div></div>' +
             '<div class="swatches" role="group" aria-labelledby="palLabel">' + PALS.map(([id, l]) => '<button type="button" class="swatch" data-action="palette" data-palette="' + id + '" aria-pressed="false"><i class="sw-' + id + '"><b></b><b></b><b></b></i><span>' + esc(l) + '</span>' + CHECK + '</button>').join('') + '</div></div>' +
+          '<div class="setting stack"><div class="set-txt"><div class="t" id="bgLabel">' + tx('bg.title') + '</div><div class="s" id="bgHint"></div></div>' +
+            '<h3 class="bg-group" id="bgImagesLabel">' + tx('bg.images') + '</h3>' +
+            '<div class="bg-tiles" id="bgTiles" role="group" aria-labelledby="bgLabel bgImagesLabel" aria-describedby="bgHint"></div>' +
+            '<div class="form-error" id="bgErr" role="alert"></div>' +
+            '<div class="row hidden" id="bgOwn"><button type="button" class="btn sm" data-action="bg-upload">' + tx('bg.replace') + '</button><button type="button" class="btn sm" data-action="bg-remove">' + tx('bg.remove') + '</button></div>' +
+            '<h3 class="bg-group" id="bgAnimatedLabel">' + tx('bg.animated') + '</h3>' +
+            '<div class="bg-tiles" id="bgAnimated" role="group" aria-labelledby="bgLabel bgAnimatedLabel"></div>' +
+            '<div class="row hidden" id="bgMotion"><button type="button" class="btn sm" data-action="bg-motion"></button></div>' +
+            '<p class="s" id="bgPro">' + tx('bg.pro') + '</p><input type="file" id="bgFile" hidden></div>' +
         '</section>' +
         '<section class="panel set-card" id="set-security">' + head(t('set.security'), t('set.securitySub')) +
           row(t('common.password'), t('set.pwUsed'), '<button class="btn" data-action="change-password">' + tx('set.change') + '</button>', 'pwInfo') +
@@ -570,13 +608,13 @@
         '<section class="panel set-card set-pro" id="set-pro">' + head('Keystamp Pro', t('set.proSub'), true) +
           '<div class="panel-body"><p id="proState" class="pro-state">&nbsp;</p>' +
           '<form id="proForm" class="hidden" novalidate><div class="field"><label for="f-license">' + tx('set.proLicense') + '</label><textarea id="f-license" name="license" rows="3" spellcheck="false" autocomplete="off" placeholder="KSPRO1.…"></textarea></div>' +
-          '<div class="form-error" data-err></div><div class="row"><button class="btn primary" type="submit">' + tx('set.proActivate') + '</button><a class="btn ghost pro-link hidden" target="_blank" rel="noopener">' + tx('common.upgrade') + '</a></div></form>' +
+          '<div class="form-error" data-err role="alert"></div><div class="row"><button class="btn primary" type="submit">' + tx('set.proActivate') + '</button><a class="btn ghost pro-link hidden" target="_blank" rel="noopener">' + tx('common.upgrade') + '</a></div></form>' +
           '<button class="btn danger hidden" id="proRemove" data-action="pro-remove">' + tx('set.proRemove') + '</button></div></section>' +
         '<section class="panel set-card" id="set-limits">' + head(t('set.limits'), t('set.limitsSub')) + '<div class="panel-body"><form id="limitsForm" class="grid-form" novalidate>' +
           field('trialsPerIpPerDay', t('set.trials'), { type: 'number', attrs: 'min="0" max="1000"', hint: t('set.trialsHint') }) +
           field('ipRetentionDays', t('set.ipKeep'), { type: 'number', attrs: 'min="0" max="3650"', hint: t('set.ipKeepHint') }) +
           field('deleteExpiredAfterDays', t('set.delExpired'), { type: 'number', attrs: 'min="0" max="3650"', hint: t('set.delExpiredHint') }) +
-          '<div class="form-error" data-err></div><div><button class="btn primary" type="submit">' + tx('set.saveLimits') + '</button></div></form></div></section>' +
+          '<div class="form-error" data-err role="alert"></div><div><button class="btn primary" type="submit">' + tx('set.saveLimits') + '</button></div></form></div></section>' +
         '<div id="proSettings"></div>' +
         '<section class="panel set-card" id="set-webhooks">' + head(t('set.webhooks'), t('set.webhooksSub')) +
           row(t('wh.endpoints'), t('wh.endpointsSub'), '<button class="btn" data-action="wh-add">' + tx('wh.addEndpoint') + '</button>') +
@@ -592,6 +630,8 @@
         : '<section class="panel set-card" id="set-alerts">' + head(t('set.alerts'), t('set.alertsSub'), true) + '<div class="panel-body"><p class="muted">' + tx('set.alertsBody') + '</p><a class="btn pro-link hidden" target="_blank" rel="noopener">' + tx('common.upgrade') + '</a></div></section>';
       // a Pro add-on panel has its own markup; give the index something to scroll to
       const firstExt = $('#proSettings > .panel'); if (firstExt && !firstExt.id) firstExt.id = 'set-alerts';
+      $('#bgFile').addEventListener('change', saveBackground);
+      renderBackgrounds();
       setLook({});
       applyStatic();
       renderPro();
@@ -656,7 +696,28 @@
       setHTML($('#uTable'), u.map((d) => '<tr><td>' + esc(dayLabel(d.day, true)) + '</td><td>' + d.total + '</td><td>' + d.active + '</td></tr>').join(''));
     }
     drawUsers(); drawRequests(); drawFailKeys();
+    const tot = a.ok24 + a.fail24, whole = (v) => fmtInt(v);
+    S.scene = { week: [wk, whole], rate: [tot ? a.ok24 / tot * 100 : null, (v) => (Math.round(v * 10) / 10).toLocaleString(LOCALE) + '%'], online: [k.online, whole], active: [k.active, whole], users: [u.length ? u.at(-1).total : 0, whole] };
+    for (const [id, [v, fmt]] of Object.entries(S.scene)) setText($('[data-sr="' + id + '"]'), v == null ? t('ov.noChecks24') : fmt(v));
+    drawScene();
   }
+
+  // ---- the open view under the last panel: scrolling moves the menu and header out of the way, then
+  // brings up the strip and counts its figures. All of it follows the scroll position, both ways.
+  function drawScene() {
+    const main = $('#main'), sc = $('#scene'), app = $('#app'); if (!app) return;
+    let away = 0, up = 0;
+    if (sc && S.view === 'overview') {
+      const seen = (main.getBoundingClientRect().bottom - sc.getBoundingClientRect().top) / main.clientHeight; // 1 = fills the screen
+      away = clamp01((seen - 0.4) / 0.55); up = clamp01((seen - 0.8) / 0.5);
+    }
+    app.style.setProperty('--away', away.toFixed(3)); app.style.setProperty('--up', (1 - (1 - up) ** 3).toFixed(3));
+    app.classList.toggle('open-view', away === 1);
+    if (S.scene) for (const [id, [v, fmt]] of Object.entries(S.scene)) setText($('[data-sc="' + id + '"]'), v == null ? '–' : fmt(REDUCED.matches ? v : v * (1 - (1 - up) ** 3)));
+  }
+  const clamp01 = (v) => Math.min(1, Math.max(0, v));
+  let sceneRaf = 0;
+  const sceneSoon = () => { sceneRaf ||= requestAnimationFrame(() => { sceneRaf = 0; drawScene(); }); };
 
   // ---- bars: 14 days, the week before hatched, a lens that travels to the bar under the pointer ----
   function drawBars() {
@@ -894,26 +955,29 @@
   function keyRowHtml(k) {
     const ex = expiry(k.expires, S.now, k.pending_days);
     return '<td class="selcol"><input type="checkbox" class="rowsel" data-sel="' + esc(k.key) + '" aria-label="' + esc(t('keys.select', { key: k.key })) + '"' + (S.sel.has(k.key) ? ' checked' : '') + '></td>' +
-      '<td>' + (k.online ? '<span class="dot green" title="' + esc(t('ov.onlineNow')) + '"></span>' : '') + '</td>' +
       '<td class="mono">' + esc(k.key) + (k.note ? '<span class="note-ico" role="img" title="' + esc(k.note) + '" aria-label="' + esc(t('keys.noteAria', { note: k.note })) + '"><svg viewBox="0 0 16 16"><path d="M3 2.5h7l3 3v8H3z"/><path d="M5.5 7.5h5M5.5 10h3.5"/></svg></span>' : '') + '</td>' +
       '<td>' + statusHtml(k.status) + '</td>' +
       '<td>' + esc(k.product || '') + '</td>' +
       '<td>' + esc(k.plan || '') + '</td>' +
       '<td class="' + (k.bound ? '' : 'faint') + '">' + esc(k.bound ? t('keys.bound') : t('keys.unbound')) + '</td>' +
       '<td class="num">' + num(k.uses) + '</td>' +
-      '<td class="muted" title="' + esc(fmtFull(k.last_seen)) + '">' + ago(k.last_seen) + '</td>' +
+      '<td class="' + (k.online ? 'online' : 'muted') + '" title="' + esc(fmtFull(k.last_seen)) + '">' + (k.online ? tx('keys.online') : ago(k.last_seen)) + '</td>' +
       '<td class="' + ex.cls + '">' + esc(ex.text) + '</td>';
   }
   function updateKeys() {
     if (!S.built.keys || !S.keysLoaded) return;
     const { ks, counts } = filteredKeys();
     setHTML($('#statusSeg'), [['all', t('common.all')], ['active', t('status.active')], ['new', t('status.new')], ['expired', t('status.expired')], ['banned', t('status.banned')]]
-      .map(([k, l]) => '<button data-status="' + k + '" class="' + (S.status === k ? 'on' : '') + '">' + esc(l) + '<span class="n">' + (counts[k] || 0) + '</span></button>').join(''));
+      .map(([k, l]) => '<button data-status="' + k + '" class="' + (S.status === k ? 'on' : '') + '" aria-pressed="' + (S.status === k) + '">' + esc(l) + '<span class="n">' + (counts[k] || 0) + '</span></button>').join(''));
     const prods = [...new Set(S.keys.map((k) => k.product).filter(Boolean))].sort((a, b) => a.localeCompare(b));
     const sel = $('#prodSel');
     sel.classList.toggle('hidden', prods.length < 2);
     setHTML(sel, '<option value="">' + tx('keys.allProducts') + '</option>' + prods.map((p) => '<option value="' + esc(p) + '"' + (p === S.product ? ' selected' : '') + '>' + esc(p) + '</option>').join(''));
-    $$('#keysHead th[data-sort]').forEach((th) => setText($('.arrow', th), th.dataset.sort === S.sort ? (S.dir > 0 ? '↑' : '↓') : ''));
+    $$('#keysHead th[data-sort]').forEach((th) => {
+      const on = th.dataset.sort === S.sort;
+      setText($('.arrow', th), on ? (S.dir > 0 ? '↑' : '↓') : '');
+      if (on) th.setAttribute('aria-sort', S.dir > 0 ? 'ascending' : 'descending'); else th.removeAttribute('aria-sort');
+    });
     reconcile($('#keysBody'), ks, {
       id: (k) => k.key, html: keyRowHtml, tag: 'tr', flashNew: true,
       init: (tr, k) => { tr.className = 'click'; tr.tabIndex = 0; tr.dataset.key = k.key; },
@@ -921,7 +985,7 @@
     });
     const empty = $('#keysEmpty');
     empty.classList.toggle('hidden', ks.length > 0);
-    if (!ks.length) setHTML(empty, S.keys.length ? '<b>' + tx('keys.noMatchT') + '</b><span>' + tx('keys.noMatch') + '</span>' : '<b>' + tx('keys.noneT') + '</b><span>' + tx('keys.noneHint') + '</span><button class="btn primary sm" data-action="mint">' + tx('keys.createFirst') + '</button>');
+    if (!ks.length) setHTML(empty, S.keys.length ? '<b>' + tx('keys.noMatchT') + '</b><span>' + tx('keys.noMatch') + '</span>' : '<b>' + tx('keys.noneT') + '</b><span>' + tx('keys.noneHint') + '</span>' + (S.role === 'owner' ? '<button class="btn primary sm" data-action="mint">' + tx('keys.createFirst') + '</button>' : ''));
     setText($('#keyCount'), ks.length === S.keys.length ? pl(ks.length, 'n.key') : t('keys.nOfM', { n: ks.length, m: S.keys.length }));
     S.shown = ks.map((k) => k.key);
     updateBulk();
@@ -931,8 +995,9 @@
     for (const k of S.sel) if (!have.has(k)) S.sel.delete(k);
     const n = S.sel.size, bar = $('#bulkBar');
     if (!bar) return;
-    bar.classList.toggle('hidden', !n);
-    setText($('#bulkN'), pl(n, 'keys.selected'));
+    if (!n && bar.contains(document.activeElement)) $('#selAll').focus(); // the bar is about to hide with the focus in it
+    bar.classList.toggle('hidden', !n || S.role !== 'owner'); // the server refuses bulk actions to support
+    setText($('#bulkN'), pl(n, 'keys.selected')); setText($('#bulkSay'), n ? pl(n, 'keys.selected') : '');
     const all = $('#selAll'), shown = S.shown || [];
     if (all) { const c = shown.filter((k) => S.sel.has(k)).length; all.checked = !!shown.length && c === shown.length; all.indeterminate = c > 0 && c < shown.length; }
   }
@@ -967,7 +1032,7 @@
     S.openKey = key;
     const d = $('#drawer');
     if (!d.classList.contains('open')) drawerReturnFocus = document.activeElement;
-    d.innerHTML = '<div class="drawer-head"><div class="dh-title"><span class="dh-label">' + tx('drawer.label') + '</span><span class="mono" id="drawerTitle">' + esc(key) + '</span><span class="dh-meta" id="dHeadMeta"></span></div>' +
+    d.innerHTML = '<div class="drawer-head"><div class="dh-title"><span class="dh-label">' + tx('drawer.label') + '</span><span class="dh-key"><span class="mono" id="drawerTitle">' + esc(key) + '</span><button class="btn ghost icon" data-action="copy" data-text="' + esc(key) + '" aria-label="' + esc(t('keys.copyKey')) + '" title="' + esc(t('keys.copyKey')) + '">' + icon('copy') + '</button></span><span class="dh-meta" id="dHeadMeta"></span></div>' +
       '<button class="btn ghost icon" data-action="close-drawer" aria-label="' + esc(t('common.close')) + '"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div><div class="drawer-body">' + loadingLine(t('drawer.loading')) + '</div>';
     d.classList.add('open'); d.setAttribute('aria-hidden', 'false'); d.inert = false; $('#scrim').classList.add('on');
     $('[data-action=close-drawer]', d).focus(); // move keyboard focus into the drawer
@@ -998,7 +1063,7 @@
       body.innerHTML =
         '<div class="mini-stats" id="dStats"></div>' +
         '<h3>' + tx('drawer.details') + '</h3><dl class="kv" id="dKv"></dl>' +
-        '<h3>' + tx('drawer.actions') + '</h3><div class="actions" id="dActions"></div>' +
+        '<h3>' + tx('drawer.actions') + '</h3><div class="acts" id="dActions"></div>' +
         '<div id="dMachines"></div>' +
         '<h3>' + tx('common.edit') + '</h3>' +
         '<div class="field"><label for="dPlan">' + tx('common.plan') + '</label><div class="inline-edit"><input id="dPlan" data-edit="plan"><button class="btn" data-action="save-field" data-field="plan">' + tx('common.save') + '</button></div></div>' +
@@ -1029,28 +1094,35 @@
       [t('keys.k.lastCheck'), s.last_seen ? esc(ago(s.last_seen, now)) + ' <span class="faint">' + esc(fmtFull(s.last_seen)) + '</span>' : '<span class="faint">' + tx('common.never') + '</span>'],
     ];
     setHTML($('#dKv'), kv.map(([k, v]) => '<dt>' + esc(k) + '</dt><dd>' + v + '</dd>').join(''));
-    const K = 'data-key="' + esc(s.key) + '"';
-    setHTML($('#dActions'),
-      (s.banned ? '<button class="btn" data-action="unban" ' + K + '>' + tx('keys.unban') + '</button>' : '<button class="btn danger" data-action="ban" ' + K + '>' + tx('keys.ban') + '</button>') +
-      '<button class="btn" data-action="reset" ' + K + (s.bound_hwid ? '' : ' disabled') + '>' + tx('keys.resetMachine') + '</button>' +
-      '<button class="btn" data-action="extend" ' + K + '>' + tx('keys.add30') + '</button>' +
-      '<button class="btn" data-action="lifetime" ' + K + (s.expires == null && s.pending_days == null ? ' disabled' : '') + '>' + tx('keys.lifetime') + '</button>' +
-      '<button class="btn" data-action="key-ips" ' + K + '>' + tx('keys.ipLimit') + '</button><button class="btn" data-action="key-metadata" ' + K + '>' + tx('keys.editMeta') + '</button>' +
-      '<button class="btn" data-action="copy" data-text="' + esc(s.key) + '">' + tx('keys.copyKey') + '</button>' +
-      '<span class="spacer"></span><button class="btn danger" data-action="delete" ' + K + '>' + tx('common.delete') + '</button>');
+    const K = 'data-key="' + esc(s.key) + '"', box = $('#dActions');
+    const act = (a, label, value, { off = false, cls = '' } = {}) => '<button class="act' + cls + '" data-action="' + a + '" ' + K + (off ? ' disabled' : '') + '>' + icon(a) + '<span class="n">' + tx(label) + '</span><span class="v">' + esc(value) + '</span></button>';
+    const forever = s.expires == null && s.pending_days == null, meta = Object.keys(s.metadata || {});
+    // Same sums as extendExpiry() on the server: from the expiry date, or from today when it has passed.
+    const plus30 = s.pending_days == null ? t('drawer.until', { date: fmtDate(Math.max(s.expires || 0, now) + 30 * 86_400) }) : t('exp.pending', { days: pl(s.pending_days + 30, 'n.day') });
+    const owner = S.role === 'owner'; // the server refuses these to support
+    const had = box.contains(document.activeElement) && document.activeElement.dataset.action;
+    setHTML(box, '<div>' +
+      (owner ? act('extend', 'keys.add30', forever ? t('drawer.neverExpires') : plus30, { off: forever }) + act('lifetime', 'keys.lifetime', t(forever ? 'drawer.lifetimeOn' : 'drawer.lifetimeHint'), { off: forever }) : '') +
+      act('reset', 'keys.resetMachine', s.bound_hwid || t('keys.notBound'), { off: !s.bound_hwid }) +
+      (owner ? act('key-ips', 'keys.ipLimit', s.max_ips ? t('keys.ipsUsed', { n: s.distinctIps.length, m: s.max_ips }) : t('common.noLimit')) + act('key-metadata', 'keys.editMeta', meta.length ? meta.join(', ') : t('common.none')) : '') +
+      '</div><div>' +
+      (s.banned ? act('unban', 'keys.unban', t('drawer.unbanHint')) : act('ban', 'keys.ban', t('drawer.banHint'), { cls: ' danger' })) +
+      (owner ? act('delete', 'common.delete', t('drawer.deleteHint'), { cls: ' danger' }) : '') + '</div>');
+    // The rows are redrawn when a value changes: keep keyboard focus on the same one (ban and unban share a row).
+    if (had && !box.contains(document.activeElement)) ($('[data-action$="' + had.replace(/^un/, '') + '"]:enabled', box) || $('.act:enabled', box)).focus();
     setHTML($('#dMachines'), s.machines.length
-      ? '<h3>' + tx('drawer.machines') + '</h3><div class="machines">' + s.machines.map((m) => '<div class="machine"><span class="m-ico" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="8" rx="1.5"/><path d="M5.5 13.5h5"/></svg></span><span class="mono">' + esc(m.hwid) + '</span><span class="spacer"></span><button class="btn sm" data-action="release" ' + K + ' data-hwid="' + esc(m.hwid) + '">' + tx('drawer.freeSeat') + '</button><button class="btn sm danger" data-action="block" data-kind="hwid" data-value="' + esc(m.hwid) + '">' + tx('common.block') + '</button></div>').join('') + '</div>'
+      ? '<h3>' + tx('drawer.machines') + '</h3><div class="machines">' + s.machines.map((m) => '<div class="machine"><span class="m-ico" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="8" rx="1.5"/><path d="M5.5 13.5h5"/></svg></span><span class="mono">' + esc(m.hwid) + '</span><span class="spacer"></span><button class="btn ghost sm" data-action="release" ' + K + ' data-hwid="' + esc(m.hwid) + '">' + tx('drawer.freeSeat') + '</button><button class="btn ghost sm danger" data-action="block" data-kind="hwid" data-value="' + esc(m.hwid) + '">' + tx('common.block') + '</button></div>').join('') + '</div>'
       : '');
     // Only refresh the editable fields when the user is not typing in them.
     if (!fresh) {
       const sync = (el, v) => { if (el && document.activeElement !== el && !el.dataset.dirty) el.value = v; };
       sync($('#dPlan'), s.plan || ''); sync($('#dFeatures'), s.features.join(', ')); sync($('#dNote'), s.note || '');
     }
-    const box = $('#dEvents');
-    if (!s.events.length) setHTML(box, '<div class="faint">' + tx('drawer.noEvents') + '</div>');
+    const evs = $('#dEvents');
+    if (!s.events.length) setHTML(evs, '<div class="faint">' + tx('drawer.noEvents') + '</div>');
     else {
-      if (box._h) { box.innerHTML = ''; box._h = null; }
-      reconcile(box, s.events, { id: (e) => e.ts + e.event + (e.detail || '') + (e.ip || ''), init: (el) => { el.className = 'ev'; },
+      if (evs._h) { evs.innerHTML = ''; evs._h = null; }
+      reconcile(evs, s.events, { id: (e) => e.ts + e.event + (e.detail || '') + (e.ip || ''), init: (el) => { el.className = 'ev'; },
         html: (e) => '<span class="t" title="' + esc(fmtFull(e.ts)) + '">' + esc(agoT(short(e.ts, now))) + '</span><span class="e">' + evName(e.event) + '</span><span class="x">' + esc(detailText(e)) + (e.ip ? ' <span class="mono faint">' + esc(e.ip) + '</span>' : '') + '</span>' });
     }
   }
@@ -1140,7 +1212,7 @@
       '<div id="m-custom">' + field('plan', t('common.plan'), { value: 'premium' }) + field('days', t('mint.duration'), { type: 'number', hint: t('mint.durationHint'), attrs: 'min="1" placeholder="' + esc(t('mint.lifetimePh')) + '"' }) +
         '<div class="field"><label class="check"><input type="checkbox" name="lock" checked> ' + tx('mint.lock') + '</label></div></div>' +
       field('email', t('mint.email'), { type: 'email', attrs: 'placeholder="' + esc(t('common.optional')) + '"' }) + field('note', t('common.note'), { attrs: 'placeholder="' + esc(t('mint.notePh')) + '"' }) +
-      '<div class="form-error" data-err></div><div class="modal-foot"><button type="button" class="btn" data-m="cancel">' + tx('common.cancel') + '</button><button type="submit" class="btn primary" data-m="ok">' + tx('keys.create') + '</button></div></form>',
+      '<div class="form-error" data-err role="alert"></div><div class="modal-foot"><button type="button" class="btn" data-m="cancel">' + tx('common.cancel') + '</button><button type="submit" class="btn primary" data-m="ok">' + tx('keys.create') + '</button></div></form>',
     (c) => {
       const custom = () => $('#m-custom', c).classList.toggle('hidden', !!$('#m-pol', c).value);
       $('#m-prod', c).onchange = () => { $('#m-pol', c).innerHTML = polOpts($('#m-prod', c).value); custom(); };
@@ -1173,7 +1245,7 @@
     const on = ov.onlineKeys;
     reconcile($('#onlineBody'), on, { id: (o) => o.key, tag: 'tr',
       init: (tr, o) => { tr.className = 'click'; tr.tabIndex = 0; tr.dataset.key = o.key; },
-      html: (o) => '<td class="mono"><span class="dot green"></span> ' + esc(o.key) + '</td><td class="muted">' + esc(agoT(short(o.last, ov.now))) + '</td><td class="num">' + num(o.beats) + '</td>' });
+      html: (o) => '<td class="mono">' + esc(o.key) + '</td><td class="muted">' + esc(agoT(short(o.last, ov.now))) + '</td><td class="num">' + num(o.beats) + '</td>' });
     $('#onlineEmpty').classList.toggle('hidden', on.length > 0);
     renderFeed($('#actFeed'), 30);
   }
@@ -1208,7 +1280,7 @@
     if (S.logFilter === 'fail') ls = ls.filter((l) => /fail|refus/.test(l.event));
     if (S.logFilter === 'admin') ls = ls.filter((l) => l.event.startsWith('admin'));
     if (q) ls = ls.filter((l) => [l.key, l.ip, l.detail, l.event].some((v) => v && String(v).toLowerCase().includes(q)));
-    $$('#logSeg button').forEach((b) => b.classList.toggle('on', b.dataset.logf === S.logFilter));
+    $$('#logSeg button').forEach((b) => press(b, b.dataset.logf === S.logFilter));
     reconcile($('#logsBody'), ls.slice(0, 300), { id: (l) => l.id, tag: 'tr', flashNew: true,
       html: (l) => '<td class="muted" title="' + esc(fmtFull(l.ts)) + '">' + esc(fmtFull(l.ts)) + '</td><td><span class="status">' + evName(l.event) + '</span></td>' +
         '<td class="mono">' + (l.key ? '<a href="#/keys/' + encodeURIComponent(l.key) + '">' + esc(l.key) + '</a>' : '<span class="faint">–</span>') + '</td>' +
@@ -1434,18 +1506,20 @@
   }
   function renderPro() {
     const p = S.ov && S.ov.pro; if (!p) return;
+    BG.setPro(p.ok);
+    renderAnimated();
     $$('[data-nav] .pro-tag').forEach((t) => t.classList.toggle('hidden', p.ok));
     $$('.pro-link').forEach((a) => { if (p.url) a.href = p.url; a.classList.toggle('hidden', !p.url); });
+    EXT.proHooks.forEach((f) => { try { f(p); } catch (e) { console.error(e); } }); // before Settings exists too: a saved Pro background comes back on any page
     if (!$('#proState')) return;
     const addonNote = p.ok && !p.addon ? '<br><span class="warn">' + tv('pro.noAddon', { dir: '<span class="mono">pro/</span>' }) + '</span>'
       : p.addon ? '<br><span class="muted small">' + tx('pro.installed', { name: p.addon.name + (p.addon.version ? ' ' + p.addon.version : '') }) + '</span>' : '';
     setHTML($('#proState'), (p.ok
-      ? '<span class="dot green"></span> ' + tx(p.name || p.email ? 'pro.onFor' : 'pro.on', { who: p.name || p.email }) + ' ' +
+      ? tx(p.name || p.email ? 'pro.onFor' : 'pro.on', { who: p.name || p.email }) + ' ' +
         (p.expires ? (p.inGrace ? '<span class="warn">' + tx('pro.grace', { date: fmtDate(p.expires) }) + '</span>' : tx('pro.renews', { date: fmtDate(p.expires) })) : tx('pro.lifetime'))
       : tx('pro.off') + (p.reason ? ' <span class="warn">' + esc(p.reason) + '</span>' : '')) + addonNote);
     $('#proForm').classList.toggle('hidden', p.ok);
     $('#proRemove').classList.toggle('hidden', !p.ok);
-    EXT.proHooks.forEach((f) => f(p));
   }
   async function installPro(form) {
     const err = $('[data-err]', form); setText(err, '');
@@ -1481,7 +1555,7 @@
       (p.isDefault ? '<span class="tag">' + tx('apps.default') + '</span>' : '') + (p.locked ? '<span class="tag red">' + tx('apps.locked') + '</span>' : '') + '<span class="sub">' + pl(p.keys, 'n.key') + '</span><span class="spacer"></span>' +
       '<button class="btn ghost sm" data-action="app-rename" data-product="' + esc(p.id) + '">' + tx('apps.rename') + '</button>' +
       (p.isDefault ? '' : '<button class="btn ghost sm" data-action="app-default" data-product="' + esc(p.id) + '">' + tx('apps.makeDefault') + '</button>') +
-      '<button class="btn sm ' + (p.locked ? '' : 'danger') + '" data-action="product-lock" data-product="' + esc(p.id) + '" data-on="' + (!p.locked) + '">' + esc(p.locked ? t('apps.unlock') : t('apps.lock')) + '</button>' +
+      '<button class="btn sm ghost ' + (p.locked ? '' : 'danger') + '" data-action="product-lock" data-product="' + esc(p.id) + '" data-on="' + (!p.locked) + '">' + esc(p.locked ? t('apps.unlock') : t('apps.lock')) + '</button>' +
       '<button class="btn sm primary" data-action="plan-edit" data-product="' + esc(p.id) + '">' + tx('apps.newPlan') + '</button></div>' +
       (p.policies.length ? '<div class="table-wrap"><table><thead><tr><th>' + tx('common.plan') + '</th><th>' + tx('common.type') + '</th><th>' + tx('apps.length') + '</th><th>' + tx('common.machines') + '</th><th>' + tx('apps.concurrent') + '</th><th>' + tx('common.features') + '</th><th>' + tx('apps.offline') + '</th><th></th></tr></thead><tbody>' +
         p.policies.map((x) => '<tr><td><b>' + esc(x.name) + '</b></td><td>' + esc(KIND_LABEL[x.kind] || x.kind) + '</td><td>' + (x.days ? pl(x.days, 'n.day') : '<span class="faint">' + tx('apps.forever') + '</span>') + '</td>' +
@@ -1563,17 +1637,70 @@
     // the same allowlist theme.js uses: only known names reach the DOM and localStorage
     if (theme && theme !== 'light' && theme !== 'dark') theme = null;
     if (palette && !['mono', 'ocean', 'sage', 'stamp'].includes(palette)) palette = null;
-    if (theme) { d.dataset.theme = theme; try { localStorage.setItem('ks-theme', theme); } catch { /* ignore */ } }
+    if (theme) { d.dataset.theme = theme; try { localStorage.setItem('ks-theme', theme); } catch { /* ignore */ } renderBackgrounds(); }
     if (palette) { d.dataset.palette = palette; try { localStorage.setItem('ks-palette', palette); } catch { /* ignore */ } }
-    const mark = (b, on) => { b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); };
-    $$('[data-action="palette"]').forEach((b) => mark(b, b.dataset.palette === d.dataset.palette));
-    $$('[data-action="theme-set"]').forEach((b) => mark(b, b.dataset.theme === d.dataset.theme));
+    $$('[data-action="palette"]').forEach((b) => press(b, b.dataset.palette === d.dataset.palette));
+    $$('[data-action="theme-set"]').forEach((b) => press(b, b.dataset.theme === d.dataset.theme));
     if (S.view === 'overview') updateOverview();
     if (S.uGeom) drawUsers();
   }
 
+  // ---- background: tiles in Settings; backdrop.js draws and stores the pictures ----
+  const BG = window.KSBackdrop;
+  BG.onchange = renderBackgrounds;
+  $('#main').addEventListener('scroll', sceneSoon, { passive: true });
+  window.addEventListener('resize', sceneSoon);
+  function renderBackgrounds() {
+    if (!$('#bgTiles')) return;
+    const had = document.activeElement.dataset.bgId;
+    const img = (src) => { const i = new Image(); i.alt = ''; i.src = src; return i; };
+    const engraving = () => {
+      const s = $('.engraving').cloneNode(true); $('defs', s).remove(); // its <use> marks still find the page's own shapes
+      s.setAttribute('class', 'bg-engraving'); s.setAttribute('viewBox', '890 30 560 315'); return s;
+    };
+    const drawn = (thumb) => { if (typeof thumb === 'string') return img(thumb); const c = document.createElement('canvas'); c.width = 480; c.height = 270; try { thumb(c); } catch (e) { console.error(e); } return c; };
+    const pic = (n) => img('/assets/backgrounds/' + n + (document.documentElement.dataset.theme === 'light' ? '-light' : '') + '-thumb.webp');
+    const images = [['engraving', t('bg.engraving'), engraving], ['stitched', t('bg.stitched'), () => pic('stitched')], ['custom', t('bg.own'), () => BG.own ? img(BG.own.stillUrl) : null]];
+    const animated = BG.extra.map((x) => [x.id, x.name, () => drawn(x.thumb)]);
+    const tile = ([id, name, thumb]) => {
+      const on = BG.current === id, add = id === 'custom' && !BG.own, b = document.createElement('button');
+      b.type = 'button'; b.className = 'bg-tile' + (on ? ' on' : ''); b.dataset.action = add ? 'bg-upload' : 'bg'; b.dataset.bgId = id;
+      if (!add) b.setAttribute('aria-pressed', String(on));
+      b.innerHTML = '<span class="bg-thumb">' + (add ? '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>' : '') + '</span><span class="bg-name"><span>' + esc(name) + '</span><svg class="ck" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8.5l2.5 2.5L12 5.5"/></svg></span>';
+      const p = thumb(); if (p) $('.bg-thumb', b).append(p);
+      return b;
+    };
+    $('#bgTiles').replaceChildren(...images.map(tile));
+    $('#bgAnimated').replaceChildren(...animated.map(tile));
+    renderAnimated();
+    if (had) $('[data-bg-id="' + had + '"]')?.focus();
+    $('#bgOwn').classList.toggle('hidden', !BG.own);
+    setText($('#bgHint'), t(BG.allowVideo ? 'bg.hintVideo' : 'bg.hint'));
+    $('#bgFile').accept = 'image/jpeg,image/png,image/webp,image/avif,image/gif' + (BG.allowVideo ? ',video/mp4,video/webm' : '');
+  }
+  // tiles with Pro, one line without it, and nothing at all when Pro is on but brings no backgrounds
+  function renderAnimated() {
+    if (!$('#bgPro')) return;
+    const on = !!(S.ov && S.ov.pro && S.ov.pro.ok), any = BG.extra.length > 0;
+    $('#bgAnimatedLabel').classList.toggle('hidden', on && !any);
+    $('#bgAnimated').classList.toggle('hidden', !on || !any);
+    $('#bgPro').classList.toggle('hidden', on);
+    $('#bgMotion').classList.toggle('hidden', !on || !(any || (BG.own && BG.own.videoUrl)));
+    setText($('#bgMotion button'), t(BG.paused ? 'bg.play' : 'bg.pause'));
+  }
+  async function saveBackground(ev) {
+    const file = ev.target.files[0]; if (!file) return;
+    ev.target.value = ''; // so picking the same file again still counts
+    setText($('#bgErr'), '');
+    const btn = BG.own ? $('#bgOwn [data-action="bg-upload"]') : null, tile = $('[data-bg-id="custom"]');
+    tile.setAttribute('aria-busy', 'true');
+    try { if (await busy(btn, () => BG.save(file))) toast(t('bg.saved')); } catch (e) { setText($('#bgErr'), t(e.code ? 'bg.' + e.code : 'err.generic')); }
+    $('[data-bg-id="custom"]').removeAttribute('aria-busy');
+  }
+
   async function onClick(ev) {
     const tg = ev.target;
+    if (tg.closest('.skip')) { ev.preventDefault(); $('#main').focus(); return; } // the part after # names the page, so don't follow the link
     if (tg.closest('#scrim')) return closeDrawer();
     if (tg === $('#modal')) return closeModal();
     const sortTh = tg.closest('th[data-sort]');
@@ -1589,6 +1716,14 @@
       if (act === 'logout') return logout();
       if (act === 'theme') return setLook({ theme: document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark' });
       if (act === 'palette') return setLook({ palette: a.dataset.palette });
+      if (act === 'bg') { setText($('#bgErr'), ''); return BG.set(a.dataset.bgId); }
+      if (act === 'scene-top') { $('#main').scrollTo({ top: 0, behavior: REDUCED.matches ? 'auto' : 'smooth' }); $('#main').focus({ preventScroll: true }); return; }
+      if (act === 'bg-upload') return $('#bgFile').click();
+      if (act === 'bg-motion') { BG.paused = !BG.paused; return; }
+      if (act === 'bg-remove') {
+        try { await busy(a, () => BG.remove()); $('[data-bg-id="custom"]').focus(); } catch (e) { setText($('#bgErr'), t(e.code ? 'bg.' + e.code : 'err.generic')); }
+        return;
+      }
       if (act === 'theme-set') return setLook({ theme: a.dataset.theme });
       if (act === 'set-jump') { const to = document.getElementById(a.dataset.to); if (to) to.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }); return; }
       if (act === 'mint') return mintDialog();
@@ -1691,7 +1826,7 @@
     }
     if (typing || ev.metaKey || ev.ctrlKey || ev.altKey || !S.csrf || !$('#modal').classList.contains('hidden')) return;
     if (ev.key === '/') { ev.preventDefault(); if (S.view !== 'keys') go('#/keys'); setTimeout(() => $('#keyQ') && $('#keyQ').focus(), 0); }
-    if (ev.key === 'n') { ev.preventDefault(); void mintDialog(); }
+    if (ev.key === 'n' && S.role === 'owner') { ev.preventDefault(); void mintDialog(); }
   });
   window.addEventListener('hashchange', route);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && S.csrf) void poll(); });
@@ -1709,6 +1844,10 @@
     onPro: (fn) => { EXT.proHooks.push(fn); },
     onClick: (fn) => { EXT.clicks.push(fn); },
     onEnter: (fn) => { EXT.keys.push(fn); },
+    // backgrounds: addBackground({ id, name, thumb, mount(host, { reduced }) }); a setter, so it works on this frozen object
+    addBackground: (def) => BG.add(def),
+    get allowVideoBackground() { return BG.allowVideo; },
+    set allowVideoBackground(on) { BG.allowVideo = on; },
   });
 
   // ---- boot --------------------------------------------------------------------------

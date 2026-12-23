@@ -9,7 +9,7 @@
 //   perform('extend', key, { days: 30 }, { via: 'cli' })
 //   mint({ product: 'myapp', policy: 'pro' }, { via: 'api' })
 //
-// A bad request throws AdminError with an HTTP-style status (400 bad input, 404 no such key), so
+// A bad request throws AdminError with an HTTP-style status (400 bad input, 404 no such key, 409 not possible for this key), so
 // the web panel and API can turn it straight into a reply and the CLI can print the message.
 const db = require('./db');
 const webhooks = require('./webhooks');
@@ -23,6 +23,11 @@ function nonZeroDays(v) {
   if (!Number.isFinite(n) || n === 0) throw new AdminError(400, 'days must be a number other than 0');
   return n;
 }
+// Adding days to a lifetime key would give it an expiry date. 409, not 400: a bulk extend skips it and goes on.
+function refuseLifetime(key) {
+  const row = db.getKey(key);
+  if (row.expires == null && row.pending_days == null) throw new AdminError(409, 'This key is lifetime, so there is no expiry to extend.');
+}
 function requireArg(args, name) {
   if (args[name] == null || args[name] === '') throw new AdminError(400, `${name} required`);
   return String(args[name]);
@@ -34,7 +39,7 @@ const ACTIONS = {
   unban:        { event: 'admin_unban',      run: (k) => db.setBanned(k, false) },
   'reset-hwid': { event: 'admin_reset_hwid', run: (k) => db.resetHwid(k) },
   release:      { event: 'admin_release',    run: (k, a) => db.releaseMachine(k, requireArg(a, 'hwid')), hwid: (a) => String(a.hwid) },
-  extend:       { event: 'admin_extend',     run: (k, a) => db.extendExpiry(k, nonZeroDays(a.days)), detail: (a) => `${Number(a.days) > 0 ? '+' : ''}${Number(a.days)}d` },
+  extend:       { event: 'admin_extend',     run: (k, a) => { const d = nonZeroDays(a.days); refuseLifetime(k); return db.extendExpiry(k, d); }, detail: (a) => `${Number(a.days) > 0 ? '+' : ''}${Number(a.days)}d` },
   lifetime:     { event: 'admin_lifetime',   run: (k) => db.makeLifetime(k) },
   plan:         { event: 'admin_plan',       run: (k, a) => db.setPlan(k, a.plan || 'default'), detail: (a) => `plan=${a.plan || 'default'}` },
   note:         { event: 'admin_note',       run: (k, a) => db.setNote(k, a.note == null || a.note === '' ? null : String(a.note)) },

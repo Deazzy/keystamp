@@ -90,6 +90,12 @@ endpoints are in [docs/ADMIN.md](docs/ADMIN.md).
 
 ![The web admin overview page](.github/media/admin-overview-dark.png)
 
+Scroll past the last panel on the Overview and the menu slides away, leaving the background you chose and the
+day's figures. The panel comes with two backgrounds, and you can use your own picture. The animated scene below is part of
+Keystamp Pro.
+
+![The open background view at the end of the overview](.github/media/admin-open-view-dark.png)
+
 ![The keys page in the web admin](.github/media/admin-keys-dark.png)
 
 ## How the check works

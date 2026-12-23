@@ -38,9 +38,21 @@ async function main() {
   check('theme.js is served as JavaScript', th.status === 200 && /^text\/javascript/.test(th.headers.get('content-type') || ''));
   check('theme.js carries nosniff and the CSP', th.headers.get('x-content-type-options') === 'nosniff' && /script-src 'self'/.test(th.headers.get('content-security-policy') || ''));
   check('theme.js only accepts known theme and palette names', /'light' \|\| t === 'dark'/.test(thBody) && /\['mono', 'ocean', 'sage', 'stamp'\]\.includes\(p\)/.test(thBody));
+  check('theme.js only accepts a well-formed background name', thBody.includes('/^[a-z][a-z0-9-]{0,79}$/.test(b)'));
+  check('the whole content policy, word for word', page.headers.get('content-security-policy') === "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+  for (const n of ['stitched', 'stitched-light', 'stitched-thumb', 'stitched-light-thumb']) {
+    const pic = await fetch(base + '/assets/backgrounds/' + n + '.webp'), bytes = Buffer.from(await pic.arrayBuffer());
+    check(n + '.webp is served as WebP, cacheable, nosniff', pic.status === 200 && pic.headers.get('content-type') === 'image/webp' && bytes.toString('latin1', 8, 12) === 'WEBP'
+      && pic.headers.get('cache-control') === 'public, max-age=86400' && pic.headers.get('x-content-type-options') === 'nosniff');
+  }
+  check('the page itself is still never cached', page.headers.get('cache-control') === 'no-store');
+  check('other background paths are refused', (await fetch(base + '/assets/backgrounds/nope.webp')).status === 404 && (await fetch(base + '/assets/backgrounds/..%2Fapp.js')).status === 404);
+  const backdrop = await fetch(base + '/assets/backdrop.js'), bdBody = await backdrop.text();
+  check('backdrop.js is served, and has no way to send an upload anywhere', backdrop.status === 200 && /^text\/javascript/.test(backdrop.headers.get('content-type')) && !/fetch|XMLHttpRequest|sendBeacon|WebSocket|FormData|\bapi\(|\bpost\(/.test(bdBody));
   check('assets answer GET only', (await fetch(base + '/assets/theme.js', { method: 'POST' })).status !== 200);
   check('page has no inline script or style attribute (CSP stays strict)', !/<script(?![^>]*\bsrc=)[^>]*>/.test(html) && !/\sstyle=/.test(html) && !/\son[a-z]+=/.test(html));
   const appJs = await (await fetch(base + '/assets/app.js')).text();
+  check('the picker keeps still images and animated backgrounds in two labelled groups', /id="bgTiles" role="group" aria-labelledby="bgLabel bgImagesLabel"/.test(appJs) && /id="bgAnimated" role="group" aria-labelledby="bgLabel bgAnimatedLabel"/.test(appJs));
   check('app.js builds no style="" attributes', !/style="/.test(appJs));
 
   const s = await req('/admin/api/session');
@@ -65,6 +77,8 @@ async function main() {
   check('overview heatmap is 168 whole-number buckets', Array.isArray(ovr.data.heat28d) && ovr.data.heat28d.length === 168 && ovr.data.heat28d.every((n) => Number.isInteger(n) && n >= 0));
   check('overview logins14d has 14 days', Array.isArray(ovr.data.logins14d) && ovr.data.logins14d.length === 14);
   check('the admin token alone no longer opens the API', (await fetch(base + '/admin/api/overview', { headers: { authorization: 'Bearer test-admin-token-xyz' } })).status === 401);
+
+  check('overview has no last check time before the first license check', ovr.data.server.lastCheck === null);
 
   // CSRF
   const mintNoCsrf = await req('/admin/api/mint', { method: 'POST', cookie, body: { product: 'app' } });

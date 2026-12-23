@@ -68,6 +68,13 @@ async function main() {
   await req('/admin/api/bulk', { method: 'POST', body: { action: 'extend', keys: ks, days: 10 } });
   check('bulk extend adds days to each key', db.getKey(ks[0]).expires === before + 10 * 86_400);
   check('bulk extend with bad days is refused', (await req('/admin/api/bulk', { method: 'POST', body: { action: 'extend', keys: ks, days: 0 } })).status === 400);
+  const forever = db.mintKey({ product: 'photoflow' }).key, soon = db.getKey(ks[1]).expires;
+  const one = await req('/admin/api/extend', { method: 'POST', body: { key: forever, days: 30 } });
+  check('adding days to a lifetime key is refused and it stays lifetime', one.status === 409 && db.getKey(forever).expires === null);
+  const mixed = await req('/admin/api/bulk', { method: 'POST', body: { action: 'extend', keys: [forever, ks[1]], days: 10 } });
+  check('bulk extend skips lifetime keys and extends the rest', mixed.data.ok === 1 && mixed.data.failed[0].key === forever && db.getKey(forever).expires === null && db.getKey(ks[1]).expires === soon + 10 * 86_400);
+  await req('/admin/api/lifetime', { method: 'POST', body: { key: ks[2] } });
+  check('a key the owner makes lifetime is marked, so billing leaves it alone', db.getKey(ks[2]).lifetime === 1 && db.getKey(ks[2]).expires === null && !db.getKey(forever).lifetime);
   check('an unknown bulk action is refused', (await req('/admin/api/bulk', { method: 'POST', body: { action: 'constructor', keys: ks } })).status === 400);
   check('bulk actions need the CSRF token', (await fetch(base + '/admin/api/bulk', { method: 'POST', headers: { cookie, 'content-type': 'application/json', origin: base }, body: JSON.stringify({ action: 'delete', keys: ks }) })).status === 403);
   await req('/admin/api/bulk', { method: 'POST', body: { action: 'unban', keys: ks } });
