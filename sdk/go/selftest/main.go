@@ -13,6 +13,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 6 && os.Args[1] == "session" {
+		session(os.Args[2], os.Args[3], os.Args[4], os.Args[5])
+		return
+	}
 	if len(os.Args) != 9 {
 		fmt.Println("usage: selftest <server> <product> <pubkey> <key> <machine> <key2> <cache-dir> <flaky-server>")
 		os.Exit(2)
@@ -116,6 +120,137 @@ func main() {
 	past := keystamp.License{Features: []string{"export"}, Expires: time.Now().Unix() - 5}
 	if past.HasFeature("export") {
 		fail("a feature still counts after the license expired")
+	}
+	fmt.Println("ALL OK")
+}
+
+// session runs one scenario against the scripted server of test/audit-sdk-native-test.js.
+func session(name, server, pub, cache string) {
+	revoked := make(chan string, 9)
+	open := func(edit func(*keystamp.Options)) *keystamp.Keystamp {
+		o := keystamp.Options{Server: server, Product: "p", PublicKey: pub, CacheDir: cache, MachineID: "M", OnRevoked: func(e *keystamp.LicenseError) { revoked <- e.Reason }}
+		if edit != nil {
+			edit(&o)
+		}
+		ks, err := keystamp.NewKeystamp(o)
+		must(err)
+		return ks
+	}
+	reason := func(err error) string {
+		if le, ok := err.(*keystamp.LicenseError); ok {
+			return le.Reason
+		}
+		return fmt.Sprint(err)
+	}
+	expect := func(what, got, want string) {
+		if got != want {
+			fail(what + ": got '" + got + "', want '" + want + "'")
+		}
+	}
+	quiet := func(o *keystamp.Options) { o.NoHeartbeat = true }
+	switch name {
+	case "renew", "differs":
+		ks := open(nil)
+		_, err := ks.Activate("K")
+		must(err)
+		time.Sleep(6500 * time.Millisecond)
+		if len(revoked) > 0 || ks.License() == nil {
+			fail("license ended")
+		}
+		ks.Stop()
+	case "upgrade":
+		ks := open(nil)
+		_, err := ks.Activate("K")
+		must(err)
+		see := func(after time.Duration, plan string, offline bool) {
+			time.Sleep(after)
+			if l := ks.License(); l == nil || l.Plan != plan || l.Offline != offline {
+				fail(fmt.Sprintf("want plan %s offline=%v, got %+v", plan, offline, l))
+			}
+		}
+		see(4500*time.Millisecond, "max", false) // 3 lost beats
+		see(time.Second, "pro", true)            // the 4th: the older saved approval
+		see(2*time.Second, "max", false)         // back online
+		ks.Stop()
+	case "grace0":
+		ks := open(func(o *keystamp.Options) { o.NoOfflineGrace = true })
+		_, err := ks.Activate("K")
+		must(err)
+		select {
+		case r := <-revoked:
+			expect("revoked", r, "offline")
+		case <-time.After(20 * time.Second):
+			fail("never revoked")
+		}
+	case "signout":
+		ks := open(quiet)
+		_, err := ks.Activate("K")
+		must(err)
+		for _, want := range []string{"offline", "release_limit", "banned"} {
+			expect("deactivate", reason(ks.Deactivate()), want)
+			saved := "K"
+			if want == "banned" {
+				saved = ""
+			}
+			expect("saved key after "+want, ks.SavedKey(), saved)
+			if ks.License() != nil {
+				fail("license still there after " + want)
+			}
+		}
+	case "late":
+		ks := open(nil)
+		done := make(chan error, 1)
+		go func() { _, err := ks.Activate("K"); done <- err }()
+		time.Sleep(500 * time.Millisecond)
+		ks.Stop()
+		expect("late login", reason(<-done), "not_activated")
+		expect("saved key", ks.SavedKey(), "")
+		if ks.License() != nil {
+			fail("license came back")
+		}
+	case "badsession":
+		ks := open(quiet)
+		_, err := ks.Activate("K") // the first try is answered bad_session
+		must(err)
+		for i := 0; i < 2; i++ { // always bad_session now: the cache must survive it
+			l, err := ks.Check()
+			must(err)
+			if !l.Offline {
+				fail("not from the cache")
+			}
+		}
+		_, err = ks.Check()
+		expect("then", reason(err), "banned")
+		_, err = ks.Check() // no connection
+		expect("after the ban", reason(err), "offline")
+	case "kid":
+		c, err := keystamp.New(server, "p", pub)
+		must(err)
+		_, err = c.Heartbeat(" K\n", "M")
+		must(err)
+		_, err = c.Heartbeat("K", "M") // answered for another key
+		expect("another key", reason(err), "replay")
+	case "atomic":
+		ks, other := open(quiet), open(quiet)
+		_, err := ks.Activate("K")
+		must(err)
+		done := make(chan bool)
+		go func() {
+			for i := 0; i < 100; i++ {
+				_, _ = ks.Activate("K")
+			}
+			close(done)
+		}()
+		for run := true; run; {
+			select {
+			case <-done:
+				run = false
+			default:
+				expect("saved key while saving", other.SavedKey(), "K")
+			}
+		}
+	default:
+		fail("unknown scenario")
 	}
 	fmt.Println("ALL OK")
 }

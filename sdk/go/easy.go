@@ -16,7 +16,6 @@ package keystamp
 //	defer ks.Close()                  // frees a floating seat on exit
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -28,10 +27,14 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
 const day = 86400
+
+// maxMissed is how many lost beats in a row a running session survives when it has no offline cache.
+const maxMissed = 3
 
 // Options for NewKeystamp. Server, Product and PublicKey are required.
 type Options struct {
@@ -60,7 +63,19 @@ type Keystamp struct {
 	timer    *time.Timer
 	// gen changes on every Stop/sign-out/new schedule. A background check that started under an
 	// older value drops its result instead of saving it, reinstating the license or rescheduling.
-	gen uint64
+	gen      uint64
+	pending  []*login // logins waiting on the server, oldest first
+	inUse    string   // the key whose seat this app is using
+	lastFull int64    // when the last full login succeeded
+	cached   bool     // that login's reply is on disk and still describes the license
+	reLogin  string   // the heartbeat values that last caused a full login
+	missed   int
+}
+
+// login is one Activate, Check, StartTrial or full re-check waiting on the server. Guarded by mu.
+type login struct {
+	key                string
+	dropped, signedOut bool
 }
 
 type cacheFile struct {
@@ -111,25 +126,13 @@ func (k *Keystamp) License() *License {
 }
 
 // Activate checks a key online and remembers it (first run, or the user typed a new key).
+// If Stop, Close or Deactivate is called while it waits, it returns not_activated and saves nothing.
 func (k *Keystamp) Activate(key string) (*License, error) {
 	key = strings.TrimSpace(key)
 	if key == "" {
 		return nil, lerr("no_key", "")
 	}
-	lic, err := k.Client.Activate(key, k.MachineID)
-	if err != nil {
-		var le *LicenseError
-		if errors.As(err, &le) && le.IsRefusal() && k.SavedKey() == key {
-			k.save(cacheFile{Key: key})
-		}
-		return nil, err
-	}
-	lic.Key = key
-	// Saved and put to use in one step, so a background check of the old key can't land in between.
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	k.save(cacheFile{Key: key, Envelope: lic.envelope})
-	return k.useLocked(lic), nil
+	return k.login(k.begin(key), false)
 }
 
 // Check re-checks the saved key. If the server can't be reached, the last signed reply on disk is
@@ -139,56 +142,96 @@ func (k *Keystamp) Check() (*License, error) {
 	if key == "" {
 		return nil, lerr("no_key", "")
 	}
-	lic, err := k.Activate(key)
-	if err == nil {
-		return lic, nil
-	}
-	var le *LicenseError
-	if !errors.As(err, &le) || le.IsRefusal() {
-		return nil, err
-	}
-	cached, cerr := k.fromCache(key)
-	if cerr != nil {
-		return nil, cerr
-	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.useLocked(cached), nil
+	return k.login(k.begin(key), true)
 }
 
 // StartTrial starts (or resumes) this machine's free trial and activates it.
 func (k *Keystamp) StartTrial() (*License, error) {
+	l := k.begin("")
 	tk, err := k.Client.StartTrial(k.MachineID)
+	k.mu.Lock()
+	l.key = tk
+	if err == nil && l.dropped {
+		err = lerr("not_activated", "")
+	}
+	if err != nil {
+		k.endLocked(l)
+	}
+	k.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	return k.Activate(tk)
+	return k.login(l, false)
 }
 
-// Deactivate signs out: gives this machine's seat back and forgets the key.
+// Deactivate signs out: gives this machine's seat back and forgets the key. If the seat could not be
+// handed back (no connection, release_limit, offline_active) it returns the error and the key stays
+// saved, so calling it again later can still free the seat. The license ends either way.
 func (k *Keystamp) Deactivate() error {
 	key := k.SavedKey()
-	k.Stop()
-	defer func() { k.save(cacheFile{}); k.mu.Lock(); k.license = nil; k.mu.Unlock() }()
-	if key == "" {
-		return nil
+	k.mu.Lock()
+	for _, l := range k.pending {
+		l.signedOut = true
 	}
-	return k.Client.Deactivate(key, k.MachineID)
+	k.stopLocked()
+	k.inUse = ""
+	k.mu.Unlock()
+	var err error
+	if key != "" {
+		err = k.Client.Deactivate(key, k.MachineID)
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.inUse == "" { // else a new Activate finished while we waited: leave it alone
+		if err == nil || !seatStillHeld(err) {
+			k.save(cacheFile{})
+		}
+		k.license = nil
+	}
+	return err
+}
+
+// seatStillHeld: after this sign-out error the server still counts this machine, so the key must be kept.
+func seatStillHeld(err error) bool {
+	var le *LicenseError
+	if !errors.As(err, &le) || !le.IsRefusal() {
+		return true
+	}
+	switch le.Reason {
+	case "release_limit", "offline_active", "bad_signature", "replay":
+		return true
+	}
+	return false
 }
 
 // Close stops background checks; floating licenses give their "running now" slot back.
 func (k *Keystamp) Close() {
-	k.Stop()
-	lic := k.License()
+	k.mu.Lock()
+	k.stopLocked()
+	k.inUse = ""
+	lic := k.license
+	k.mu.Unlock()
 	if lic != nil && lic.Concurrent > 0 && !lic.Offline {
 		_ = k.Client.Deactivate(lic.Key, k.MachineID)
 	}
 }
 
-// Stop stops the background re-checks.
+// Stop stops the background re-checks. An Activate, Check or StartTrial still waiting on the server
+// returns not_activated instead of saving its result.
 func (k *Keystamp) Stop() {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	k.stopLocked()
+}
+
+func (k *Keystamp) stopLocked() {
+	for _, l := range k.pending {
+		l.dropped = true
+	}
+	k.cancelTimerLocked()
+}
+
+func (k *Keystamp) cancelTimerLocked() {
 	k.gen++
 	if k.timer != nil {
 		k.timer.Stop()
@@ -196,9 +239,99 @@ func (k *Keystamp) Stop() {
 	}
 }
 
+func (k *Keystamp) begin(key string) *login {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	l := &login{key: key}
+	k.pending = append(k.pending, l)
+	return l
+}
+
+func (k *Keystamp) endLocked(l *login) {
+	for i, p := range k.pending {
+		if p == l {
+			k.pending = append(k.pending[:i:i], k.pending[i+1:]...)
+			return
+		}
+	}
+}
+
+func (k *Keystamp) login(l *login, offlineOK bool) (*License, error) {
+	lic, err := k.Client.Activate(l.key, k.MachineID)
+	if err == nil {
+		lic.Key = l.key
+		if !k.finish(l, lic, func() { k.saveLoginLocked(lic); k.useLocked(lic) }) {
+			return nil, lerr("not_activated", "")
+		}
+		return lic, nil
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.endLocked(l)
+	var le *LicenseError
+	if !errors.As(err, &le) {
+		return nil, err
+	}
+	if le.IsRefusal() {
+		if k.SavedKey() == l.key {
+			k.save(cacheFile{Key: l.key}) // no offline grace for a refused key
+		}
+		return nil, err
+	}
+	if l.dropped {
+		return nil, lerr("not_activated", "")
+	}
+	if !offlineOK {
+		return nil, err
+	}
+	cached, cerr := k.fromCache(l.key)
+	if cerr != nil {
+		return nil, cerr
+	}
+	return k.useLocked(cached), nil
+}
+
+// finish ends a successful login: it runs use with mu held, or returns false if the login was dropped
+// while it waited. A dropped login's seat is given back when nothing here uses it: always after a
+// sign-out, otherwise only a floating slot (releasing a node-locked seat counts against the
+// customer's limited moves).
+func (k *Keystamp) finish(l *login, lic *License, use func()) bool {
+	k.mu.Lock()
+	for _, p := range k.pending {
+		if p == l || l.dropped {
+			break
+		}
+		if p.key != l.key {
+			p.dropped = true // an older login for another key lost the race
+		}
+	}
+	k.endLocked(l)
+	if !l.dropped {
+		use()
+		k.mu.Unlock()
+		return true
+	}
+	used := k.inUse == l.key
+	for _, p := range k.pending {
+		used = used || (!p.dropped && p.key == l.key)
+	}
+	giveBack := !used && (l.signedOut || lic.Concurrent > 0)
+	k.mu.Unlock()
+	if giveBack {
+		_ = k.Client.Deactivate(l.key, k.MachineID)
+	}
+	return false
+}
+
+// saveLoginLocked needs k.mu held.
+func (k *Keystamp) saveLoginLocked(lic *License) {
+	k.lastFull = time.Now().Unix()
+	k.cached = k.save(cacheFile{Key: lic.Key, Envelope: lic.envelope}) && k.graceSec > 0
+}
+
 // useLocked needs k.mu held.
 func (k *Keystamp) useLocked(lic *License) *License {
-	k.license = lic
+	k.license, k.inUse, k.missed, k.reLogin = lic, lic.Key, 0, ""
 	if !k.opts.NoHeartbeat {
 		k.scheduleLocked()
 	}
@@ -207,11 +340,7 @@ func (k *Keystamp) useLocked(lic *License) *License {
 
 // scheduleLocked needs k.mu held.
 func (k *Keystamp) scheduleLocked() {
-	k.gen++
-	if k.timer != nil {
-		k.timer.Stop()
-		k.timer = nil
-	}
+	k.cancelTimerLocked()
 	if k.license == nil {
 		return
 	}
@@ -223,98 +352,118 @@ func (k *Keystamp) scheduleLocked() {
 	k.timer = time.AfterFunc(time.Duration(sec)*time.Second, func() { k.tick(gen) })
 }
 
-// revoke clears the license, unless the check that found the problem is out of date (gen).
-func (k *Keystamp) revoke(e *LicenseError, key string, gen uint64) {
+// signedValues is what a renewal, upgrade or downgrade changes.
+func signedValues(l *License) string {
+	b, _ := json.Marshal([]any{l.Expires, l.Plan, l.Kind, strings.Join(l.Features, "\n")})
+	return string(b)
+}
+
+func (k *Keystamp) tick(gen uint64) {
+	k.mu.Lock()
+	cur, reLogin := k.license, k.reLogin
+	if cur == nil || gen != k.gen {
+		k.mu.Unlock()
+		return
+	}
+	age := time.Now().Unix() - k.lastFull
+	k.mu.Unlock()
+
+	// Offline start, or the last full login is a day old: do one, so the cache stays fresh.
+	full := cur.Offline || age > day || age < -day
+	var next *License
+	var err error
+	if !full {
+		var hb *License
+		if hb, err = k.Client.Heartbeat(cur.Key, k.MachineID); err == nil {
+			cp := *cur
+			cp.Plan, cp.Kind, cp.Features, cp.Meta, cp.Expires, cp.Secret, cp.Epoch = hb.Plan, hb.Kind, hb.Features, hb.Meta, hb.Expires, hb.Secret, hb.Epoch
+			next = &cp
+			// Renewed, upgraded or downgraded: the cached reply is out of date, so replace it now.
+			if v := signedValues(next); v != signedValues(cur) && v != reLogin {
+				full, reLogin = true, v
+			}
+		}
+	}
+	changed := false
+	adopt := func() { // needs k.mu held
+		changed = cur.Offline || next.Plan != cur.Plan || strings.Join(next.Features, ",") != strings.Join(cur.Features, ",")
+		k.license, k.missed, k.reLogin = next, 0, reLogin
+		k.scheduleLocked()
+	}
+	if full {
+		l := k.begin(cur.Key)
+		lic, ferr := k.Client.Activate(cur.Key, k.MachineID)
+		if ferr == nil {
+			lic.Key = cur.Key
+			ok := false
+			k.finish(l, lic, func() {
+				if ok = gen == k.gen; ok { // else signed out or restarted while we waited on the server
+					next = lic
+					k.saveLoginLocked(lic)
+					adopt()
+				}
+			})
+			if ok && changed && k.opts.OnChange != nil {
+				k.opts.OnChange(next)
+			}
+			return
+		}
+		k.mu.Lock()
+		k.endLocked(l)
+		k.mu.Unlock()
+		if next == nil || isRefusal(ferr) {
+			err = ferr
+		}
+	}
+
 	k.mu.Lock()
 	if gen != k.gen {
 		k.mu.Unlock()
 		return
 	}
-	if e.IsRefusal() && e.Reason != "grace_expired" {
-		k.save(cacheFile{Key: key})
-	}
-	k.license = nil
-	k.gen++
-	k.mu.Unlock()
-	if k.opts.OnRevoked != nil {
-		k.opts.OnRevoked(e)
-	}
-}
-
-func (k *Keystamp) tick(gen uint64) {
-	k.mu.Lock()
-	cur := k.license
-	stale := gen != k.gen
-	k.mu.Unlock()
-	if cur == nil || stale {
-		return
-	}
-	var cachedTs int64
-	if c := k.load(); c.Envelope != nil {
-		var r reply
-		if json.Unmarshal([]byte(c.Envelope.Data), &r) == nil {
-			cachedTs = r.Ts
-		}
-	}
-	var next *License
-	var err error
-	fresh := false
-	if cur.Offline || time.Now().Unix()-cachedTs > day {
-		// Offline start, or the cached reply is a day old: full check, so the cache stays fresh.
-		next, err = k.Client.Activate(cur.Key, k.MachineID)
-		fresh = err == nil
-	} else {
-		var hb *License
-		hb, err = k.Client.Heartbeat(cur.Key, k.MachineID)
-		if err == nil {
-			cp := *cur
-			cp.Plan, cp.Kind, cp.Features, cp.Meta, cp.Expires, cp.Secret = hb.Plan, hb.Kind, hb.Features, hb.Meta, hb.Expires, hb.Secret
-			next = &cp
-		}
-	}
 	if err == nil {
-		next.Key = cur.Key
-		next.Offline = false
-		next.OfflineUntil = time.Time{}
-		changed := cur.Offline || next.Plan != cur.Plan || strings.Join(next.Features, ",") != strings.Join(cur.Features, ",")
-		k.mu.Lock()
-		if gen != k.gen {
-			k.mu.Unlock() // signed out or restarted while we waited on the server
-			return
+		if full { // the heartbeat got through but the login didn't: the cache is out of date, retry next beat
+			k.lastFull, k.cached = 0, false
 		}
-		if fresh {
-			k.save(cacheFile{Key: cur.Key, Envelope: next.envelope})
-		}
-		k.license = next
-		k.scheduleLocked()
+		adopt()
 		k.mu.Unlock()
 		if changed && k.opts.OnChange != nil {
 			k.opts.OnChange(next)
 		}
 		return
 	}
+	if isRefusal(err) {
+		k.save(cacheFile{Key: cur.Key}) // no offline grace for a refused key
+	} else {
+		// With no up-to-date approval on disk (grace off, unwritable folder, terms just changed), a
+		// brief outage is still tolerated.
+		k.missed++
+		if cur.Offline || k.cached || k.missed > maxMissed {
+			var cached *License
+			cached, err = k.fromCache(cur.Key)
+			if err == nil && !cur.Offline {
+				k.license = cached
+			}
+		} else {
+			err = nil
+		}
+		if err == nil {
+			k.scheduleLocked()
+			k.mu.Unlock()
+			return
+		}
+	}
+	k.license, k.inUse = nil, ""
+	k.gen++
+	k.mu.Unlock()
+	if k.opts.OnRevoked != nil {
+		k.opts.OnRevoked(err.(*LicenseError))
+	}
+}
+
+func isRefusal(err error) bool {
 	var le *LicenseError
-	if !errors.As(err, &le) {
-		le = &LicenseError{Reason: "offline", Msg: err.Error()}
-	}
-	if le.IsRefusal() {
-		k.revoke(le, cur.Key, gen)
-		return
-	}
-	cached, cerr := k.fromCache(cur.Key)
-	if cerr != nil {
-		k.revoke(cerr.(*LicenseError), cur.Key, gen)
-		return
-	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if gen != k.gen {
-		return
-	}
-	if !cur.Offline {
-		k.license = cached
-	}
-	k.scheduleLocked()
+	return errors.As(err, &le) && le.IsRefusal()
 }
 
 func (k *Keystamp) fromCache(key string) (*License, error) {
@@ -358,20 +507,56 @@ func (k *Keystamp) load() cacheFile {
 	return c
 }
 
-func (k *Keystamp) save(c cacheFile) {
+// save writes a new file and renames it over the old one, so a full disk or a crash halfway can't lose
+// the saved key, and another copy of the app never reads half a file. Reports whether c is on disk.
+func (k *Keystamp) save(c cacheFile) bool {
 	if k.graceSec == 0 {
 		c.Envelope = nil
 	}
 	b, _ := json.Marshal(c)
 	_ = os.MkdirAll(k.cacheDir, 0o700)
-	f, err := os.OpenFile(k.CacheFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return
+	f, err := os.CreateTemp(k.cacheDir, filepath.Base(k.CacheFile)+".tmp*") // owner-only (0600)
+	if err == nil {
+		if err = writeAll(f, b); err == nil {
+			err = os.Rename(f.Name(), k.CacheFile)
+			// Windows refuses while another program has the file open, usually only for a moment.
+			for i := 0; i < 4 && err != nil && runtime.GOOS == "windows"; i++ {
+				time.Sleep(20 * time.Millisecond)
+				err = os.Rename(f.Name(), k.CacheFile)
+			}
+		}
+		if err == nil {
+			return true
+		}
+		_ = os.Remove(f.Name())
 	}
-	defer f.Close()
-	if f.Chmod(0o600) == nil || runtime.GOOS == "windows" { // an existing file keeps its old mode otherwise
-		_, _ = f.Write(b)
+	// The file is held open (Windows), or only the file is writable, not its folder: overwrite it in
+	// place. Removing an approval or a key must also work when the disk is full.
+	const sharingViolation = syscall.Errno(32) // Windows: another program has the file open
+	if c.Envelope != nil && !errors.Is(err, os.ErrPermission) && !errors.Is(err, sharingViolation) {
+		return false
 	}
+	if f, err = os.OpenFile(k.CacheFile, os.O_WRONLY, 0); err != nil {
+		return false
+	}
+	if f.Chmod(0o600) != nil && runtime.GOOS != "windows" {
+		_ = f.Close()
+		return false
+	}
+	return writeAll(f, b) == nil
+}
+
+// writeAll makes b the whole content of f and closes it.
+func writeAll(f *os.File, b []byte) error {
+	_, err := f.Write(b)
+	if err == nil {
+		err = f.Truncate(int64(len(b)))
+	}
+	_ = f.Sync()
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // ---- machine id ---------------------------------------------------------------------------------
@@ -442,9 +627,7 @@ func MachineID(product, fallbackDir string) string {
 			raw = strings.TrimSpace(string(b))
 		}
 		if raw == "" {
-			b := make([]byte, 16)
-			_, _ = rand.Read(b)
-			raw = hex.EncodeToString(b)
+			raw = hex.EncodeToString(randomBytes(16))
 			_ = os.MkdirAll(fallbackDir, 0o700)
 			_ = os.WriteFile(f, []byte(raw), 0o600)
 		}
