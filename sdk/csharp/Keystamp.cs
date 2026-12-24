@@ -639,16 +639,22 @@ namespace Keystamp
 
         (string key, string data, string sig) Load()
         {
-            try
+            for (int tries = 0; ; tries++)
             {
-                if (Json.Parse(File.ReadAllText(CacheFile)) is Dictionary<string, object> j)
+                try
                 {
-                    var env = j.TryGetValue("envelope", out var e) ? e as Dictionary<string, object> : null;
-                    return (Json.Str(j, "key"), env != null ? Json.Str(env, "data") : null, env != null ? Json.Str(env, "sig") : null);
+                    if (Json.Parse(File.ReadAllText(CacheFile)) is Dictionary<string, object> j)
+                    {
+                        var env = j.TryGetValue("envelope", out var e) ? e as Dictionary<string, object> : null;
+                        return (Json.Str(j, "key"), env != null ? Json.Str(env, "data") : null, env != null ? Json.Str(env, "sig") : null);
+                    }
+                    return (null, null, null);
                 }
+                // Windows locks the file for a moment while another copy of the app replaces it, and
+                // File.Replace (see MoveOver) can leave it missing for an instant.
+                catch (Exception e) when (Machine.IsWindows && !(e is DirectoryNotFoundException) && tries < (e is FileNotFoundException ? 1 : 4)) { Thread.Sleep(20); }
+                catch (Exception) { return (null, null, null); }
             }
-            catch (Exception) { }
-            return (null, null, null);
         }
 
         // Writes a new file and moves it over the old one, so a full disk or a crash halfway can't lose
@@ -691,7 +697,11 @@ namespace Keystamp
             {
                 try
                 {
+#if NET7_0_OR_GREATER
+                    File.Move(from, to, true);
+#else
                     if (File.Exists(to)) File.Replace(from, to, null); else File.Move(from, to);
+#endif
                     return;
                 }
                 // Windows refuses while another program has the file open, usually only for a moment.

@@ -872,12 +872,16 @@ class Keystamp:
         return License(key, _license_dict(d), offline=True, offline_until=until)
 
     def _load(self):
-        try:
-            with open(self.cache_file) as fh:
-                j = json.load(fh)
-            return j if isinstance(j, dict) else {}
-        except (OSError, ValueError):
-            return {}
+        for left in range(4, -1, -1):
+            try:
+                with open(self.cache_file) as fh:
+                    j = json.load(fh)
+                return j if isinstance(j, dict) else {}
+            except (OSError, ValueError) as e:
+                # Windows locks the file for a moment while another copy of the app replaces it.
+                if os.name != "nt" or isinstance(e, FileNotFoundError) or not left:
+                    return {}
+                time.sleep(0.02)
 
     def _save(self, obj):
         """Writes a new file and renames it over the old one, so a full disk or a crash halfway can't

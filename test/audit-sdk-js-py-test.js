@@ -218,6 +218,17 @@ async function main() {
       && (process.platform === 'win32' || (fs.statSync(ks.cacheFile).mode & 0o777) === 0o600));
   }
 
+  { // two copies of the app share the saved key
+    const dir = path.join(tmp, 'shared'), opts = { server: 'http://127.0.0.1:1', product: 'app', publicKey: Buffer.alloc(32).toString('base64'), cacheDir: dir };
+    const ks = new Keystamp(opts), over = path.join(tmp, 'over');
+    ks._save({ key: 'K' });
+    require('node:child_process').spawn(process.execPath, ['-e', `const { Keystamp } = require(${JSON.stringify(path.join(__dirname, '..', 'sdk', 'js'))});
+      const ks = new Keystamp(${JSON.stringify(opts)}); for (let i = 0; i < 200; i++) ks._save({ key: 'K' }); require('node:fs').writeFileSync(${JSON.stringify(over)}, '')`], { stdio: 'inherit' });
+    let missing = 0, reads = 0;
+    for (const end = Date.now() + 20_000; !fs.existsSync(over) && Date.now() < end; reads++) if (ks.savedKey !== 'K') missing++;
+    check('another copy of the app never sees the saved key missing during a save', reads > 0 && missing === 0 && fs.existsSync(over));
+  }
+
   fs.rmSync(tmp, { recursive: true, force: true });
   server.close();
   done();

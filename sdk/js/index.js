@@ -755,7 +755,13 @@ class Keystamp extends require('node:events').EventEmitter {
   }
 
   _load() {
-    try { const j = JSON.parse(fs.readFileSync(this.cacheFile, 'utf8')); return j && typeof j === 'object' ? j : {}; } catch { return {}; }
+    for (let tries = 0; ; tries++) {
+      try { const j = JSON.parse(fs.readFileSync(this.cacheFile, 'utf8')); return j && typeof j === 'object' ? j : {}; } catch (e) {
+        // Windows locks the file for a moment while another copy of the app replaces it.
+        if (process.platform !== 'win32' || e.code === 'ENOENT' || tries === 4) return {};
+        sleep20();
+      }
+    }
   }
 
   // Writes a new file and renames it over the old one, so a full disk or a crash halfway can't lose
@@ -782,6 +788,7 @@ class Keystamp extends require('node:events').EventEmitter {
 // What a renewal, upgrade or downgrade changes.
 const terms = (l) => JSON.stringify([l.expires, l.plan, l.kind, l.features]);
 
+const sleep20 = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
 const FILE_BUSY = new Set(['EPERM', 'EACCES', 'EBUSY']);
 function writeOwnerOnly(file, flags, text) {
   const fd = fs.openSync(file, flags, 0o600);
@@ -797,7 +804,7 @@ function renameOver(from, to) {
   for (let tries = 0; ; tries++) {
     try { return fs.renameSync(from, to); } catch (e) {
       if (process.platform !== 'win32' || !FILE_BUSY.has(e.code) || tries === 4) throw e;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      sleep20();
     }
   }
 }

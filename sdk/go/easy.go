@@ -499,12 +499,18 @@ func (k *Keystamp) fromCache(key string) (*License, error) {
 }
 
 func (k *Keystamp) load() cacheFile {
-	var c cacheFile
-	b, err := os.ReadFile(k.CacheFile)
-	if err == nil {
-		_ = json.Unmarshal(b, &c)
+	for tries := 0; ; tries++ {
+		var c cacheFile
+		b, err := os.ReadFile(k.CacheFile)
+		if err == nil {
+			err = json.Unmarshal(b, &c)
+		}
+		// Windows locks the file for a moment while another copy of the app replaces it.
+		if err == nil || errors.Is(err, os.ErrNotExist) || runtime.GOOS != "windows" || tries == 4 {
+			return c
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	return c
 }
 
 // save writes a new file and renames it over the old one, so a full disk or a crash halfway can't lose

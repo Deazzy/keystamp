@@ -143,6 +143,15 @@ def session_checks():
         ks.activate("K")
     assert ks.saved_key == "K" and len(os.listdir(ks.cache_dir)) == 1
 
+    # Another copy of the app reads the saved key while this one saves it.
+    ks, other = app(), app()
+    other.cache_file = ks.cache_file
+    ks._save({"key": "K"})
+    saving = threading.Thread(target=lambda: [ks._save({"key": "K"}) for _ in range(100)])
+    saving.start()
+    while saving.is_alive():
+        assert other.saved_key == "K"
+
     # bad_session: one fresh try, then a network problem; and the key is trimmed like on the server.
     c, tries = LicenseClient("http://127.0.0.1:1", "app", pub), []
 

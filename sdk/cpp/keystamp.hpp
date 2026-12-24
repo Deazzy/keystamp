@@ -1017,14 +1017,24 @@ private:
     }
 
     Cache load() const {
-        Cache c;
-        try {
-            auto j = json::parse(detail::readFile(file_));
-            c.key = j["key"].str();
-            c.data = j["envelope"]["data"].str();
-            c.sig = j["envelope"]["sig"].str();
-        } catch (...) {}
-        return c;
+        for (int tries = 0; ; tries++) {
+            Cache c;
+            try {
+                auto j = json::parse(detail::readFile(file_));
+                c.key = j["key"].str();
+                c.data = j["envelope"]["data"].str();
+                c.sig = j["envelope"]["sig"].str();
+                return c;
+            } catch (...) {}
+#ifdef _WIN32
+            // Windows locks the file for a moment while another copy of the app replaces it.
+            if (tries < 4 && GetFileAttributesA(file_.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                continue;
+            }
+#endif
+            return Cache();
+        }
     }
 
     // Whether it is on disk now.
