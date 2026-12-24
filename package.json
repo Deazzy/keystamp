@@ -19,7 +19,7 @@
     "lint": "oxlint ."
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "dependencies": {
     "better-sqlite3": "^12.11.1"

@@ -1,6 +1,6 @@
 # Deploying Keystamp
 
-The license server is a small Node.js app with a SQLite database. Anything that runs Node 18+
+The license server is a small Node.js app with a SQLite database. Anything that runs Node 20+
 works: a Raspberry Pi at home, a $5 VPS, or a container. This guide uses a Linux box with
 systemd, and shows two ways to put it on the internet over HTTPS **without opening router ports**:
 Tailscale Funnel (no domain needed) or Cloudflare Tunnel (your own domain).
@@ -13,13 +13,13 @@ don't matter much.
 ## 1. Install
 
 ```bash
-# Node 18 LTS or newer
-curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+# Node 24. Node 20 is the oldest that works, but there npm install has to compile the database package
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
 sudo apt-get install -y nodejs
 
 git clone <your copy of this repo> ~/keystamp     # or copy the folder over with scp
 cd ~/keystamp
-npm install          # builds better-sqlite3 for this machine
+npm install          # downloads better-sqlite3 for this machine, or builds it
 npm test             # uses a throwaway database; should report 0 failed
 ```
 
