@@ -40,7 +40,7 @@
     sort: 'last_seen', dir: -1, q: '', status: 'all', product: '',
     feed: [], lastId: 0, logs: [], logFilter: 'all', logQ: '', logRange: '', logApp: '', logCheckins: false, logMore: false, logNew: 0, logOpen: new Set(), logApps: null,
     openKey: null, drawerData: null, tick: 0, offline: false, idleMinutes: 30, built: {},
-    sel: new Set(), rt: null,
+    sel: new Set(), rt: null, scroll: {},
   };
 
   // ---- API -------------------------------------------------------------------
@@ -60,6 +60,7 @@
     if (r.status === 401 && data.error === 'signed out') { signedOut(true); throw new ApiError('Signed out', 401, data); }
     if (method !== 'GET') edits++;
     if (!r.ok) throw new ApiError(data.error || t('err.request', { status: r.status }), r.status, data);
+    if (method !== 'GET' && timer) void poll(); // the counts follow at once
     return data;
   }
   const post = (path, body = {}) => api(path, { method: 'POST', body });
@@ -119,7 +120,8 @@
 
   const STATUS = { active: ['green', t('status.active')], new: ['blue', t('status.new')], expired: ['amber', t('status.expired')], banned: ['red', t('status.banned')] };
   // A "trial" plan of kind "trial" from policy "trial" reads as one word, not three.
-  const planMeta = (s) => { const x = [s.kind !== s.plan && s.kind, s.policy && s.policy !== s.plan && t('plan.policy', { name: s.policy })].filter(Boolean); return x.length ? ' <span class="faint">' + esc(x.join(', ')) + '</span>' : ''; };
+  const kindOf = (kind, plan) => { const l = KIND_LABEL[kind] || kind; return kind !== plan && l.toLowerCase() !== String(plan).toLowerCase() && l; };
+  const planMeta = (s) => { const x = [kindOf(s.kind, s.plan), s.policy && s.policy !== s.plan && t('plan.policy', { name: s.policy })].filter(Boolean); return x.length ? ' <span class="faint">' + esc(x.join(', ')) + '</span>' : ''; };
   const statusHtml = (st) => { const [c, l] = STATUS[st] || ['', st]; return '<span class="status ' + c + '">' + esc(l) + '</span>'; };
   const ICONS = {
     extend: 'M2.5 4h11v9.5h-11zM2.5 7h11M5.5 2.5V5M10.5 2.5V5M8 8.7v3.2M6.4 10.3h3.2',
@@ -162,7 +164,23 @@
   // ---- DOM helpers -----------------------------------------------------------
   function press(b, on) { b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
   function setText(el, v) { if (el && el.textContent !== String(v)) el.textContent = v; }
-  function setHTML(el, h) { if (el && el._h !== h) { el.innerHTML = h; el._h = h; } }
+  // Same shape: only the texts and attributes that differ are written, so focus and selected text survive.
+  const sameShape = (a, b) => a.nodeName === b.nodeName && a.childNodes.length === b.childNodes.length && [...a.childNodes].every((c, i) => sameShape(c, b.childNodes[i]));
+  function patch(a, b) {
+    if (a.nodeType !== 1) { if (a.data !== b.data) a.data = b.data; return; }
+    for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
+    for (const { name, value } of b.attributes) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+    a.childNodes.forEach((c, i) => patch(c, b.childNodes[i]));
+  }
+  function setHTML(el, h) {
+    if (!el || el._h === h) return;
+    el._h = h;
+    if (el.firstChild) {
+      const next = el.cloneNode(false); next.innerHTML = h;
+      if (sameShape(el, next)) { el.childNodes.forEach((c, i) => patch(c, next.childNodes[i])); return; }
+    }
+    el.innerHTML = h;
+  }
   // Keyed list update: reuse nodes by id, touch only rows whose markup changed, keep order.
   function reconcile(box, items, { id, html, tag = 'div', init, cls, flashNew = false }) {
     const have = new Map();
@@ -242,8 +260,11 @@
     const f = $('#modalCard [autofocus]') || $('#modalCard input, #modalCard select, #modalCard .btn.primary, #modalCard .btn');
     if (f) f.focus();
   }
+  let modalShut = 0, downOn = null; // when a dialog last closed, and where the button went down
+  document.addEventListener('pointerdown', (ev) => { downOn = ev.target; }, true);
   function closeModal(v = false) {
     if ($('#modal').classList.contains('hidden')) return;
+    modalShut = Date.now();
     $('#modal').classList.add('hidden'); $('#modalCard').innerHTML = '';
     if (modalResolve) { const r = modalResolve; modalResolve = null; r(v); }
     if (lastFocus && lastFocus.focus) lastFocus.focus();
@@ -370,7 +391,14 @@
     $('#boot').classList.add('hidden'); $('#auth').classList.add('hidden'); $('#app').classList.remove('hidden');
     // The server refuses these for support anyway; hiding them just avoids dead ends.
     $$('[data-nav=settings], [data-nav=apps], [data-nav=customers], [data-nav=sales], [data-nav=releases], .page-head [data-action=mint]').forEach((a) => a.classList.toggle('hidden', S.role !== 'owner'));
+    try { const [v, y] = (sessionStorage.getItem('ks-scroll') || '').split(' '); if (v === parseHash().view) S.restore = Number(y); sessionStorage.removeItem('ks-scroll'); } catch { /* storage blocked */ }
     route(); startPolling();
+  }
+  function watchFit(wrap) {
+    if (!wrap || wrap._fit) return;
+    const table = $('table', wrap);
+    wrap._fit = new ResizeObserver(() => wrap.classList.toggle('fits', table.offsetWidth <= wrap.clientWidth));
+    wrap._fit.observe(wrap); wrap._fit.observe(table);
   }
   function parseHash() {
     const m = /^#\/(\w+)(?:\/(.+))?$/.exec(location.hash || '');
@@ -382,13 +410,15 @@
     if (!S.csrf) return;
     const { view, key } = parseHash();
     if (view !== S.view) {
+      if (S.view) S.scroll[S.view] = $('#main').scrollTop;
       S.view = view;
       $$('.view').forEach((v) => v.classList.toggle('hidden', v.id !== 'v-' + view));
       $$('[data-nav]').forEach((a) => { const on = a.dataset.nav === view; a.classList.toggle('on', on); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
       setText($('#pageTitle'), TITLES[view]);
       document.title = TITLES[view] + ' · ' + document.title.split(' · ').pop();
       build(view);
-      $('#main').scrollTop = 0; // every page scrolls the same element
+      if (view === 'keys' || view === 'customers') watchFit($('#v-' + view + ' .table-wrap'));
+      $('#main').scrollTop = S.scroll[view] || 0; // every page scrolls the same element
       void load(view); // load() shows its own errors
     }
     if (key && key !== S.openKey) void openKey(key);
@@ -408,11 +438,13 @@
     try {
       const [ov, act] = await Promise.all([latest('/admin/api/overview', true), api('/admin/api/activity?since=' + S.lastId, { bg: true })]);
       if (ov) applyOverview(ov);
+      if (S.retry) { const v = S.retry; S.retry = null; if (v === S.view) await load(v); } // this page could not load while the server was away
       const events = act.events.filter((e) => e.id > S.lastId);
       if (events.length) {
         S.feed = events.concat(S.feed).slice(0, 60);
         S.lastId = Math.max(...events.map((e) => e.id));
       }
+      S.fed = true;
       if (S.view === 'overview') updateOverview();
       if (S.view === 'activity') updateActivity();
       if (S.view === 'settings') renderServerSettings(); // someone else may have switched lockdown
@@ -458,10 +490,12 @@
       if (EXT.views[view]) await EXT.views[view].load(false);
       if (view === 'apps') await loadApps();
       if (view === 'releases') await loadReleases();
-      if (view === 'logs') await loadLogs();
+      if (view === 'logs') await loadLogs(S.logs.length > 0); // coming back keeps the place and the opened events
       if (view === 'blocklist') await loadBlocklist();
-      if (view === 'settings') await loadSettings();
-    } catch (e) { fail(e); } finally { routeBar(false); }
+      if (view === 'settings') await Promise.all([loadSettings(), renderTeam()]);
+    } catch (e) { if (e.status === 0) S.retry = view; fail(e); } finally { routeBar(false); }
+    if (S.restore && view === S.view && !$('#main').scrollTop) $('#main').scrollTop = S.restore; // after a reload
+    S.restore = 0;
   }
 
   // ---- views: build once -------------------------------------------------------
@@ -558,6 +592,7 @@
       $('#prodSel').addEventListener('change', (e) => { S.product = e.target.value; updateKeys(); });
       const cols = [[t('common.key'), 'key'], [t('common.status'), 'status'], [t('common.product'), 'product'], [t('common.plan'), 'plan'], [t('keys.machine'), 'bound'], [t('keys.checks'), 'uses', 'num'], [t('common.lastSeen'), 'last_seen'], [t('common.expires'), 'expires']];
       $('#keysHead').innerHTML = '<th class="selcol"><input type="checkbox" id="selAll" aria-label="' + esc(t('keys.selectAll')) + '"></th>' + cols.map(([l, k, c]) => '<th class="sort ' + (c || '') + '" data-sort="' + k + '" tabindex="0">' + esc(l) + ' <span class="arrow"></span></th>').join('');
+      drawStatuses();
     }
     if (PRO_VIEWS[view]) {
       // These pages come with the Pro add-on. Without it, the page explains what it is.
@@ -679,7 +714,6 @@
       setLook({});
       applyStatic();
       renderPro();
-      renderTeam().catch(fail);
     }
   }
 
@@ -849,7 +883,7 @@
         html += '<button type="button" class="cell l' + level(v) + '" data-read="' + esc(read) + '" aria-label="' + esc(t('ov.cellRead', { when: WEEKDAYS[d] + ' ' + DAYPARTS[r][1], n: v })) + '"></button>';
       });
     });
-    if (g._h !== html) { setHTML(g, html); setHTML($('#hRead'), S.hPeak); }
+    if (g._h !== html) { const on = $('.cell:hover, .cell:focus', g); setHTML(g, html); setHTML($('#hRead'), on && on.isConnected ? on.dataset.read : S.hPeak); }
   }
 
   // ---- donut: keys by status ----
@@ -906,8 +940,10 @@
       '<rect class="hit" x="' + L + '" y="0" width="' + (W - L - R) + '" height="' + H + '"/>');
     S.uGeom = { x, y, L, R, W, n: u.length, key };
     $('#uEmpty').classList.toggle('hidden', vals.some(Boolean));
+    if (S.uHover) hoverUsers(S.uHover);
   }
   function hoverUsers(e) {
+    S.uHover = e;
     const tip = $('#uTip'), cross = $('#uCross'), dot = $('#uDot'), G = S.uGeom, u = S.ov && S.ov.users30d;
     if (!e || !G || !u) { tip.classList.remove('on'); if (cross) cross.classList.add('hidden'); if (dot) dot.classList.add('hidden'); return; }
     const r = $('#uSvg').getBoundingClientRect();
@@ -944,8 +980,10 @@
     S.rGeom = { W, L, slot, n, y };
     setHTML($('#rTable'), r.map((d) => '<tr><td>' + esc(dayLabel(d.day, true)) + '</td><td>' + d.ok + '</td><td>' + d.fail + '</td><td>' + d.heartbeat + '</td></tr>').join(''));
     $('#rEmpty').classList.toggle('hidden', tot[0] + tot[1] > 0);
+    if (S.rHover) hoverRequests(S.rHover);
   }
   function hoverRequests(e) {
+    S.rHover = e;
     const tip = $('#rTip'), G = S.rGeom, r = S.ov && S.ov.requests30d;
     if (!e || !G || !r) { tip.classList.remove('on'); return; }
     const box = $('#rSvg').getBoundingClientRect(), k = box.width / G.W;
@@ -967,7 +1005,7 @@
   }
   function renderFeed(box, n) {
     const items = S.feed.slice(0, n);
-    if (!items.length) { setHTML(box, '<div class="empty">' + tx('act.empty') + '</div>'); box._seeded = false; return; }
+    if (!items.length) { setHTML(box, !S.fed ? loadingLine() : '<div class="empty">' + tx('act.empty') + '</div>'); box._seeded = false; return; }
     if (box._h) { box.innerHTML = ''; box._h = null; }
     reconcile(box, items, { id: (e) => e.id, html: (e) => feedRow(e, S.now), init: (el) => { el.className = 'ev'; }, flashNew: true });
   }
@@ -981,7 +1019,7 @@
     const seen = Math.floor(r.now / 60) + JSON.stringify(r.keys);
     if (bg && seen === S.keysSeen) return;
     S.keys = r.keys; S.keysSeen = seen; S.keysLoaded = true;
-    updateKeys();
+    updateKeys(bg);
   }
   function filteredKeys() {
     const q = S.q.trim().toLowerCase();
@@ -1013,11 +1051,18 @@
       '<td class="' + (k.online ? 'online' : 'muted') + '" title="' + esc(fmtFull(k.last_seen)) + '">' + (k.online ? tx('keys.online') : ago(k.last_seen)) + '</td>' +
       '<td class="' + ex.cls + '">' + esc(ex.text) + '</td>';
   }
-  function updateKeys() {
-    if (!S.built.keys || !S.keysLoaded) return;
-    const { ks, counts } = filteredKeys();
+  function drawStatuses(counts = {}) {
     setHTML($('#statusSeg'), [['all', t('common.all')], ['active', t('status.active')], ['new', t('status.new')], ['expired', t('status.expired')], ['banned', t('status.banned')]]
       .map(([k, l]) => '<button data-status="' + k + '" class="' + (S.status === k ? 'on' : '') + '" aria-pressed="' + (S.status === k) + '">' + esc(l) + '<span class="n">' + (counts[k] || 0) + '</span></button>').join(''));
+  }
+  function updateKeys(bg = false) {
+    if (!S.built.keys || !S.keysLoaded) return;
+    const { ks, counts } = filteredKeys();
+    if (bg && $('#keysBody').matches(':hover, :focus-within')) { // someone is about to click: rows keep their places until the next poll
+      const at = new Map(S.shown.map((k, i) => [k, i])), pos = (k) => at.get(k.key) ?? Infinity;
+      ks.sort((a, b) => (pos(a) === pos(b) ? 0 : pos(a) - pos(b))); S.keysSeen = null;
+    }
+    drawStatuses(counts);
     const prods = [...new Set(S.keys.map((k) => k.product).filter(Boolean))].sort((a, b) => a.localeCompare(b));
     const sel = $('#prodSel');
     sel.classList.toggle('hidden', prods.length < 2);
@@ -1028,7 +1073,7 @@
       if (on) th.setAttribute('aria-sort', S.dir > 0 ? 'ascending' : 'descending'); else th.removeAttribute('aria-sort');
     });
     reconcile($('#keysBody'), ks, {
-      id: (k) => k.key, html: keyRowHtml, tag: 'tr', flashNew: true,
+      id: (k) => k.key, html: keyRowHtml, tag: 'tr', flashNew: bg,
       init: (tr, k) => { tr.className = 'click'; tr.tabIndex = 0; tr.dataset.key = k.key; },
       cls: (k) => ({ sel: k.key === S.openKey }),
     });
@@ -1264,8 +1309,8 @@
     const def = (cat.products.find((p) => p.isDefault) || cat.products[0]).id;
     const polOpts = (pid) => {
       const p = S.cat.products.find((x) => x.id === pid);
-      return p.policies.map((x) => '<option value="' + esc(x.name) + '">' + esc(x.name) + ' (' + esc(x.kind) + (x.days ? ', ' + pl(x.days, 'n.day') : '') +
-        (x.max_machines === 0 ? ', ' + esc(t('mint.unlimitedMachines')) : ', ' + pl(x.max_machines, 'n.machine')) + ')</option>').join('') + '<option value="">' + tx('mint.custom') + '</option>';
+      return p.policies.map((x) => '<option value="' + esc(x.name) + '">' + esc(x.name + ' (' + [kindOf(x.kind, x.name), x.days && pl(x.days, 'n.day'),
+        x.max_machines === 0 ? t('mint.unlimitedMachines') : pl(x.max_machines, 'n.machine')].filter(Boolean).join(', ') + ')') + '</option>').join('') + '<option value="">' + tx('mint.custom') + '</option>';
     };
     openModal('<h2>' + tx('keys.newKey') + '</h2><form novalidate id="mintForm">' +
       '<div class="field"><label for="m-prod">' + tx('common.product') + '</label><select id="m-prod" name="product">' + cat.products.map((p) => '<option value="' + esc(p.id) + '"' + (p.id === def ? ' selected' : '') + '>' + esc(p.name) + '</option>').join('') + '</select></div>' +
@@ -1387,7 +1432,7 @@
   function logDetails(l) {
     const only = (v, label) => (v ? '<button class="btn sm" data-action="log-only" data-text="' + esc(v) + '">' + tx(label) + '</button>' : '');
     const facts = [[t('common.time'), fmtTs(LOG_DAY, l.ts) + ', ' + fmtTs(CLOCK, l.ts)], [t('logs.code'), l.event], [t('common.key'), l.key], [t('keys.machine'), l.hwid], [t('logs.ip'), l.ip], [t('common.product'), l.product], [t('logs.detail'), l.detail]];
-    return '<div class="log-x"><dl class="kv">' + facts.flatMap(([k, v]) => (v ? ['<dt>' + esc(k) + '</dt><dd>' + (v === l.key ? keyLink(v) : esc(v)) + '</dd>'] : [])).join('') + '</dl><div class="row wrap">' +
+    return '<div class="log-x"><dl class="kv">' + facts.flatMap(([k, v]) => (v ? ['<dt>' + esc(k) + '</dt><dd>' + (v === l.key || v === l.hwid || v === l.ip ? '<span class="mono">' + (v === l.key ? keyLink(v) : esc(v)) + '</span>' : esc(v)) + '</dd>'] : [])).join('') + '</dl><div class="row wrap">' +
       only(l.key, 'logs.onlyKey') + only(l.hwid, 'logs.onlyMachine') + only(l.ip, 'logs.onlyIp') + '</div></div>';
   }
   function logCells(l) {
@@ -1449,7 +1494,7 @@
     const r = await api('/admin/api/webhooks');
     S.wh = r;
     setHTML($('#whBody'), r.webhooks.length ? r.webhooks.map((w) => '<tr><td class="mono">' + esc(w.url) + (w.enabled ? '' : ' <span class="muted">' + tx('wh.off') + '</span>') + '</td><td>' + esc(w.events === '*' ? t('wh.all') : w.events.join(', ')) +
-      '</td><td class="right"><button class="btn sm" data-action="wh-test" data-id="' + esc(w.id) + '">' + tx('wh.test') + '</button> <button class="btn sm" data-action="wh-reveal" data-id="' + esc(w.id) + '">' + tx('wh.secret') + '</button> <button class="btn sm" data-action="wh-toggle" data-id="' + esc(w.id) + '" data-on="' + (w.enabled ? '' : '1') + '">' + (w.enabled ? t('common.turnOff') : t('common.turnOn')) +
+      '</td><td class="num"><button class="btn sm" data-action="wh-test" data-id="' + esc(w.id) + '">' + tx('wh.test') + '</button> <button class="btn sm" data-action="wh-reveal" data-id="' + esc(w.id) + '">' + tx('wh.secret') + '</button> <button class="btn sm" data-action="wh-toggle" data-id="' + esc(w.id) + '" data-on="' + (w.enabled ? '' : '1') + '">' + (w.enabled ? t('common.turnOff') : t('common.turnOn')) +
       '</button> <button class="btn sm danger" data-action="wh-remove" data-id="' + esc(w.id) + '">' + tx('common.remove') + '</button></td></tr>').join('') : '<tr><td colspan="3" class="muted">' + tx('wh.none') + '</td></tr>');
     setHTML($('#whLog'), r.deliveries.length ? r.deliveries.map((d) => '<tr><td>' + esc(fmtFull(d.created)) + '</td><td>' + esc(d.event) + '</td><td>' + esc(d.status === 'ok' ? t('wh.delivered', { code: d.last_code }) : d.status === 'failed' ? t('wh.failed', { err: d.last_error || '' }) : t('wh.pending') + (d.last_error ? ': ' + d.last_error : '')) + '</td><td>' + d.attempts + '</td></tr>').join('') : '<tr><td colspan="4" class="muted">' + tx('wh.nothing') + '</td></tr>');
   }
@@ -1842,9 +1887,12 @@
 
   async function onClick(ev) {
     const tg = ev.target;
+    if (ev.detail > 1 && Date.now() - modalShut < 400) return; // the second half of a double click on a dialog's button
     if (tg.closest('.skip')) { ev.preventDefault(); $('#main').focus(); return; } // the part after # names the page, so don't follow the link
+    const link = tg.closest('a[href^="#/"]'); if (link) delete S.scroll[link.hash.slice(2).split('/')[0]]; // a link opens a page at the top, Back where it was
     if (tg.closest('#scrim')) return closeDrawer();
-    if (tg === $('#modal')) return closeModal();
+    if (tg === $('#modal')) return downOn === tg ? closeModal() : undefined; // not a drag that began inside, like selecting text
+    if (tg.closest('tr.click') && !tg.closest('a, button, input') && String(window.getSelection())) return; // selecting text to copy is not a click
     const sortTh = tg.closest('th[data-sort]');
     if (sortTh) { const k = sortTh.dataset.sort; if (S.sort === k) S.dir *= -1; else { S.sort = k; S.dir = k === 'key' || k === 'product' || k === 'plan' ? 1 : -1; } return updateKeys(); }
     const segB = tg.closest('[data-status]');
@@ -1853,7 +1901,7 @@
     const logB = tg.closest('[data-logf]');
     if (logB) { S.logFilter = logB.dataset.logf; $$('#logSeg button').forEach((b) => press(b, b === logB)); return reloadLogs(); }
     const logTr = tg.closest('#logsBody tr.click');
-    if (logTr && !tg.closest('a') && !String(window.getSelection())) return toggleLog(Number(logTr.dataset.id)); // selecting text to copy is not a click
+    if (logTr && !tg.closest('a')) return toggleLog(Number(logTr.dataset.id));
     const a = tg.closest('[data-action]');
     if (a) {
       const act = a.dataset.action;
@@ -1978,7 +2026,8 @@
     if (ev.key === 'n' && S.role === 'owner') { ev.preventDefault(); void mintDialog(); }
   });
   window.addEventListener('hashchange', route);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && S.csrf) void poll(); });
+  window.addEventListener('pagehide', () => { try { if (S.csrf) sessionStorage.setItem('ks-scroll', S.view + ' ' + $('#main').scrollTop); } catch { /* storage blocked */ } });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && S.csrf) { S.tick = 5; void poll(); } }); // 6 refreshes every list, whatever its pace
 
   // ---- Pro add-on hooks ----------------------------------------------------------------
   // The Pro add-on's script (/assets/pro.js, empty without the add-on) runs after this file and
@@ -2004,11 +2053,16 @@
   async function boot() {
     applyStatic();
     $('#authForm').addEventListener('submit', authSubmit);
-    try {
+    const session = async () => {
       const s = await api('/admin/api/session');
       S.idleMinutes = s.idleMinutes;
       if (s.authed) { S.csrf = s.csrf; S.role = s.role; enterApp(); }
+      else if (s.setup && !$('#auth').classList.contains('hidden')) setText($('#authLead'), t('auth.enterPassword')); // keeps what was typed
       else showAuth(s.setup ? 'login' : 'setup');
-    } catch { showAuth('login', t('err.offline')); }
+    };
+    try { await session(); } catch {
+      showAuth('login', t('err.offline'));
+      const again = setInterval(() => { if (S.csrf) clearInterval(again); else session().then(() => clearInterval(again), () => { /* still away */ }); }, 5000);
+    }
   }
 })();

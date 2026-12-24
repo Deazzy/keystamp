@@ -22,6 +22,8 @@ class El {
   getAttribute(k) { return this.attrs[k] ?? null; } removeAttribute(k) { delete this.attrs[k]; }
   querySelector(s) { return this.kids[s] ??= new El(); } querySelectorAll(s) { return s === 'input[type=number]' ? this.numbers || [] : s.includes('rowsel') || s.includes('data-sel') ? this.children.map((c) => c.box).filter(Boolean) : []; }
   get firstChild() { return this.children[0] || (this.kids[':first'] ??= new El()); } get lastElementChild() { return this.children.at(-1) || (this.kids[':last'] ??= new El()); }
+  get childNodes() { return []; } cloneNode() { return { childNodes: [0] }; } // never the same shape: the stand-in always takes the new HTML
+  matches() { return !!this.hovered; }
   insertAdjacentHTML() {} closest() { return null; } contains(e) { return !!e && (e === this || [...Object.values(this.kids), ...this.children].some((k) => k.contains(e))); } focus() {} select() {} click() {} blur() {} reset() {} scrollTo() {}
   getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 600, height: 500 }; }
   addEventListener(e, f) { (this.on[e] ||= []).push(f); } removeEventListener() {}
@@ -203,6 +205,25 @@ async function logPage() {
   check('a slow answer to an older filter is dropped', shown() === '1' && p.S.logs[0].event === 'license_fail');
 }
 
+async function refreshing() {
+  let keys = [row('K-1', { last_seen: NOW - 10 }), row('K-2', { last_seen: NOW - 20 })], away = true, blocks = 0;
+  const p = page(server({ 'GET /admin/api/keys': () => ok({ keys, now: NOW }), 'GET /admin/api/blocklist': () => { if (away) throw new Error('down'); blocks++; return ok({ blocklist: [], now: NOW }); } }), { hash: '#/keys' });
+  await p.boot();
+  const body = p.$('#keysBody'), order = () => body.children.map((c) => c.dataset.id).join(), poll2 = async () => { await poll(p); await tick(); await poll(p); await tick(); };
+  check('the newest key is first', order() === 'K-1,K-2');
+  body.hovered = true; keys = [row('K-1', { last_seen: NOW - 10 }), row('K-2', { last_seen: NOW - 1 }), row('K-3', { last_seen: NOW })]; await poll2();
+  check('keys keep their places under the pointer', order() === 'K-1,K-2,K-3');
+  body.hovered = false; await poll2();
+  check('and are sorted once it has left', order() === 'K-3,K-2,K-1');
+  const asked = () => p.calls.filter((c) => c.url === '/admin/api/overview').length, before = asked();
+  await p.KS.post('/admin/api/ban', { key: 'K-1' }); await tick();
+  check('the counts are fetched right after a change', asked() === before + 1);
+  await p.go('#/blocklist'); const none = blocks; away = false; await poll(p); await tick(20);
+  check('a page that could not load is loaded once the server is back', none === 0 && blocks === 1);
+  await poll(p); await tick(20);
+  check('and only once', blocks === 1);
+}
+
 async function signOut() {
   let down = true;
   const p = page(server({ 'POST /admin/api/auth/logout': () => { if (down) throw new TypeError('down'); return ok({ ok: true }); } }), { hash: '#/keys/%' });
@@ -251,7 +272,7 @@ function sampler({ hidden, opaque }) {
 }
 
 async function main() {
-  await forms(); await lists(); await bulk(); await polling(); await logPage(); await signOut(); await team();
+  await forms(); await lists(); await bulk(); await polling(); await logPage(); await refreshing(); await signOut(); await team();
   check('a hidden tab is sampled slowly', sampler({ hidden: true, opaque: true }).every((ms) => ms === 2000));
   const blank = sampler({ hidden: false, opaque: false });
   check('a picture that never shows is tried quickly, then slowly', blank[0] === 150 && blank.at(-1) === 2000);
