@@ -487,6 +487,7 @@ function sweepSessions() {
   q('DELETE FROM sessions WHERE expires < ?').run(now() - 3600);
   q('DELETE FROM releases WHERE ts < ?').run(now() - 31 * 86_400);
   forgetOldIps();
+  forgetOldHeartbeats();
   purgeExpiredKeys();
 }
 
@@ -511,6 +512,14 @@ function forgetOldIps(days = runtime('ipRetentionDays')) {
   // key_ips (for max_ips) follows the same rule, so an IP limit's memory never outlasts retention.
   q('DELETE FROM key_ips WHERE last_seen < ?').run(now() - days * 86_400);
   return q('UPDATE logs SET ip = NULL WHERE ip IS NOT NULL AND ts < ?').run(now() - days * 86_400).changes;
+}
+
+// Deletes routine check-ins older than the setting. At most `limit` rows per call, so the first
+// clean-up of a big log never holds up customers; the sweep runs every minute until it has caught up.
+function forgetOldHeartbeats(days = runtime('heartbeatRetentionDays'), limit = 5000) {
+  if (!(days > 0)) return 0;
+  return q(`DELETE FROM logs WHERE id IN (SELECT id FROM logs WHERE event = 'heartbeat_ok' AND ts < ? ORDER BY ts LIMIT ?)`)
+    .run(now() - days * 86_400, limit).changes;
 }
 
 // ---- keys + seats ----------------------------------------------------------
@@ -936,6 +945,7 @@ function log(event, { key = null, hwid = null, ip = null, detail = null, product
 const RUNTIME = {
   trialsPerIpPerDay: { type: 'int', min: 0, max: 1000, def: () => cfg.trialsPerIpPerDay },
   ipRetentionDays: { type: 'int', min: 0, max: 3650, def: () => cfg.ipRetentionDays },
+  heartbeatRetentionDays: { type: 'int', min: 0, max: 3650, def: () => cfg.heartbeatRetentionDays },
   deleteExpiredAfterDays: { type: 'int', min: 0, max: 3650, def: () => cfg.deleteExpiredAfterDays },
 };
 // The Pro add-on adds its own settings here (spec.pro = true: saving one needs a Pro license).
@@ -1121,7 +1131,7 @@ module.exports = {
   noteOfflineIssue,
   now, open, close,
   getProduct, listProducts, defaultProduct, setDefaultProduct, createProduct, productEpoch, bumpEpoch, setProductLocked,
-  createSession, consumeSession, sweepSessions, forgetOldIps,
+  createSession, consumeSession, sweepSessions, forgetOldIps, forgetOldHeartbeats,
   getKey, seatLimit, machinesOf, setMaxIps, setMetadata, metaOf, parseMetadata, purgeExpiredKeys,
   blockAdd, blockRemove, listBlocks, blocked, ipKey, startKeyClock, dropTimedOut, evaluateKey, heartbeatCheck, deactivate, activeWindowSec,
   count, expiryAt, MAX_EXPIRY, createPolicy, getPolicy, listPolicies, deletePolicy, keyKind, keyStatus, parseFeatures, setFeatures, setMaxConcurrent,

@@ -526,6 +526,8 @@
   "set.digits6": "6 numeroa",
   "set.epoch": "Avaimen epookki",
   "set.eventsLogged": "Kirjatut tapahtumat",
+  "set.hbKeep": "Säilytä tavalliset sykäykset (päivää)",
+  "set.hbKeepHint": "Vanhemmat sykäykset poistetaan lokeista; kirjautumiset, hylkäykset ja ylläpidon toimet säilyvät. Kaaviot käyttävät viimeisiä 30 päivää. 0 säilyttää ne ikuisesti.",
   "set.ipKeep": "Säilytä IP-osoitteet (päivää)",
   "set.ipKeepHint": "Vanhemmat IP-osoitteet poistetaan lokeista, tapahtumat säilyvät. 0 säilyttää ne ikuisesti.",
   "set.language": "Kieli",

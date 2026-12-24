@@ -526,6 +526,8 @@
   "set.digits6": "6 digits",
   "set.epoch": "Key epoch",
   "set.eventsLogged": "Events logged",
+  "set.hbKeep": "Keep routine check-ins for (days)",
+  "set.hbKeepHint": "Older heartbeats are deleted from the logs; logins, refusals and admin actions stay. The charts use the last 30 days. 0 keeps them forever.",
   "set.ipKeep": "Keep IP addresses for (days)",
   "set.ipKeepHint": "Older IPs are erased from the logs; the events stay. 0 keeps them forever.",
   "set.language": "Language",
