@@ -2012,7 +2012,9 @@
       if (typing) document.activeElement.blur();
       return;
     }
-    if (ev.key === 'Enter') {
+    const spaced = ev.key === ' ' && ev.target.matches && ev.target.matches('tr[data-key], th[data-sort]');
+    if (spaced) ev.preventDefault(); // Space presses, like on a button, and does not scroll
+    if (ev.key === 'Enter' || spaced) {
       const edit = ev.target.dataset && ev.target.dataset.edit;
       if (edit) { ev.preventDefault(); return saveField($('[data-action=save-field][data-field="' + edit + '"]')); }
       for (const h of EXT.keys) if (h(ev)) return;

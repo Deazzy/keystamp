@@ -726,7 +726,8 @@ tbody tr.sel td, tbody tr:has(.rowsel:checked) td { background: var(--cb-primary
 html[data-theme="dark"] .btn.danger.solid { color: #1c0f0b; }
 tbody tr:focus-visible { outline-offset: -2px; border-radius: 12px; }
 td.selcol, th.selcol { width: 44px; padding-left: 14px; }
-td.selcol input, th.selcol input { width: 16px; height: 16px; accent-color: var(--cb-pill); }
+td.selcol input, th.selcol input { position: relative; width: 16px; height: 16px; accent-color: var(--cb-pill); }
+td.selcol input::before, th.selcol input::before { content: ""; position: absolute; inset: -12px; } /* a near miss still ticks it */
 td .note-ico { color: var(--cb-faint); }
 
 /* status: the word, in its colour */
@@ -842,6 +843,7 @@ html[data-theme="dark"] .scrim.on { background: rgba(0,0,0,.28); }
 .act .v { flex: 1; min-width: 0; text-align: right; font-size: 12.5px; font-weight: 400; color: var(--cb-faint); overflow-wrap: anywhere; }
 .act.danger .n, .act.danger svg { color: var(--cb-down); }
 .act:disabled { cursor: default; }
+.act:enabled:active, .seg button:active:not(.on), .sidebar nav a:active, tbody tr.click:active td { background: var(--cb-glass-3); }
 .act:disabled .n, .act:disabled > svg { opacity: .55; }
 .act:focus-visible { outline: 2px solid var(--cb-text); outline-offset: -2px; }
 @media (hover: hover) { .act:enabled:hover { background: var(--cb-well); } .act.danger:enabled:hover { background: var(--cb-down-soft); } }
@@ -1291,6 +1293,7 @@ select, .toolbar select { /* own arrow: the browser's ignores padding */
 
 /* logs: the list scrolls inside its pane, so the filters and column names stay in view; the day sticks under them */
 #v-logs:not(.hidden) { display: flex; flex-direction: column; height: calc(100dvh - 136px); min-height: 440px; }
+@media (min-width: 901px) { body:has(#lockBanner:not(.hidden)) #v-logs { height: calc(100dvh - 216px); } } /* room for the lockdown line */
 .log-panel { position: relative; display: flex; flex: 1; min-height: 0; overflow: hidden; } /* clips the solid headings to the round corners */
 .log-panel::after { content: ""; position: absolute; inset: 0; z-index: 4; border-radius: inherit; box-shadow: var(--rim); pointer-events: none; } /* the pane's edge, over the headings */
 #v-logs .toolbar .search { width: 224px; }
