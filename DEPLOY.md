@@ -13,13 +13,13 @@ don't matter much.
 ## 1. Install
 
 ```bash
-# Node 20 or newer
-curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+# Node 24. Node 20 is the oldest that works, but there npm install has to compile the database package
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
 sudo apt-get install -y nodejs
 
 git clone <your copy of this repo> ~/keystamp     # or copy the folder over with scp
 cd ~/keystamp
-npm install          # builds better-sqlite3 for this machine
+npm install          # downloads better-sqlite3 for this machine, or builds it
 npm test             # uses a throwaway database; should report 0 failed
 ```
 
