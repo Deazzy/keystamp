@@ -6,11 +6,15 @@ const os = require('node:os');
 const path = require('node:path');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keystamp-test-'));
+// Settings from your shell or a real install must not change what the tests see.
+const KEEP = new Set(['KEYSTAMP_CORE', 'KEYSTAMP_MODEL_QUICK', 'KEYSTAMP_PRO_DIR']);
+for (const k of Object.keys(process.env)) if (/^(UNITY|KEYSTAMP)_/.test(k) && !KEEP.has(k)) delete process.env[k];
+process.env.KEYSTAMP_PRO_DIR ||= path.join(dir, 'no-addon'); // an installed Pro add-on is not part of these tests
+process.env.TMPDIR = process.env.TEMP = process.env.TMP = dir; // test files running at the same time don't see each other's temp files
 process.env.KEYSTAMP_DB = path.join(dir, 'test.db');
 process.env.KEYSTAMP_KEYS = path.join(dir, 'keys');
 process.env.KEYSTAMP_CLIENT_OUT = path.join(dir, 'client');
 process.env.KEYSTAMP_RATE_MAX = '100000'; // tests make many calls quickly
-for (const k of Object.keys(process.env)) if (k.startsWith('UNITY_')) delete process.env[k];
 process.on('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
 
 let pass = 0, fail = 0;

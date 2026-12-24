@@ -24,14 +24,14 @@ async function main() {
   // Before the fix, a 1-seat key that had never been activated answered 'ok' (with the secret K)
   // to heartbeats from ANY number of machines, so one key could run everywhere at once.
   const k1 = db.mintKey({ product: app.id, maxMachines: 1 }).key;
-  check('heartbeat on a never-activated key is refused', (await refused(c.heartbeat(k1, 'PC-A'))) !== 'ok');
-  check('...from any machine', (await refused(c.heartbeat(k1, 'PC-B'))) !== 'ok');
+  check('heartbeat on a never-activated key is refused', (await refused(c.heartbeat(k1, 'PC-A'))) === 'not_activated');
+  check('...from any machine', (await refused(c.heartbeat(k1, 'PC-B'))) === 'not_activated');
   check('activation still works afterwards', (await refused(c.activate(k1, 'PC-A'))) === 'ok');
   check('heartbeat from the activated machine is ok', (await refused(c.heartbeat(k1, 'PC-A'))) === 'ok');
-  check('heartbeat from a second machine is refused', (await refused(c.heartbeat(k1, 'PC-B'))) !== 'ok');
+  check('heartbeat from a second machine is refused', (await refused(c.heartbeat(k1, 'PC-B'))) === 'hwid_mismatch');
 
   const k3 = db.mintKey({ product: app.id, maxMachines: 3 }).key;
-  check('multi-seat key: un-activated heartbeat refused', (await refused(c.heartbeat(k3, 'PC-X'))) !== 'ok');
+  check('multi-seat key: un-activated heartbeat refused', (await refused(c.heartbeat(k3, 'PC-X'))) === 'not_activated');
 
   const kU = db.mintKey({ product: app.id, maxMachines: 0 }).key;
   check('unlimited-seat key: heartbeat still fine without activation', (await refused(c.heartbeat(kU, 'ANY'))) === 'ok');
@@ -59,6 +59,21 @@ async function main() {
   const mitmKey = new LicenseClient({ server: base, product: app.id, publicKey: kc.loadPublicRaw(app).toString('base64'), fetchImpl: swapping(k2, kOther) });
   check('a heartbeat approval for another license is rejected', (await refused(mitmKey.heartbeat(k2, 'PC-A'))) === 'replay');
   check('an honest heartbeat still passes', (await refused(c.heartbeat(k2, 'PC-A'))) === 'ok');
+
+  // ---- a recorded login played back to the app is rejected -------------------
+  const tape = new Map(); // '/init' or '/license' -> the captured reply
+  const recorder = new LicenseClient({ server: base, product: app.id, publicKey: kc.loadPublicRaw(app).toString('base64'), fetchImpl: async (url, opts) => {
+    const text = await (await fetch(url, opts)).text();
+    tape.set(url.slice(url.lastIndexOf('/')), text);
+    return new Response(text);
+  } });
+  check('a login can be recorded', (await refused(recorder.activate(k2, 'PC-A'))) === 'ok' && tape.size === 2);
+  const player = (...paths) => new LicenseClient({ server: base, product: app.id, publicKey: kc.loadPublicRaw(app).toString('base64'), fetchImpl: async (url, opts) => {
+    const p = url.slice(url.lastIndexOf('/'));
+    return paths.includes(p) ? new Response(tape.get(p)) : fetch(url, opts);
+  } });
+  check('playing back the whole login is rejected', (await refused(player('/init', '/license').activate(k2, 'PC-A'))) === 'replay');
+  check('playing back only the approval is rejected', (await refused(player('/license').activate(k2, 'PC-A'))) === 'replay');
 
   // ---- sealed blobs: the nonce must be exactly 16 bytes ----------------------
   {
