@@ -154,7 +154,8 @@ async function webRoute(method, pathname, body, ctx) {
     if (method !== 'POST') return [404, { error: 'not found' }];
     // Anything that hands out access or credentials needs the owner's password again.
     const gated = ['/admin/api/team/user-add', '/admin/api/team/user-password', '/admin/api/team/apikey-add'];
-    if (gated.includes(pathname) && !(await ctx.recheck())) return false;
+    const enabling = pathname === '/admin/api/team/user-disable' && !body.on;
+    if ((gated.includes(pathname) || enabling) && !(await ctx.recheck())) return false;
     switch (pathname) {
       case '/admin/api/team/user-add': return [200, await addUser(body.name, body.role || 'support', body.newPassword)];
       case '/admin/api/team/user-password': return [200, { password: await resetPassword(body.name, body.newPassword) }];
