@@ -24,8 +24,18 @@ for (const l of langs) {
   check(l + ': no markup and no empty text', Object.values(d).every((v) => v && !v.includes('<')));
   if (l !== 'en') check(l + ': marked as machine-translated', fs.readFileSync(path.join(UI, 'i18n', l + '.js'), 'utf8').startsWith('// Machine-translated; needs a native speaker review.\n'));
 }
-const used = new Set([...fs.readFileSync(path.join(UI, 'app.js'), 'utf8').matchAll(/\b(?:t|tx|tv|pl)\(\s*[^,)]*?'([a-z0-9_.]+)'/g)].map((m) => m[1]));
+const app = fs.readFileSync(path.join(UI, 'app.js'), 'utf8');
+const used = new Set([...app.matchAll(/\b(?:t|tx|tv|pl)\(\s*[^,)]*?'([a-z0-9_.]+)'/g)].map((m) => m[1]));
 // keys built at run time (w + '.title', 'u.' + k) are covered by the key-parity checks above
 const missing = [...used].filter((k) => /^\w+\.[\w.]+$/.test(k) && !(k in en) && !(k + '.other' in en));
 check('every key used in app.js exists in English' + (missing.length ? ': ' + missing.join(', ') : ''), missing.length === 0);
+const html = [...fs.readFileSync(path.join(UI, 'index.html'), 'utf8').matchAll(/data-i18n(?:-aria)?="([^"]*)"/g)].map((m) => m[1]);
+const htmlMissing = html.filter((k) => !(k in en));
+check('every key used in index.html exists in English' + (htmlMissing.length ? ': ' + htmlMissing.join(', ') : ''), html.length > 0 && htmlMissing.length === 0);
+// a dialog puts its action button beside Cancel: two buttons with one label cannot be told apart
+const actions = [...[...app.matchAll(/\bok: t\('([\w.]+)'\)/g)].map((m) => m[1]), ...Object.keys(en).filter((k) => /^keys\.bulk\.\w+\.ok$/.test(k))];
+for (const l of langs) {
+  const d = win.KS_I18N[l], same = actions.filter((k) => d[k].toLowerCase() === d['common.cancel'].toLowerCase());
+  check(l + ': no action button is labelled like Cancel' + (same.length ? ': ' + same.join(', ') : ''), actions.includes('team.revoke') && actions.includes('keys.bulk.delete.ok') && same.length === 0);
+}
 done();
