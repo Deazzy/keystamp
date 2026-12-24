@@ -23,6 +23,7 @@ import http.client
 import json
 import os
 import struct
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -56,6 +57,9 @@ MESSAGES = {
     "bad_file": "That isn't a valid license file for this app.",
     "ip_limit": "This key is being used from too many places.",
     "blocked": "This computer or network has been blocked.",
+    "bad_session": "The sign-in to the license server didn't complete. Please try again.",
+    "bad_request": "The license server couldn't read the app's request. Please update the app or contact support.",
+    "tampered": "This copy of the app seems to have been changed. Reinstall it from the official source.",
 }
 GENERIC = "The license check failed ({reason}). Please try again or contact support."
 # Translated messages (machine-translated; needs a native speaker review). English is the fallback.
@@ -83,6 +87,9 @@ TRANSLATIONS = {
         "bad_file": "Tämä ei ole kelvollinen lisenssitiedosto tälle sovellukselle.",
         "ip_limit": "Tätä avainta käytetään liian monesta paikasta.",
         "blocked": "Tämä tietokone tai verkko on estetty.",
+        "bad_session": "Kirjautuminen lisenssipalvelimeen jäi kesken. Yritä uudelleen.",
+        "bad_request": "Lisenssipalvelin ei ymmärtänyt sovelluksen pyyntöä. Päivitä sovellus tai ota yhteys tukeen.",
+        "tampered": "Tätä sovelluksen kopiota on ilmeisesti muutettu. Asenna se uudelleen virallisesta lähteestä.",
         "generic": "Lisenssitarkistus epäonnistui ({reason}). Yritä uudelleen tai ota yhteys tukeen.",
     },
     "es": {
@@ -108,6 +115,9 @@ TRANSLATIONS = {
         "bad_file": "Ese no es un archivo de licencia válido para esta aplicación.",
         "ip_limit": "Esta clave se está usando desde demasiados lugares.",
         "blocked": "Este equipo o esta red ha sido bloqueado.",
+        "bad_session": "No se completó el inicio de sesión en el servidor de licencias. Inténtalo de nuevo.",
+        "bad_request": "El servidor de licencias no pudo leer la solicitud de la aplicación. Actualiza la aplicación o contacta con soporte.",
+        "tampered": "Parece que esta copia de la aplicación ha sido modificada. Vuelve a instalarla desde la fuente oficial.",
         "generic": "La comprobación de licencia falló ({reason}). Inténtalo de nuevo o contacta con soporte.",
     },
     "pl": {
@@ -133,6 +143,9 @@ TRANSLATIONS = {
         "bad_file": "To nie jest prawidłowy plik licencji dla tej aplikacji.",
         "ip_limit": "Ten klucz jest używany z zbyt wielu miejsc.",
         "blocked": "Ten komputer lub ta sieć została zablokowana.",
+        "bad_session": "Logowanie do serwera licencji nie zostało ukończone. Spróbuj ponownie.",
+        "bad_request": "Serwer licencji nie mógł odczytać żądania aplikacji. Zaktualizuj aplikację lub skontaktuj się z pomocą techniczną.",
+        "tampered": "Wygląda na to, że ta kopia aplikacji została zmieniona. Zainstaluj ją ponownie z oficjalnego źródła.",
         "generic": "Weryfikacja licencji nie powiodła się ({reason}). Spróbuj ponownie lub skontaktuj się z pomocą techniczną.",
     },
     "zh": {
@@ -158,6 +171,9 @@ TRANSLATIONS = {
         "bad_file": "这不是适用于此应用的有效许可证文件。",
         "ip_limit": "此密钥在过多的地方被使用。",
         "blocked": "这台电脑或此网络已被屏蔽。",
+        "bad_session": "未能完成与许可证服务器的登录，请重试。",
+        "bad_request": "许可证服务器无法读取应用的请求。请更新应用或联系客服。",
+        "tampered": "此应用副本似乎已被修改，请从官方来源重新安装。",
         "generic": "许可证校验失败（{reason}）。请重试或联系客服。",
     },
 }
@@ -168,7 +184,10 @@ def set_language(lang):
     """Language for explain() and LicenseError.user_message: en (default), fi, es, pl or zh. Missing text falls back to English."""
     global _language
     _language = (lang or "en")[:2].lower()
-NETWORK_REASONS = {"offline", "bad_response", "rate_limited"}
+# bad_session is about one login attempt (a request delivered late or twice), not about the key.
+NETWORK_REASONS = {"offline", "bad_response", "rate_limited", "bad_session"}
+# Sign-out errors after which the server still counts this machine, so the key must be kept.
+SEAT_STILL_HELD = {"release_limit", "offline_active", "bad_signature", "replay"}
 
 
 def explain(reason, lang=None):
@@ -204,6 +223,29 @@ class LicenseClient:
     MAX_RESPONSE = 1 << 20
 
     def _post(self, path, body):
+        # urllib's timeout covers each read, not the whole request, so a server that sends a byte now
+        # and then could hold us forever. A worker thread lets us stop waiting after `timeout`.
+        out = []
+
+        def work():
+            try:
+                out.append(self._send(path, body))
+            except BaseException as e:
+                out.append(e)
+        t = threading.Thread(target=work, daemon=True)
+        try:
+            t.start()
+        except RuntimeError:  # the interpreter is shutting down (close() in an atexit handler)
+            work()
+        else:
+            t.join(self.timeout)
+        res = out[0] if out else LicenseError("offline", "license server unreachable: timed out")
+        if isinstance(res, BaseException):
+            raise res
+        return res
+
+    def _send(self, path, body):
+        end = None if self.timeout is None else time.monotonic() + self.timeout
         req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(),
                                      headers={"content-type": "application/json"}, method="POST")
         # A connection that breaks halfway through the reply is "couldn't reach the server" too.
@@ -213,7 +255,14 @@ class LicenseClient:
             except urllib.error.HTTPError as e:
                 r = e  # an error status still carries a reply
             with r:
-                raw = r.read(self.MAX_RESPONSE + 1)
+                raw = b""
+                while len(raw) <= self.MAX_RESPONSE:
+                    chunk = r.read1(65536)
+                    if not chunk:
+                        break
+                    raw += chunk
+                    if end is not None and time.monotonic() > end:
+                        raise LicenseError("offline", "license server unreachable: timed out")
                 status = r.getcode()
         except (OSError, http.client.HTTPException) as e:
             raise LicenseError("offline", f"license server unreachable: {e}")
@@ -264,6 +313,14 @@ class LicenseClient:
 
     # ---- API -------------------------------------------------------------------
     def activate(self, key, machine_id):
+        try:
+            return self._login(key, machine_id)
+        except LicenseError as e:
+            if e.reason != "bad_session":
+                raise
+        return self._login(key, machine_id)  # that login was lost, not the key: one fresh try
+
+    def _login(self, key, machine_id):
         nonce = self._nonce()
         init = self._call("/init", {"nonce": nonce}, "init")
         if init.get("nonce") != nonce:
@@ -281,6 +338,9 @@ class LicenseClient:
         return out
 
     def heartbeat(self, key, machine_id, proof=None):
+        """One re-check while the app runs. Leave `proof` out: a valid one must cover this call's
+        nonce, which is made in here, so nothing you pass can match. It is kept so existing calls
+        still work."""
         body = {"key": key, "hwid": machine_id}
         if proof:
             body["proof"] = proof
@@ -337,8 +397,9 @@ class LicenseClient:
 
 
 def _key_id(key):
-    """Short fingerprint of a license key, as the server puts it in signed heartbeat replies."""
-    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
+    """Short fingerprint of a license key, as the server puts it in signed heartbeat replies. The
+    server trims the key first."""
+    return hashlib.sha256(key.strip().encode("utf-8")).hexdigest()[:32]
 
 
 def _check_bound(msg, key, machine_id):
@@ -381,7 +442,6 @@ def _license_dict(lic):
 import platform  # noqa: E402
 import re  # noqa: E402
 import subprocess  # noqa: E402
-import threading  # noqa: E402
 
 
 def _raw_machine_id():
@@ -456,16 +516,20 @@ def machine_id(product, fallback_dir=None):
 # Keystamp: the easy way. Remembers the key, works offline for a grace period, re-checks in the
 # background and calls on_revoked when the license goes away.
 #
-#   ks = Keystamp(SERVER, PRODUCT, PUBLIC_KEY, app_name="My App", on_revoked=lambda e: quit(e.user_message))
+#   def on_revoked(e):                     # runs on a background thread, where sys.exit() and quit()
+#       print(e.user_message)              # only end that thread: use os._exit() or tell your main loop
+#       os._exit(2)
+#   ks = Keystamp(SERVER, PRODUCT, PUBLIC_KEY, app_name="My App", on_revoked=on_revoked)
 #   try:
 #       lic = ks.check()                   # the key saved last time (works offline too)
 #   except LicenseError:
 #       lic = ks.activate(input("Key: "))  # first run
 #   if lic.has("export"): enable_export()
-#   ...
+#   ...                                    # later on, read ks.license (None once revoked), not `lic`
 #   ks.close()                              # on exit: frees a floating seat
 # ------------------------------------------------------------------------------------------------
 DAY = 86400
+MAX_MISSED = 3  # lost beats in a row a running session survives when it has no offline cache
 
 
 class License:
@@ -515,6 +579,11 @@ class Keystamp:
         # older value finds out before it saves, publishes or reschedules anything.
         self._lock = threading.RLock()
         self._gen = 0
+        self._pending = []     # logins waiting on the server, oldest first
+        self._in_use = None    # the key whose seat this app is using
+        self._last_full = 0    # when the last full login succeeded
+        self._cached = False   # whether that login's reply is on disk
+        self._missed = 0
 
     @property
     def saved_key(self):
@@ -525,46 +594,58 @@ class Keystamp:
         key = (key or "").strip()
         if not key:
             raise LicenseError("no_key")
-        try:
-            d = self.client.activate(key, self.machine_id)
-        except LicenseError as e:
-            if e.is_refusal and self.saved_key == key:
-                self._save({"key": key})
-            raise
-        with self._lock:  # one step, so a background check of the old key can't land in between
-            self._save({"key": key, "envelope": d["_envelope"]})
-            return self._use(License(key, d))
+        return self._login(self._begin(key))
 
     def check(self, key=None):
         """Re-check the saved key. Offline, the signed cache is accepted for offline_grace_days."""
-        key = key or self.saved_key
+        key = (key or self.saved_key or "").strip()
         if not key:
             raise LicenseError("no_key")
-        try:
-            return self.activate(key)
-        except LicenseError as e:
-            if e.is_refusal:
-                raise
-            return self._use(self._from_cache(key))
+        return self._login(self._begin(key), offline_ok=True)
 
     def start_trial(self):
-        return self.activate(self.client.start_trial(self.machine_id)["key"])
+        call = self._begin(None)
+        try:
+            call.key = self.client.start_trial(self.machine_id)["key"]
+        except BaseException:
+            self._end(call)
+            raise
+        if call.dropped:
+            self._end(call)
+            raise LicenseError("not_activated")
+        return self._login(call)
 
     def deactivate(self):
-        """Sign out: give this machine's seat back and forget the key."""
+        """Sign out: give this machine's seat back and forget the key. If the seat could not be given
+        back (no connection, release_limit, offline_active) this raises and the key stays saved, so
+        calling it again later can still free the seat. The license ends either way."""
         key = self.saved_key
-        self.stop()
+        with self._lock:
+            for c in self._pending:
+                c.signed_out = True
+            self.stop()
+            self._in_use = None
+        forget = False
         try:
             if key:
                 self.client.deactivate(key, self.machine_id)
+            forget = True
+        except LicenseError as e:
+            forget = e.is_refusal and e.reason not in SEAT_STILL_HELD
+            raise
         finally:
-            self._save({})
-            self.license = None
+            with self._lock:
+                if self._in_use is None:  # else a new activate() finished while we waited: leave it alone
+                    if forget:
+                        self._save({})
+                    self.license = None
 
     def close(self):
         """Call on exit. Floating licenses give their "running now" slot back."""
-        self.stop()
-        lic = self.license
+        with self._lock:
+            self.stop()
+            self._in_use = None
+            lic = self.license
         if lic and lic.concurrent and not lic.offline:
             try:
                 self.client.deactivate(lic.key, self.machine_id)
@@ -572,36 +653,117 @@ class Keystamp:
                 pass
 
     def stop(self):
+        """End the background checks. An activate(), check() or start_trial() still waiting on the
+        server raises not_activated instead of saving its result or reinstating the license."""
+        with self._lock:
+            for c in self._pending:
+                c.dropped = True
+            self._cancel_timer()
+
+    # ---- internals -------------------------------------------------------------------------
+    def _cancel_timer(self):
         with self._lock:
             self._gen += 1
             if self._timer:
                 self._timer.cancel()
             self._timer = None
 
-    # ---- internals -------------------------------------------------------------------------
+    def _begin(self, key):
+        call = _Call(key)
+        with self._lock:
+            self._pending.append(call)
+        return call
+
+    def _end(self, call):
+        with self._lock:
+            self._pending.remove(call)
+
+    def _login(self, call, offline_ok=False):
+        key = call.key
+        try:
+            d = self.client.activate(key, self.machine_id)
+        except LicenseError as e:
+            with self._lock:
+                self._end(call)
+                if e.is_refusal:
+                    if self.saved_key == key:
+                        self._save({"key": key})  # no offline grace for a refused key
+                    raise
+                if call.dropped:
+                    raise LicenseError("not_activated")
+                if not offline_ok:
+                    raise
+                return self._use(self._from_cache(key))
+        except BaseException:
+            self._end(call)
+            raise
+        with self._lock:  # one step, so a background check of the old key can't land in between
+            if not self._settle(call):
+                self._save_login(key, d)
+                return self._use(License(key, d))
+        self._give_back(call, d)
+        raise LicenseError("not_activated")
+
+    def _settle(self, call):
+        """Ends a login the server approved. True if its result must be dropped. Needs _lock."""
+        if not call.dropped:
+            for c in self._pending[:self._pending.index(call)]:
+                if c.key != call.key:
+                    c.dropped = True  # an older login for another key lost the race
+        self._pending.remove(call)
+        return call.dropped
+
+    def _give_back(self, call, d):
+        """A dropped login may have taken a seat. Give it back when nothing here uses it: always after
+        a sign-out, otherwise only a floating slot (releasing a node-locked seat uses up one of the
+        customer's limited moves)."""
+        with self._lock:
+            if self._in_use == call.key or any(c.key == call.key and not c.dropped for c in self._pending):
+                return
+        if call.signed_out or d.get("concurrent"):
+            try:
+                self.client.deactivate(call.key, self.machine_id)
+            except LicenseError:
+                pass
+
+    def _relogin(self, key, gen):
+        """A full login in the background. None if it no longer matters when the answer comes."""
+        call = self._begin(key)
+        try:
+            d = self.client.activate(key, self.machine_id)
+        except BaseException:
+            self._end(call)
+            raise
+        with self._lock:
+            late = self._settle(call)
+            if not late:
+                if gen != self._gen:
+                    return None
+                self._save_login(key, d)
+                return License(key, d)
+        self._give_back(call, d)
+        return None
+
+    def _save_login(self, key, d):
+        self._last_full = time.time()
+        self._cached = self._save({"key": key, "envelope": d["_envelope"]}) and self.grace_sec > 0
+
     def _use(self, lic):
         self.license = lic
+        self._in_use = lic.key
+        self._missed = 0
         if self.auto_heartbeat:
             self._schedule()
         return lic
 
     def _schedule(self):
         with self._lock:
-            self.stop()
+            self._cancel_timer()
             lic = self.license
             sec = min(lic.heartbeat_sec, 60) if lic.offline else lic.heartbeat_sec
             self._timer = threading.Timer(sec, self._tick, args=(self._gen,))
             self._timer.daemon = True
             self._timer.start()
-
-    def _cached_ts(self):
-        """Age of the cached signed reply. The cache is the user's to edit, so anything odd counts
-        as "no usable cache", which makes the next check a full online one."""
-        try:
-            ts = json.loads(self._load()["envelope"]["data"]).get("ts", 0)
-            return ts if isinstance(ts, (int, float)) else 0
-        except Exception:
-            return 0
 
     def _tick(self, gen):
         try:
@@ -617,13 +779,34 @@ class Keystamp:
         cur = self.license
         if not cur or gen != self._gen:
             return
-        full = cur.offline or time.time() - self._cached_ts() > DAY
+        # Offline start, or the last full login is a day old: do one so the cache stays fresh.
+        full = cur.offline or abs(time.time() - self._last_full) > DAY
         try:
             try:
                 if full:
-                    d = self.client.activate(cur.key, self.machine_id)
+                    nxt = self._relogin(cur.key, gen)
+                    if nxt is None:
+                        return
                 else:
                     hb = self.client.heartbeat(cur.key, self.machine_id)
+                    nxt = License(cur.key, dict(vars(cur), **hb))
+                    if _terms(nxt) != _terms(cur):
+                        # Renewed or changed: the reply on disk still has the old terms (say, the old
+                        # expiry date), so replace it now. Until that works it doesn't count as a
+                        # cache, and each beat retries.
+                        with self._lock:
+                            if gen != self._gen:
+                                return
+                            self.license = nxt
+                            self._last_full = 0
+                            self._cached = False
+                        try:
+                            nxt = self._relogin(cur.key, gen)
+                            if nxt is None:
+                                return
+                        except Exception as ex:
+                            if isinstance(ex, LicenseError) and ex.is_refusal:
+                                raise
             except LicenseError:
                 raise
             except Exception as ex:  # a reply we couldn't read counts as "couldn't reach the server"
@@ -631,13 +814,9 @@ class Keystamp:
             with self._lock:
                 if gen != self._gen:
                     return  # signed out or restarted while we were waiting on the server
-                if full:
-                    self._save({"key": cur.key, "envelope": d["_envelope"]})
-                    nxt = License(cur.key, d)
-                else:
-                    nxt = License(cur.key, dict(vars(cur), **hb))
                 changed = cur.offline or nxt.plan != cur.plan or nxt.features != cur.features
                 self.license = nxt
+                self._missed = 0
                 self._schedule()
             if changed:
                 self.on_change(nxt)
@@ -648,7 +827,7 @@ class Keystamp:
                     return
                 if e.is_refusal:
                     self._save({"key": cur.key})
-                    self.license = None
+                    self.license = self._in_use = None
                     self._gen += 1
                     revoked = e
                 else:
@@ -658,9 +837,15 @@ class Keystamp:
                             self.license = cached
                         self._schedule()
                     except LicenseError as ge:
-                        self.license = None
-                        self._gen += 1
-                        revoked = ge
+                        # With no cache to fall back on (grace 0, unwritable folder), a brief outage is
+                        # still tolerated.
+                        self._missed += 1
+                        if cur.offline or self._cached or self._missed > MAX_MISSED:
+                            self.license = self._in_use = None
+                            self._gen += 1
+                            revoked = ge
+                        else:
+                            self._schedule()
             if revoked is not None:
                 self.on_revoked(revoked)
 
@@ -697,14 +882,68 @@ class Keystamp:
             return {}
 
     def _save(self, obj):
+        """Writes a new file and renames it over the old one, so a full disk or a crash halfway can't
+        lose the saved key. Returns whether `obj` is on disk."""
         if self.grace_sec == 0:
             obj.pop("envelope", None)
+        text = json.dumps(obj).encode()
+        tmp = "%s.tmp%s" % (self.cache_file, os.urandom(6).hex())
         try:
             os.makedirs(self.cache_dir, mode=0o700, exist_ok=True)
-            fd = os.open(self.cache_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as fh:
-                if hasattr(os, "fchmod"):
-                    os.fchmod(fh.fileno(), 0o600)  # an existing file keeps its old mode otherwise
-                json.dump(obj, fh)
+            _write_owner_only(tmp, os.O_CREAT | os.O_EXCL, text)
+            _rename_over(tmp, self.cache_file)
+            return True
+        except OSError as e:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            # Another program has the file open (Windows), or only the file is writable, not its
+            # folder: overwrite it in place. Removing an approval or a key must also work when the
+            # disk is full.
+            if "envelope" in obj and not isinstance(e, PermissionError):
+                return False
+            try:
+                _write_owner_only(self.cache_file, 0, text)
+                return True
+            except OSError:
+                return False
+
+
+def _terms(lic):
+    """What a renewal, upgrade or downgrade changes."""
+    return lic.expires, lic.plan, lic.kind, lic.features
+
+
+class _Call:
+    """One activate(), check() or start_trial() that is waiting on the server."""
+
+    def __init__(self, key):
+        self.key = key
+        self.dropped = False
+        self.signed_out = False
+
+
+def _write_owner_only(path, flags, data):
+    fd = os.open(path, os.O_WRONLY | getattr(os, "O_BINARY", 0) | flags, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fh.fileno(), 0o600)  # an existing file keeps its old mode otherwise
+        fh.write(data)
+        fh.truncate()  # an existing file may be longer
+        fh.flush()
+        try:
+            os.fsync(fh.fileno())
         except OSError:
-            pass
+            pass  # some file systems can't
+
+
+def _rename_over(src, dst):
+    # Windows refuses to replace a file while another program has it open, usually only for a moment.
+    for left in range(4, -1, -1):
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            if os.name != "nt" or not left:
+                raise
+            time.sleep(0.02)
