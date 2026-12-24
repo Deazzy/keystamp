@@ -8,8 +8,110 @@ static class Program
     static int Fail(string m) { Console.WriteLine("FAIL: " + m); return 1; }
     static byte[] Hex(string h) { var b = new byte[h.Length / 2]; for (int i = 0; i < b.Length; i++) b[i] = Convert.ToByte(h.Substring(i * 2, 2), 16); return b; }
 
+    static async Task<string> Reason(Func<Task> f)
+    {
+        try { await f(); return "ok"; } catch (LicenseException e) { return e.Reason; }
+    }
+
+    // One scenario against the scripted server of test/audit-sdk-native-test.js.
+    static async Task<int> Session(string name, string server, string pub, string cache)
+    {
+        string revoked = null;
+        KeystampClient Open(bool heartbeat, double grace = 7)
+        {
+            var c = new KeystampClient(new Options { Server = server, Product = "p", PublicKey = pub, CacheDir = cache, MachineId = "M", Heartbeat = heartbeat, OfflineGraceDays = grace });
+            c.Revoked += e => revoked = e.Reason;
+            return c;
+        }
+        if (name == "renew" || name == "differs")
+        {
+            var ks = Open(true);
+            await ks.ActivateAsync("K");
+            await Task.Delay(6500);
+            if (revoked != null || ks.License == null) return Fail("license ended: " + revoked);
+            ks.Stop();
+        }
+        else if (name == "upgrade")
+        {
+            var ks = Open(true);
+            await ks.ActivateAsync("K");
+            bool Is(string plan, bool offline) { var l = ks.License; return l != null && l.Plan == plan && l.Offline == offline; }
+            await Task.Delay(4500);
+            if (!Is("max", false)) return Fail("the new plan was lost within 3 lost beats");
+            await Task.Delay(1000);
+            if (!Is("pro", true)) return Fail("the 4th lost beat should use the saved approval");
+            await Task.Delay(2000);
+            if (!Is("max", false)) return Fail("the new plan is not back online");
+            ks.Stop();
+        }
+        else if (name == "grace0")
+        {
+            var ks = Open(true, 0);
+            await ks.ActivateAsync("K");
+            for (int i = 0; i < 200 && revoked == null; i++) await Task.Delay(100);
+            if (revoked != "offline") return Fail("revoked: " + revoked);
+        }
+        else if (name == "signout")
+        {
+            var ks = Open(false);
+            await ks.ActivateAsync("K");
+            foreach (var want in new[] { "offline", "release_limit", "banned" })
+            {
+                var got = await Reason(() => ks.DeactivateAsync());
+                if (got != want) return Fail("deactivate: got " + got + ", want " + want);
+                if (ks.SavedKey != (want == "banned" ? null : "K")) return Fail("saved key after " + want);
+                if (ks.License != null) return Fail("license still there after " + want);
+            }
+        }
+        else if (name == "late")
+        {
+            var ks = Open(true);
+            var login = Reason(() => ks.ActivateAsync("K"));
+            await Task.Delay(500);
+            ks.Stop();
+            var got = await login;
+            if (got != "not_activated") return Fail("late login: " + got);
+            if (ks.SavedKey != null || ks.License != null) return Fail("license came back");
+        }
+        else if (name == "badsession")
+        {
+            var ks = Open(false);
+            await ks.ActivateAsync("K"); // the first try is answered bad_session
+            for (int i = 0; i < 2; i++) if (!(await ks.CheckAsync()).Offline) return Fail("not from the cache"); // always bad_session now
+            var got = await Reason(() => ks.CheckAsync());
+            if (got != "banned") return Fail("then: " + got);
+            got = await Reason(() => ks.CheckAsync()); // no connection
+            if (got != "offline") return Fail("after the ban: " + got);
+        }
+        else if (name == "kid")
+        {
+            var c = new LicenseClient(server, "p", pub);
+            await c.HeartbeatAsync(" K\n", "M");
+            var got = await Reason(() => c.HeartbeatAsync("K", "M")); // answered for another key
+            if (got != "replay") return Fail("another key: " + got);
+        }
+        else if (name == "atomic")
+        {
+            var ks = Open(false);
+            var other = Open(false);
+            await ks.ActivateAsync("K");
+            var saving = Task.Run(async () => { for (int i = 0; i < 100; i++) await ks.ActivateAsync("K"); });
+            bool ok = true;
+            while (!saving.IsCompleted) ok = ok && other.SavedKey == "K";
+            await saving;
+            if (!ok) return Fail("saved key missing while saving");
+        }
+        else return Fail("unknown scenario");
+        Console.WriteLine("ALL OK");
+        return 0;
+    }
+
     static async Task<int> Main(string[] a)
     {
+        if (a.Length == 5 && a[0] == "session")
+        {
+            try { return await Session(a[1], a[2], a[3], a[4]); } catch (LicenseException e) { return Fail(e.Reason + ": " + e.Message); }
+        }
         // RFC 8032 test vectors 1 and 2
         var pub1 = Hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
         var sig1 = Hex("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b");
@@ -53,6 +155,11 @@ static class Program
         catch (LicenseException e) { if (e.Reason != "offline") return Fail("wrong error " + e.Reason); }
         try { await ks.ActivateAsync("NOPE-NOPE"); return Fail("bad key accepted"); }
         catch (LicenseException e) { if (e.Reason != "invalid_key" || ks.SavedKey != key2) return Fail("saved key lost"); }
+        // Saving while another program has the file open for a moment (Windows refuses to replace it then).
+        using (System.IO.File.Open(ks.CacheFile, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite))
+            await ks.ActivateAsync(key2);
+        if (ks.SavedKey != key2) return Fail("saved key lost while the file was open elsewhere");
+        if (System.IO.Directory.GetFiles(cache, "*.tmp*").Length != 0) return Fail("temporary file left behind");
         Console.WriteLine("high-level ok");
 
         // Replies that can't be read count as "couldn't reach the server", so the offline grace applies.

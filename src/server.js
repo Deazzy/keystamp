@@ -38,13 +38,20 @@ const webhooks = require('./webhooks');
 
 function clientIp(req) { return clientIpOf(req, cfg.trustProxy); }
 
+// Bad input. The router answers it with 400 "bad request".
+class BadRequest extends Error {}
+
 function readBody(req, limit = 8192) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > limit) { reject(new Error('body too large')); req.destroy(); return; }
+      if (size > limit) {
+        reject(new BadRequest('body too large'));
+        if (size > limit + 65_536) req.destroy(); // cutting off sooner would lose the error reply
+        return;
+      }
       chunks.push(c);
     });
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
@@ -60,11 +67,12 @@ async function readJson(req, limit) {
 }
 
 // Reads a client request's JSON body and cleans the fields every client endpoint uses.
-// A body that isn't JSON throws BadRequest, which the router answers with 400 "bad request".
-class BadRequest extends Error {}
 async function readClientBody(req) {
   let body;
-  try { body = await readJson(req); } catch { throw new BadRequest('bad request'); }
+  try {
+    body = await readJson(req);
+    for (const v of Object.values(body)) String(v); // throws on a value that can't be text, like {"toString":1}
+  } catch { throw new BadRequest('bad request'); }
   return {
     body,
     key: String(body.key || '').trim(),
@@ -140,7 +148,8 @@ async function handleInit(ctx) {
   // The client sends a fresh random nonce; we bind it into the signed reply so a replayed
   // (captured) response - which carries a stale nonce - is rejected by the client.
   let nonce;
-  try { nonce = String((await readJson(req)).nonce || '').slice(0, 128); } catch { nonce = ''; }
+  try { nonce = String((await readJson(req)).nonce || '').slice(0, 128); }
+  catch (e) { if (e instanceof BadRequest) throw e; nonce = ''; }
   const { id, challenge } = db.createSession(product, nonce);
   reply(ctx, {
     v: cfg.proto,
@@ -368,6 +377,7 @@ async function handleAdmin(req, res, ip, parts) {
         const pol = db.createPolicy(p.id, { name: body.name, kind: body.kind || 'perpetual', days: body.days,
           maxMachines: body.max_machines, maxConcurrent: body.max_concurrent,
           features: body.features || [], offlineDays: body.offline_days || 0, ...ops.limitOpts(body) });
+        db.log('admin_policy_save', { product: p.id, ip, detail: `via=${by} ${pol.name}` });
         return json(res, 201, pol);
       } catch (e) { return plainError(res, 400, e.message); }
     }
@@ -438,7 +448,9 @@ async function handleAdmin(req, res, ip, parts) {
 const server = http.createServer(async (req, res) => {
   const ip = clientIp(req);
   try {
-    const url = new URL(req.url, 'http://x');
+    let url;
+    try { url = new URL(req.url, 'http://x'); }
+    catch { return rateLimited(ip) ? plainError(res, 429, 'slow down') : plainError(res, 400, 'bad request'); }
     const p = url.pathname;
 
     if (req.method === 'GET' && p === '/healthz') {
@@ -480,7 +492,7 @@ const server = http.createServer(async (req, res) => {
 
     plainError(res, 404, 'not found');
   } catch (e) {
-    if (e instanceof BadRequest) { if (!res.headersSent) plainError(res, 400, 'bad request'); return; }
+    if (e instanceof BadRequest || e instanceof URIError) { if (!res.headersSent) plainError(res, 400, 'bad request'); return; }
     if (e instanceof ops.AdminError) { if (!res.headersSent) plainError(res, e.status, e.message); return; }
     if (!res.headersSent) plainError(res, 500, 'server error');
     console.error('[err]', e && e.message);

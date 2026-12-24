@@ -111,7 +111,7 @@
     const c = document.createElement('canvas'); c.width = 48; c.height = 27;
     const g = c.getContext('2d', { willReadFrequently: true });
     if (g) g.imageSmoothingQuality = 'high'; // a true average, also of a picture made of thin lines
-    let low = 255, high = 0, timer = 0;
+    let low = 255, high = 0, timer = 0, misses = 0;
     const look = () => {
       const src = el.querySelector('video') || el.querySelector('canvas, img');
       let seen = false;
@@ -127,7 +127,7 @@
         } catch { /* not readable yet: stay solid */ }
       }
       if (seen) for (const [theme, range] of [['dark', high], ['light', 255 - low]]) root.style.setProperty('--solid-' + theme, (Math.max(0.4, 1 - ROOM[theme] / Math.max(1, range)) * 100).toFixed(1) + '%');
-      if (document.hidden || !src || src.tagName !== 'IMG' || !src.complete) timer = setTimeout(look, seen ? 2000 : 150);
+      if (document.hidden || !src || src.tagName !== 'IMG' || !src.complete) timer = setTimeout(look, seen || document.hidden || ++misses > 20 ? 2000 : 150); // quick only while the first picture loads
     };
     look();
     return () => { clearTimeout(timer); root.style.removeProperty('--solid-dark'); root.style.removeProperty('--solid-light'); };

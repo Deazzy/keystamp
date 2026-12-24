@@ -169,7 +169,7 @@ npm run admin -- release list | publish|unpublish|delete <version> [--branch b]
 The web panel has a Releases page with the same actions. Files are stored next to the database (0600), up to 512 MB each (`KEYSTAMP_RELEASE_MAX_MB`). A release stays hidden until you publish it. `--feature` limits it to keys with that feature flag.
 
 - Update check: pass your app's `version` (and optional `branch`, default `stable`) to the client. When a newer published release exists, the signed license and heartbeat replies carry `update: { version, sha256, size, notes }`; the JS SDK exposes it as `license.update`. Versions look like `1.2.3` or `1.2.3-beta.1`.
-- Download: `POST /v1/products/<id>/download` with `{ key, hwid, version?, branch? }` (latest on the branch if no version). The key must be valid and this machine activated on it. Check the sha256 after downloading.
+- Download: `POST /v1/products/<id>/download` with `{ key, hwid, version?, branch? }` (latest on the branch if no version). The key must be valid and this machine activated on it. Compare the file's SHA-256 with `update.sha256` from the signed license or heartbeat reply, not with the download's own `x-sha256` header, which isn't signed.
 - Publishing fires the `release.published` webhook.
 
 ## Team logins and API keys

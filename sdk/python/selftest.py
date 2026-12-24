@@ -1,15 +1,190 @@
 """Self-check used by test/sdks-test.js (see quickstart.py for a readable example):
     python selftest.py <server> <product> <pubkey> <key> <machine> <key2> <cache-dir> <flaky-server>
 """
+import base64
+import http.server
 import ntpath
 import os
 import sys
+import tempfile
+import threading
 import time
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import keystamp  # noqa: E402
 from keystamp import Keystamp, LicenseClient, LicenseError, machine_id  # noqa: E402
+
+
+def refused(fn):
+    """The reason `fn` was refused for, or None if it went through."""
+    try:
+        fn()
+    except LicenseError as e:
+        return e.reason
+
+
+def session_checks():
+    """Sign-out, late replies, lost beats and cache writes, with a stand-in for the server."""
+    pub = base64.b64encode(bytes(32)).decode()
+
+    def app(**kw):
+        ks = Keystamp("http://127.0.0.1:1", "app", pub, machine_id="M", heartbeat=False,
+                      cache_dir=tempfile.mkdtemp(prefix="ks-py-"), **kw)
+        ks.released, ks.fail, ks.concurrent = [], None, 0
+
+        def activate(key, _mid):
+            if ks.fail:
+                raise LicenseError(ks.fail)
+            return {"plan": "p", "expires": None, "concurrent": ks.concurrent, "_envelope": {"data": "{}", "sig": ""}}
+
+        def deactivate(key, _mid):
+            if ks.fail:
+                raise LicenseError(ks.fail)
+            ks.released.append(key)
+        ks.client.activate, ks.client.deactivate = activate, deactivate
+        ks.client.heartbeat = lambda k, m: {} if not ks.fail else activate(k, m)
+        return ks
+
+    # A failed sign-out keeps the key while the seat is still held, and forgets it when it isn't.
+    for reason, kept in (("offline", True), ("release_limit", True), ("offline_active", True), ("bad_signature", True), ("banned", False)):
+        ks = app()
+        ks.activate("K")
+        ks.fail = reason
+        assert refused(ks.deactivate) == reason and ks.license is None
+        assert (ks.saved_key == "K") is kept, reason
+    ks.fail = None
+
+    # A login that answers after sign-out, close or a newer key changes nothing and leaves no seat taken.
+    def late(ks, action):
+        normal, inside, go, got = ks.client.activate, threading.Event(), threading.Event(), []
+
+        def slow(key, mid):
+            if key == "SLOW":
+                inside.set()
+                go.wait(5)
+            return normal(key, mid)
+        ks.client.activate = slow
+        t = threading.Thread(target=lambda: got.append(refused(lambda: ks.activate("SLOW"))))
+        t.start()
+        inside.wait(5)
+        action()
+        go.set()
+        t.join(5)
+        assert got == ["not_activated"], got
+    ks = app()
+    late(ks, ks.deactivate)
+    assert ks.saved_key is None and ks.license is None and ks.released == ["SLOW"]
+    ks = app()
+    late(ks, ks.stop)
+    assert ks.license is None and ks.released == []  # node-locked: not worth one of the limited moves
+    ks = app()
+    ks.concurrent = 2
+    late(ks, lambda: ks.activate("NEW"))
+    assert ks.saved_key == "NEW" and ks.license.key == "NEW" and ks.released == ["SLOW"]
+
+    # Grace 0: a running session survives 3 lost beats in a row; a start or a refusal gets no slack.
+    for reason, beats in (("offline", 4), ("banned", 1)):
+        ended = []
+        ks = app(offline_grace_days=0, on_revoked=ended.append)
+        ks.activate("K")
+        for lost in (3, beats):  # the first round recovers in time
+            ks.fail = reason if lost == beats else "offline"
+            for _ in range(lost):
+                assert not ended
+                ks._check(ks._gen)
+            if lost != beats:
+                ks.fail = None
+                ks._check(ks._gen)
+        ks.stop()
+        assert [e.reason for e in ended] == [reason] and ks.license is None
+    ks.fail = "offline"
+    assert refused(ks.check) == "offline"
+
+    # Renewed while running: the approval on disk is replaced at once; if that fails, a lost beat is no "expired".
+    ks = app()
+    ks.activate("K")
+    logins, login = [], ks.client.activate
+    ks.client.heartbeat = lambda k, m: {"plan": "p", "expires": time.time() + 99999 if not logins else ks.license.expires}
+
+    def relogin(key, mid):
+        logins.append(key)
+        return dict(login(key, mid), expires=ks.license.expires)
+    ks.client.activate = relogin
+    ks._check(ks._gen)
+    ks._check(ks._gen)
+    assert logins == ["K"] and ks._cached and ks.license.expires
+    ks.client.heartbeat = lambda k, m: {"plan": "p2"}
+    ks.fail = "offline"
+    ks._check(ks._gen)
+    ks._check(ks._gen)
+    ks.stop()
+    ks._check(ks._gen)
+    assert ks.license.plan == "p2" and not ks._cached and not ks.license.offline
+
+    # A full disk keeps the saved key, but can't keep the approval of a refused one.
+    ks = app()
+    ks.activate("K")
+    real = keystamp._write_owner_only
+
+    def full_disk(path, flags, data):
+        if flags:
+            raise OSError(28, "disk full")
+        real(path, flags, data)
+    with mock.patch.object(keystamp, "_write_owner_only", full_disk):
+        ks.activate("K")
+        assert "envelope" in ks._load()
+        ks.fail = "banned"
+        assert refused(ks.check) == "banned" and ks._load() == {"key": "K"}
+    # Windows: the file is open elsewhere, so it can't be replaced. It is overwritten instead.
+    ks = app()
+    ks.activate("LONGER-KEY")
+    with mock.patch.object(keystamp.os, "replace", mock.Mock(side_effect=PermissionError(13, "in use"))):
+        ks.activate("K")
+    assert ks.saved_key == "K" and len(os.listdir(ks.cache_dir)) == 1
+
+    # Another copy of the app reads the saved key while this one saves it.
+    ks, other = app(), app()
+    other.cache_file = ks.cache_file
+    ks._save({"key": "K"})
+    saving = threading.Thread(target=lambda: [ks._save({"key": "K"}) for _ in range(100)])
+    saving.start()
+    while saving.is_alive():
+        assert other.saved_key == "K"
+
+    # bad_session: one fresh try, then a network problem; and the key is trimmed like on the server.
+    c, tries = LicenseClient("http://127.0.0.1:1", "app", pub), []
+
+    def lost(*_a):
+        tries.append(1)
+        raise LicenseError("bad_session")
+    c._login = lost
+    assert refused(lambda: c.activate("K", "M")) == "bad_session" and len(tries) == 2
+    assert not LicenseError("bad_session").is_refusal
+    assert keystamp._key_id(" K\n") == keystamp._key_id("K")
+
+    # `timeout` covers the whole request, also when the reply trickles in.
+    class Drip(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(200)
+            self.end_headers()
+            try:
+                while True:
+                    self.wfile.write(b" ")
+                    time.sleep(0.05)
+            except OSError:
+                pass
+
+        def log_message(self, *_a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Drip)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    c = LicenseClient("http://127.0.0.1:%d" % srv.server_port, "app", pub, timeout=0.5)
+    began = time.monotonic()
+    assert refused(lambda: c.heartbeat("K", "M")) == "offline" and time.monotonic() - began < 3
+    srv.shutdown()
+    print("sessions ok")
 
 
 def main():
@@ -101,6 +276,7 @@ def main():
         machine_id(product, cache)
     assert len(ran) == 1 and ntpath.isabs(ran[0]), ran
     print("reg.exe path ok")
+    session_checks()
     print("ALL OK")
 
 

@@ -25,7 +25,8 @@ let adminDone = false;
 let serverDone = false;
 let ui = null;
 
-function dir() { return process.env.KEYSTAMP_PRO_DIR || path.join(__dirname, '..', 'pro'); }
+// Absolute, because require() would look up a relative folder as a package name.
+function dir() { return path.resolve(process.env.KEYSTAMP_PRO_DIR || path.join(__dirname, '..', 'pro')); }
 
 function on(event, fn) {
   if (!listeners.has(event)) listeners.set(event, []);

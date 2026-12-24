@@ -5,7 +5,102 @@
 
 static int fail(const std::string& m) { std::cout << "FAIL: " << m << std::endl; return 1; }
 
+// One scenario against the scripted server of test/audit-sdk-native-test.js.
+static int session(const std::string& name, const std::string& server, const std::string& pub, const std::string& cache) {
+    std::atomic<bool> gone{false};
+    auto O = [&](bool heartbeat, double grace = 7) {
+        keystamp::Options o; o.server = server; o.product = "p"; o.publicKey = pub; o.cacheDir = cache; o.machineId = "M";
+        o.heartbeat = heartbeat; o.offlineGraceDays = grace;
+        o.onRevoked = [&](const keystamp::LicenseError&) { gone = true; };
+        return o;
+    };
+    auto reason = [](const std::function<void()>& f) -> std::string {
+        try { f(); return "ok"; } catch (const keystamp::LicenseError& e) { return e.reason(); }
+    };
+    auto sleep = [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
+    if (name == "renew" || name == "differs") {
+        keystamp::Keystamp ks(O(true));
+        ks.activate("K");
+        sleep(6500);
+        if (gone || ks.license().key.empty()) return fail("license ended: " + ks.revokedReason().reason());
+    } else if (name == "upgrade") {
+        keystamp::Keystamp ks(O(true));
+        ks.activate("K");
+        auto is = [&](const std::string& plan, bool offline) { auto l = ks.license(); return l.plan == plan && l.offline == offline; };
+        sleep(4500);
+        if (!is("max", false)) return fail("the new plan was lost within 3 lost beats");
+        sleep(1000);
+        if (!is("pro", true)) return fail("the 4th lost beat should use the saved approval");
+        sleep(2000);
+        if (!is("max", false)) return fail("the new plan is not back online");
+    } else if (name == "grace0") {
+        keystamp::Keystamp ks(O(true, 0));
+        ks.activate("K");
+        for (int i = 0; i < 200 && !gone; i++) sleep(100);
+        if (!gone || ks.revokedReason().reason() != "offline") return fail("revoked: " + ks.revokedReason().reason());
+    } else if (name == "signout") {
+        keystamp::Keystamp ks(O(false));
+        ks.activate("K");
+        for (std::string want : {"offline", "release_limit", "banned"}) {
+            auto got = reason([&] { ks.deactivate(); });
+            if (got != want) return fail("deactivate: got " + got + ", want " + want);
+            if (ks.savedKey() != (want == "banned" ? "" : "K")) return fail("saved key after " + want);
+            if (!ks.license().key.empty()) return fail("license still there after " + want);
+        }
+    } else if (name == "callback") {
+        // The app quits while its onRevoked is waiting on a new activate(): it must not crash.
+        keystamp::Keystamp* self = nullptr;
+        std::atomic<bool> waiting{false};
+        auto o = O(true);
+        o.onRevoked = [&](const keystamp::LicenseError&) { waiting = true; self->activate("K"); };
+        keystamp::Keystamp ks(o);
+        self = &ks;
+        ks.activate("K");
+        for (int i = 0; i < 100 && !waiting; i++) sleep(50);
+        if (!waiting) return fail("not revoked");
+        sleep(200);
+        ks.close();
+    } else if (name == "late") {
+        keystamp::Keystamp ks(O(true));
+        std::string got;
+        std::thread t([&] { got = reason([&] { ks.activate("K"); }); });
+        sleep(500);
+        ks.stop();
+        t.join();
+        if (got != "not_activated") return fail("late login: " + got);
+        if (!ks.savedKey().empty() || !ks.license().key.empty()) return fail("license came back");
+    } else if (name == "badsession") {
+        keystamp::Keystamp ks(O(false));
+        ks.activate("K");  // the first try is answered bad_session
+        for (int i = 0; i < 2; i++) if (!ks.check().offline) return fail("not from the cache");  // always bad_session now
+        auto got = reason([&] { ks.check(); });
+        if (got != "banned") return fail("then: " + got);
+        got = reason([&] { ks.check(); });  // no connection
+        if (got != "offline") return fail("after the ban: " + got);
+    } else if (name == "kid") {
+        keystamp::LicenseClient c(server, "p", pub);
+        c.heartbeat(" K\n", "M");
+        auto got = reason([&] { c.heartbeat("K", "M"); });  // answered for another key
+        if (got != "replay") return fail("another key: " + got);
+    } else if (name == "atomic") {
+        keystamp::Keystamp ks(O(false)), other(O(false));
+        ks.activate("K");
+        std::atomic<bool> done{false};
+        std::thread t([&] { for (int i = 0; i < 100; i++) reason([&] { ks.activate("K"); }); done = true; });
+        bool ok = true;
+        while (!done) ok = ok && other.savedKey() == "K";
+        t.join();
+        if (!ok) return fail("saved key missing while saving");
+    } else return fail("unknown scenario");
+    std::cout << "ALL OK" << std::endl;
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc == 6 && std::string(argv[1]) == "session") {
+        try { return session(argv[2], argv[3], argv[4], argv[5]); }
+        catch (const keystamp::LicenseError& e) { return fail(e.reason() + ": " + e.what()); }
+    }
     if (argc != 9) { std::cout << "usage: selftest <server> <product> <pubkey> <key> <machine> <key2> <cache-dir> <flaky-server>\n"; return 2; }
     std::string server = argv[1], product = argv[2], pub = argv[3], key = argv[4], machine = argv[5], key2 = argv[6], cache = argv[7];
     try {
@@ -69,6 +164,7 @@ int main(int argc, char** argv) {
         {
             // A license activated again from onRevoked must be re-checked like any other.
             std::atomic<int> beats{0}, revokes{0};
+            std::atomic<bool> back{false};
             keystamp::Keystamp* self = nullptr;
             keystamp::Options bo = O(server); bo.heartbeat = true;
             bo.onRevoked = [&](const keystamp::LicenseError&) {
@@ -76,6 +172,7 @@ int main(int argc, char** argv) {
                 self->stop();
                 self->activate(key2);
                 beats = 0;
+                back = true;
             };
             keystamp::Keystamp bg(bo);
             self = &bg;
@@ -86,7 +183,7 @@ int main(int argc, char** argv) {
             bg.activate(key2);
             c.deactivate(key2, mid);  // the next heartbeat is refused: not_activated
             if (!waitFor([&] { return revokes == 1; })) return fail("not revoked");
-            if (!waitFor([&] { return beats >= 1; })) return fail("no more checks after activating from onRevoked");
+            if (!waitFor([&] { return back && beats >= 1; })) return fail("no more checks after activating from onRevoked");
         }
         {
             // The user types a new key while a check of the old one is still waiting on the server:

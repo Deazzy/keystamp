@@ -52,6 +52,9 @@ const MESSAGES = {
   bad_file: "That isn't a valid license file for this app.",
   ip_limit: 'This key is being used from too many places.',
   blocked: 'This computer or network has been blocked.',
+  bad_session: "The sign-in to the license server didn't complete. Please try again.",
+  bad_request: "The license server couldn't read the app's request. Please update the app or contact support.",
+  tampered: "This copy of the app seems to have been changed. Reinstall it from the official source.",
 };
 const GENERIC = 'The license check failed ({reason}). Please try again or contact support.';
 // Translated messages (machine-translated; needs a native speaker review). English is the fallback.
@@ -79,6 +82,9 @@ const TRANSLATIONS = {
     bad_file: "Tämä ei ole kelvollinen lisenssitiedosto tälle sovellukselle.",
     ip_limit: "Tätä avainta käytetään liian monesta paikasta.",
     blocked: "Tämä tietokone tai verkko on estetty.",
+    bad_session: "Kirjautuminen lisenssipalvelimeen jäi kesken. Yritä uudelleen.",
+    bad_request: "Lisenssipalvelin ei ymmärtänyt sovelluksen pyyntöä. Päivitä sovellus tai ota yhteys tukeen.",
+    tampered: "Tätä sovelluksen kopiota on ilmeisesti muutettu. Asenna se uudelleen virallisesta lähteestä.",
     generic: "Lisenssitarkistus epäonnistui ({reason}). Yritä uudelleen tai ota yhteys tukeen.",
   },
   es: {
@@ -104,6 +110,9 @@ const TRANSLATIONS = {
     bad_file: "Ese no es un archivo de licencia válido para esta aplicación.",
     ip_limit: "Esta clave se está usando desde demasiados lugares.",
     blocked: "Este equipo o esta red ha sido bloqueado.",
+    bad_session: "No se completó el inicio de sesión en el servidor de licencias. Inténtalo de nuevo.",
+    bad_request: "El servidor de licencias no pudo leer la solicitud de la aplicación. Actualiza la aplicación o contacta con soporte.",
+    tampered: "Parece que esta copia de la aplicación ha sido modificada. Vuelve a instalarla desde la fuente oficial.",
     generic: "La comprobación de licencia falló ({reason}). Inténtalo de nuevo o contacta con soporte.",
   },
   pl: {
@@ -129,6 +138,9 @@ const TRANSLATIONS = {
     bad_file: "To nie jest prawidłowy plik licencji dla tej aplikacji.",
     ip_limit: "Ten klucz jest używany z zbyt wielu miejsc.",
     blocked: "Ten komputer lub ta sieć została zablokowana.",
+    bad_session: "Logowanie do serwera licencji nie zostało ukończone. Spróbuj ponownie.",
+    bad_request: "Serwer licencji nie mógł odczytać żądania aplikacji. Zaktualizuj aplikację lub skontaktuj się z pomocą techniczną.",
+    tampered: "Wygląda na to, że ta kopia aplikacji została zmieniona. Zainstaluj ją ponownie z oficjalnego źródła.",
     generic: "Weryfikacja licencji nie powiodła się ({reason}). Spróbuj ponownie lub skontaktuj się z pomocą techniczną.",
   },
   zh: {
@@ -154,6 +166,9 @@ const TRANSLATIONS = {
     bad_file: "这不是适用于此应用的有效许可证文件。",
     ip_limit: "此密钥在过多的地方被使用。",
     blocked: "这台电脑或此网络已被屏蔽。",
+    bad_session: "未能完成与许可证服务器的登录，请重试。",
+    bad_request: "许可证服务器无法读取应用的请求。请更新应用或联系客服。",
+    tampered: "此应用副本似乎已被修改，请从官方来源重新安装。",
     generic: "许可证校验失败（{reason}）。请重试或联系客服。",
   },
 };
@@ -176,7 +191,10 @@ class LicenseError extends Error {
   // True when the server definitely said no (as opposed to "couldn't reach it").
   get isRefusal() { return !NETWORK_REASONS.has(this.reason); }
 }
-const NETWORK_REASONS = new Set(['offline', 'bad_response', 'rate_limited']);
+// bad_session is about one login attempt (a request delivered late or twice), not about the key.
+const NETWORK_REASONS = new Set(['offline', 'bad_response', 'rate_limited', 'bad_session']);
+// Sign-out errors after which the server still counts this machine, so the key must be kept.
+const SEAT_STILL_HELD = new Set(['release_limit', 'offline_active', 'bad_signature', 'replay']);
 // Real replies are a few KB. Stop reading anything far bigger instead of filling the app's memory.
 const MAX_REPLY = 1 << 20;
 async function readText(r) {
@@ -194,8 +212,9 @@ async function readText(r) {
   }
   return Buffer.concat(chunks).toString('utf8');
 }
-// Short fingerprint of a license key, as the server puts it in signed heartbeat replies.
-const keyId = (key) => crypto.createHash('sha256').update(String(key), 'utf8').digest('hex').slice(0, 32);
+// Short fingerprint of a license key, as the server puts it in signed heartbeat replies. The server
+// trims the key first.
+const keyId = (key) => crypto.createHash('sha256').update(String(key).trim(), 'utf8').digest('hex').slice(0, 32);
 
 class LicenseClient {
   constructor({ server, product, publicKey, fetchImpl = globalThis.fetch, timeoutMs = 10_000, version, branch } = {}) {
@@ -260,6 +279,13 @@ class LicenseClient {
   // Resolves { plan, kind, features[], expires (Date|null), secret (Buffer K), epoch, seats,
   //            seatsUsed, concurrent, heartbeatSec }.
   async activate(key, machineId) {
+    try { return await this._login(key, machineId); } catch (e) {
+      if (!(e instanceof LicenseError) || e.reason !== 'bad_session') throw e;
+      return this._login(key, machineId); // that login was lost, not the key: one fresh try
+    }
+  }
+
+  async _login(key, machineId) {
     const nonce = crypto.randomBytes(32).toString('base64');
     const init = await this._call('/init', { nonce }, 'init');
     if (init.nonce !== nonce) throw new LicenseError('replay', 'init reply does not carry our nonce');
@@ -279,6 +305,8 @@ class LicenseClient {
   }
 
   // One re-check while the app runs. Resolves { plan, expires, secret } or throws LicenseError.
+  // Don't use `proof`: a valid one must cover this call's nonce, which is made in here, so nothing
+  // you pass can match. It is kept so existing calls still work.
   async heartbeat(key, machineId, proof = undefined) {
     const hb = await this._callWithNonce('/heartbeat', { key, hwid: machineId, proof }, 'heartbeat');
     // The signed reply names the machine and key it approved; it must be ours. (Servers from before
@@ -466,9 +494,11 @@ function machineId(product, fallbackDir) {
 //   catch { lic = await ks.activate(askUserForKey()); }  // first run: activate and save the key
 //   if (lic.has('export')) enableExport();
 //   ks.on('revoked', (err) => { showMessage(err.userMessage); quit(); });
-//   process.on('exit') -> await ks.close()               // frees a floating seat
+//   await ks.close();   // before quitting (SIGINT, Electron's before-quit): frees a floating seat.
+//                       // Not in process.on('exit'): Node can't wait for the request there.
 // ---------------------------------------------------------------------------------------------
 const DAY = 86_400;
+const MAX_MISSED = 3; // lost beats in a row a running session survives when it has no offline cache
 
 class Keystamp extends require('node:events').EventEmitter {
   constructor({ server, product, publicKey, appName, offlineGraceDays = 7, cacheDir, machineId: mid,
@@ -484,6 +514,11 @@ class Keystamp extends require('node:events').EventEmitter {
     this.license = null;
     this._timer = null;
     this._gen = 0;
+    this._pending = new Set(); // logins waiting on the server, oldest first
+    this._inUse = null;        // the key whose seat this app is using
+    this._lastFull = 0;        // when the last full login succeeded
+    this._cached = false;      // whether that login's reply is on disk
+    this._missed = 0;
   }
 
   // The key saved by the last successful activate(), or null.
@@ -493,54 +528,61 @@ class Keystamp extends require('node:events').EventEmitter {
   async activate(key) {
     key = String(key || '').trim();
     if (!key) throw new LicenseError('no_key');
-    let lic;
-    try { lic = await this.client.activate(key, this.machineId); } catch (e) {
-      if (e instanceof LicenseError && e.isRefusal && this._load().key === key) this._save({ key });
-      throw e;
-    }
-    this._save({ key, envelope: lic._env });
-    return this._use(this._wrap(key, lic, false));
+    return this._login(this._begin(key));
   }
 
   // Every later start: re-check the saved key. If the server can't be reached, the last signed
   // reply on disk is accepted for up to `offlineGraceDays` after it was issued.
   async check(key = this.savedKey) {
+    key = String(key || '').trim();
     if (!key) throw new LicenseError('no_key');
-    try {
-      return await this.activate(key);
-    } catch (e) {
-      if (!(e instanceof LicenseError) || e.isRefusal) throw e;
-      const cached = this._fromCache(key); // throws grace_expired / clock / ... if unusable
-      return this._use(cached);
-    }
+    return this._login(this._begin(key), true);
   }
 
   // Start (or resume) this machine's free trial, then activate it like a normal key.
   async startTrial() {
-    const t = await this.client.startTrial(this.machineId);
-    return this.activate(t.key);
+    const call = this._begin(null);
+    try { call.key = (await this.client.startTrial(this.machineId)).key; } catch (e) { this._pending.delete(call); throw e; }
+    if (call.dropped) { this._pending.delete(call); throw new LicenseError('not_activated'); }
+    return this._login(call);
   }
 
-  // Sign out: hand this machine's seat back to the key and forget the key.
+  // Sign out: hand this machine's seat back to the key and forget the key. If the seat could not be
+  // handed back (no connection, release_limit, offline_active) this throws and the key stays saved,
+  // so calling it again later can still free the seat. The license ends either way.
   async deactivate() {
     const key = this.savedKey;
+    for (const c of this._pending) c.signedOut = true;
     this.stop();
-    try { if (key) await this.client.deactivate(key, this.machineId); }
-    finally { this._save({}); this.license = null; }
+    this._inUse = null;
+    let forget = true;
+    try { if (key) await this.client.deactivate(key, this.machineId); } catch (e) {
+      forget = e instanceof LicenseError && e.isRefusal && !SEAT_STILL_HELD.has(e.reason);
+      throw e;
+    } finally {
+      if (this._inUse === null) { // else a new activate() finished while we waited: leave it alone
+        if (forget) this._save({});
+        this.license = null;
+      }
+    }
   }
 
   // Call when the app quits. Floating licenses give their "running now" slot back.
   async close() {
     this.stop();
+    this._inUse = null;
     const lic = this.license;
     if (lic && lic.concurrent > 0 && !lic.offline) {
       try { await this.client.deactivate(lic.key, this.machineId); } catch {}
     }
   }
 
-  // Bumping _gen makes any check still waiting on the server drop its result instead of saving it,
-  // reinstating the license or rescheduling after a sign-out.
-  stop() { this._gen += 1; if (this._timer) clearTimeout(this._timer); this._timer = null; }
+  // Ends the background checks. An activate(), check() or startTrial() still waiting on the server
+  // rejects with not_activated instead of saving its result or reinstating the license.
+  stop() {
+    for (const c of this._pending) c.dropped = true;
+    this._cancelTimer();
+  }
 
   // ---- internals ----------------------------------------------------------------------------
   _wrap(key, lic, offline, offlineUntil = null) {
@@ -551,14 +593,81 @@ class Keystamp extends require('node:events').EventEmitter {
     });
   }
 
+  // Bumping _gen makes a background check still waiting on the server drop its result.
+  _cancelTimer() { this._gen += 1; if (this._timer) clearTimeout(this._timer); this._timer = null; }
+
+  _begin(key) {
+    const call = { key, dropped: false, signedOut: false };
+    this._pending.add(call);
+    return call;
+  }
+
+  async _login(call, offlineOk = false) {
+    const { key } = call;
+    let lic;
+    try { lic = await this.client.activate(key, this.machineId); } catch (e) {
+      this._pending.delete(call);
+      if (!(e instanceof LicenseError)) throw e;
+      if (e.isRefusal) {
+        if (this._load().key === key) this._save({ key }); // no offline grace for a refused key
+        throw e;
+      }
+      if (call.dropped) throw new LicenseError('not_activated');
+      if (!offlineOk) throw e;
+      return this._use(this._fromCache(key)); // throws grace_expired / clock / ... if unusable
+    }
+    if (this._settle(call)) { await this._giveBack(call, lic); throw new LicenseError('not_activated'); }
+    this._saveLogin(key, lic);
+    return this._use(this._wrap(key, lic, false));
+  }
+
+  // Ends a login the server approved. True if its result must be dropped.
+  _settle(call) {
+    if (!call.dropped) {
+      for (const c of this._pending) {
+        if (c === call) break;
+        if (c.key !== call.key) c.dropped = true; // an older login for another key lost the race
+      }
+    }
+    this._pending.delete(call);
+    return call.dropped;
+  }
+
+  // A dropped login may have taken a seat. Give it back when nothing here uses it: always after a
+  // sign-out, otherwise only a floating slot (releasing a node-locked seat uses up one of the
+  // customer's limited moves).
+  async _giveBack(call, lic) {
+    if (this._inUse === call.key || [...this._pending].some((c) => !c.dropped && c.key === call.key)) return;
+    if (!call.signedOut && !(lic.concurrent > 0)) return;
+    try { await this.client.deactivate(call.key, this.machineId); } catch {}
+  }
+
+  // A full login in the background. Null if it no longer matters when the answer comes.
+  async _relogin(key, gen) {
+    const call = this._begin(key);
+    let lic;
+    try { lic = await this.client.activate(key, this.machineId); } catch (e) { this._pending.delete(call); throw e; }
+    if (this._settle(call)) { await this._giveBack(call, lic); return null; }
+    if (gen !== this._gen) return null;
+    this._saveLogin(key, lic);
+    return this._wrap(key, lic, false);
+  }
+
+  _saveLogin(key, lic) {
+    this._lastFull = Math.floor(Date.now() / 1000);
+    this._cached = this._save({ key, envelope: lic._env }) && this.graceSec > 0;
+  }
+
   _use(lic) {
     this.license = lic;
+    this._inUse = lic.key;
+    this._missed = 0;
     if (this.autoHeartbeat) this._schedule();
     return lic;
   }
 
   _schedule() {
-    this.stop();
+    this._cancelTimer();
     const sec = this.license.offline ? Math.min(this.license.heartbeatSec, 60) : this.license.heartbeatSec;
     // _tick handles its own errors; if something unexpected still escapes, keep checking rather
     // than leaving the current license in place with no further checks.
@@ -570,54 +679,60 @@ class Keystamp extends require('node:events').EventEmitter {
   async _tick(gen) {
     const cur = this.license;
     if (!cur || gen !== this._gen) return;
-    const cachedTs = this._cachedTs();
     const now = Math.floor(Date.now() / 1000);
     let event = null; // told to the app last, so its listener can call stop() or throw without undoing our work
     try {
       let next;
-      if (cur.offline || now - cachedTs > DAY) {
-        // Offline start, or the cached reply is a day old: do a full check so the cache stays fresh.
-        const lic = await this.client.activate(cur.key, this.machineId);
-        if (gen !== this._gen) return;
-        this._save({ key: cur.key, envelope: lic._env });
-        next = this._wrap(cur.key, lic, false);
+      if (cur.offline || Math.abs(now - this._lastFull) > DAY) {
+        // Offline start, or the last full login is a day old: do one so the cache stays fresh.
+        next = await this._relogin(cur.key, gen);
+        if (!next) return;
       } else {
         const hb = await this.client.heartbeat(cur.key, this.machineId);
         if (gen !== this._gen) return;
         next = this._wrap(cur.key, Object.assign({}, cur, hb), false);
+        if (terms(next) !== terms(cur)) {
+          // Renewed or changed: the reply on disk still has the old terms (say, the old expiry date),
+          // so replace it now. Until that works it doesn't count as a cache, and each beat retries.
+          this.license = next;
+          this._lastFull = 0;
+          this._cached = false;
+          try {
+            next = await this._relogin(cur.key, gen);
+            if (!next) return;
+          } catch (e) {
+            if (e instanceof LicenseError && e.isRefusal) throw e;
+            if (gen !== this._gen) return;
+            next = this.license;
+          }
+        }
       }
       const changed = cur.offline || next.plan !== cur.plan || String(next.features) !== String(cur.features);
       this.license = next;
+      this._missed = 0;
       if (changed) event = ['change', next];
     } catch (e) {
       if (gen !== this._gen) return; // signed out or restarted while we were waiting
       if (e instanceof LicenseError && e.isRefusal) {
         this._save({ key: cur.key }); // no offline grace for a refused key
-        this.license = null;
+        this.license = this._inUse = null;
         return this.emit('revoked', e);
       }
-      // Can't reach the server: keep running while the offline grace lasts.
-      try {
-        const cached = this._fromCache(cur.key);
-        if (!cur.offline) { this.license = cached; event = ['offline', cached]; }
-      } catch (ge) {
-        this.license = null;
-        return this.emit('revoked', ge);
+      // Can't reach the server: keep running while the offline grace lasts. If the current license
+      // isn't on disk (grace 0, unwritable folder, terms that just changed), first ride out a brief
+      // outage on what the server said last.
+      if (cur.offline || this._cached || ++this._missed > MAX_MISSED) {
+        try {
+          const cached = this._fromCache(cur.key);
+          if (!cur.offline) { this.license = cached; event = ['offline', cached]; }
+        } catch (ge) {
+          this.license = this._inUse = null;
+          return this.emit('revoked', ge);
+        }
       }
     }
     this._schedule();
     if (event) this.emit(...event);
-  }
-
-  // Age of the cached signed reply. The cache file is the user's to edit, so anything odd counts
-  // as "no usable cache", which makes the next check a full online one.
-  _cachedTs() {
-    try {
-      const env = this._load().envelope;
-      if (!env || typeof env.data !== 'string') return 0;
-      const ts = JSON.parse(env.data).ts;
-      return Number.isFinite(ts) ? ts : 0;
-    } catch { return 0; }
   }
 
   _fromCache(key) {
@@ -640,17 +755,57 @@ class Keystamp extends require('node:events').EventEmitter {
   }
 
   _load() {
-    try { const j = JSON.parse(fs.readFileSync(this.cacheFile, 'utf8')); return j && typeof j === 'object' ? j : {}; } catch { return {}; }
+    for (let tries = 0; ; tries++) {
+      try { const j = JSON.parse(fs.readFileSync(this.cacheFile, 'utf8')); return j && typeof j === 'object' ? j : {}; } catch (e) {
+        // Windows locks the file for a moment while another copy of the app replaces it.
+        if (process.platform !== 'win32' || e.code === 'ENOENT' || tries === 4) return {};
+        sleep20();
+      }
+    }
   }
 
+  // Writes a new file and renames it over the old one, so a full disk or a crash halfway can't lose
+  // the saved key. Returns whether `obj` is on disk.
   _save(obj) {
     if (this.graceSec === 0) delete obj.envelope; // offline grace off: never store signed replies
+    const text = JSON.stringify(obj);
+    const tmp = `${this.cacheFile}.tmp${crypto.randomBytes(6).toString('hex')}`;
     try {
       fs.mkdirSync(this.cacheDir, { recursive: true, mode: 0o700 });
-      // Owner-only even if an older cache file with wider permissions is already there.
-      const fd = fs.openSync(this.cacheFile, 'w', 0o600);
-      try { if (process.platform !== 'win32') fs.fchmodSync(fd, 0o600); fs.writeFileSync(fd, JSON.stringify(obj)); } finally { fs.closeSync(fd); }
-    } catch {}
+      writeOwnerOnly(tmp, 'wx', text);
+      renameOver(tmp, this.cacheFile);
+      return true;
+    } catch (e) {
+      try { fs.unlinkSync(tmp); } catch {}
+      // Another program has the file open (Windows), or only the file is writable, not its folder:
+      // overwrite it in place. Removing an approval or a key must also work when the disk is full.
+      if (obj.envelope && !FILE_BUSY.has(e.code)) return false;
+      try { writeOwnerOnly(this.cacheFile, 'r+', text); return true; } catch { return false; }
+    }
+  }
+}
+
+// What a renewal, upgrade or downgrade changes.
+const terms = (l) => JSON.stringify([l.expires, l.plan, l.kind, l.features]);
+
+const sleep20 = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+const FILE_BUSY = new Set(['EPERM', 'EACCES', 'EBUSY']);
+function writeOwnerOnly(file, flags, text) {
+  const fd = fs.openSync(file, flags, 0o600);
+  try {
+    if (process.platform !== 'win32') fs.fchmodSync(fd, 0o600);
+    fs.writeFileSync(fd, text);
+    fs.ftruncateSync(fd, Buffer.byteLength(text)); // 'r+' keeps the tail of a longer old file
+    try { fs.fsyncSync(fd); } catch {} // some file systems can't
+  } finally { fs.closeSync(fd); }
+}
+// Windows refuses to replace a file while another program has it open, usually only for a moment.
+function renameOver(from, to) {
+  for (let tries = 0; ; tries++) {
+    try { return fs.renameSync(from, to); } catch (e) {
+      if (process.platform !== 'win32' || !FILE_BUSY.has(e.code) || tries === 4) throw e;
+      sleep20();
+    }
   }
 }
 

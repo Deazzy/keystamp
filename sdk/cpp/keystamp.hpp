@@ -24,6 +24,7 @@
 // right product and message type, and the random nonce/challenge this call just sent.
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -47,8 +48,10 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <direct.h>
+#include <filesystem>
 #pragma comment(lib, "advapi32.lib")
 #else
+#include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -93,6 +96,9 @@ inline std::string explain(const std::string& reason) {
         {"bad_file", "That isn't a valid license file for this app."},
         {"ip_limit", "This key is being used from too many places."},
         {"blocked", "This computer or network has been blocked."},
+        {"bad_session", "The sign-in to the license server didn't complete. Please try again."},
+        {"bad_request", "The license server couldn't read the app's request. Please update the app or contact support."},
+        {"tampered", "This copy of the app seems to have been changed. Reinstall it from the official source."},
     };
     auto it = m.find(reason);
     return it != m.end() ? it->second : "The license check failed (" + reason + "). Please try again or contact support.";
@@ -107,7 +113,8 @@ public:
     // A sentence you can show your customer as-is.
     std::string userMessage() const { return explain(reason_); }
     // True when the server definitely said no (not just "couldn't reach it").
-    bool isRefusal() const { return reason_ != "offline" && reason_ != "bad_response" && reason_ != "rate_limited"; }
+    // bad_session is about one login attempt (a request delivered late or twice), not about the key.
+    bool isRefusal() const { return reason_ != "offline" && reason_ != "bad_response" && reason_ != "rate_limited" && reason_ != "bad_session"; }
 private:
     std::string reason_;
 };
@@ -351,28 +358,65 @@ inline void mkdirs(const std::string& path) {
     }
 }
 
-// The cache holds the license key. Off Windows it is written to a new file created owner-only
-// (0600) from the start, then renamed over the old one, so there is never a moment where another
-// account can open it, and an older file with wider permissions is replaced, not reused.
-inline void writeFile(const std::string& dir, const std::string& p, const std::string& data) {
+// Makes `data` the whole content of file `p`, by writing a new file and renaming it over the old one: a
+// full disk or a crash halfway can't lose the saved key, and another copy of the app never reads half
+// a file. Off Windows the file is owner-only (0600) from the start, because it holds the license key.
+// If the old file can't be replaced (held open, or a read-only folder) it is overwritten in place;
+// `force` does that after any failure, so removing an approval also works when the disk is full.
+inline bool writeFile(const std::string& dir, const std::string& p, const std::string& data, bool force = false) {
     mkdirs(dir);
+    const std::string tmp = p + ".tmp" + sha256hex(randomB64(16)).substr(0, 12);
 #ifdef _WIN32
-    std::ofstream f(p, std::ios::binary | std::ios::trunc);
-    f << data;
-#else
-    std::string tmp = p + ".tmp" + std::to_string((long)getpid());
-    unlink(tmp.c_str());
-    int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-    if (fd < 0) return;
-    size_t off = 0;
-    bool ok = true;
-    while (off < data.size()) {
-        ssize_t n = write(fd, data.data() + off, data.size() - off);
-        if (n <= 0) { ok = false; break; }
-        off += (size_t)n;
+    std::error_code ec, ignored;
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        f << data;
+        f.close();
+        if (!f) ec = std::make_error_code(std::errc::io_error);
     }
-    if (close(fd) != 0) ok = false;
-    if (!ok || rename(tmp.c_str(), p.c_str()) != 0) unlink(tmp.c_str());
+    if (!ec) {
+        std::filesystem::rename(tmp, p, ec);
+        // Refused while another program has the file open, usually only for a moment.
+        for (int i = 0; i < 4 && ec; i++) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            std::filesystem::rename(tmp, p, ec);
+        }
+        if (!ec) return true;
+    }
+    std::filesystem::remove(tmp, ignored);
+    const bool busy = ec == std::errc::permission_denied || ec.value() == 32;  // 32: ERROR_SHARING_VIOLATION
+    if (!force && !busy) return false;
+    std::fstream f(p, std::ios::binary | std::ios::in | std::ios::out);  // must exist; not truncated
+    f << data;
+    f.close();
+    if (!f) return false;
+    std::filesystem::resize_file(p, data.size(), ec);
+    return !ec;
+#else
+    auto writeAll = [&](int fd) {
+        size_t off = 0;
+        bool ok = fchmod(fd, 0600) == 0;
+        while (ok && off < data.size()) {
+            ssize_t n = write(fd, data.data() + off, data.size() - off);
+            if (n <= 0) ok = false; else off += (size_t)n;
+        }
+        ok = ok && ftruncate(fd, (off_t)data.size()) == 0;
+        fsync(fd);
+        return close(fd) == 0 && ok;
+    };
+    int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    int why = errno;
+    if (fd >= 0) {
+        why = 0;
+        if (writeAll(fd)) {
+            if (rename(tmp.c_str(), p.c_str()) == 0) return true;
+            why = errno;
+        }
+        unlink(tmp.c_str());
+    }
+    if (!force && why != EACCES && why != EPERM && why != EBUSY) return false;
+    fd = open(p.c_str(), O_WRONLY);
+    return fd >= 0 && writeAll(fd);
 #endif
 }
 
@@ -557,19 +601,9 @@ public:
 
     // Full login: init (one-time challenge) then license. Throws LicenseError if refused.
     License activate(const std::string& key, const std::string& machineId) {
-        auto nonce = detail::randomB64(32);
-        auto init = call("/init", {{"nonce", nonce}}, "init");
-        if (init["nonce"].str() != nonce) throw LicenseError("replay", "init reply does not carry our nonce");
-        auto challenge = init["challenge"].str();
-        auto lic = call("/license", {{"key", key}, {"hwid", machineId}, {"sessionid", init["sessionid"].str()}, {"challenge", challenge}}, "license");
-        bool ok = lic["status"].str() == "ok";
-        if (lic["challenge"].str() != challenge || (ok && lic["nonce"].str() != nonce))
-            throw LicenseError("replay", "license reply does not match this login");
-        if (!ok) throw LicenseError(lic["reason"].str().empty() ? "refused" : lic["reason"].str());
-        if (lic["hwid"].str() != machineId) throw LicenseError("replay", "license reply is for another machine");
-        License l = License::from(lic);
-        l.key = key; l.envData = lic["__data"].str(); l.envSig = lic["__sig"].str();
-        return l;
+        try { return login(key, machineId); }
+        catch (const LicenseError& e) { if (e.reason() != "bad_session") throw; }
+        return login(key, machineId);  // that login was lost, not the key: one fresh try
     }
 
     // One re-check while the app runs.
@@ -578,7 +612,8 @@ public:
         // The signed reply names the machine and key it approved; it must be ours. (Servers from
         // before this check don't send the fields, so their absence is allowed.)
         if (!hb["hwid"].isNull() && hb["hwid"].str() != machineId) throw LicenseError("replay", "heartbeat reply is for another machine");
-        if (!hb["kid"].isNull() && hb["kid"].str() != detail::sha256hex(key).substr(0, 32)) throw LicenseError("replay", "heartbeat reply is for another license");
+        // The server trims the key before it makes the fingerprint.
+        if (!hb["kid"].isNull() && hb["kid"].str() != detail::sha256hex(detail::trim(key)).substr(0, 32)) throw LicenseError("replay", "heartbeat reply is for another license");
         License l = License::from(hb);
         l.key = key;
         return l;
@@ -600,6 +635,22 @@ public:
 private:
     std::vector<unsigned char> pub_;
     std::string base_;
+
+    License login(const std::string& key, const std::string& machineId) {
+        auto nonce = detail::randomB64(32);
+        auto init = call("/init", {{"nonce", nonce}}, "init");
+        if (init["nonce"].str() != nonce) throw LicenseError("replay", "init reply does not carry our nonce");
+        auto challenge = init["challenge"].str();
+        auto lic = call("/license", {{"key", key}, {"hwid", machineId}, {"sessionid", init["sessionid"].str()}, {"challenge", challenge}}, "license");
+        bool ok = lic["status"].str() == "ok";
+        if (lic["challenge"].str() != challenge || (ok && lic["nonce"].str() != nonce))
+            throw LicenseError("replay", "license reply does not match this login");
+        if (!ok) throw LicenseError(lic["reason"].str().empty() ? "refused" : lic["reason"].str());
+        if (lic["hwid"].str() != machineId) throw LicenseError("replay", "license reply is for another machine");
+        License l = License::from(lic);
+        l.key = key; l.envData = lic["__data"].str(); l.envSig = lic["__sig"].str();
+        return l;
+    }
 
     HttpResponse post(const std::string& path, const std::vector<std::pair<std::string, std::string>>& body) {
         if (!transport) throw LicenseError("offline", "no transport set (KEYSTAMP_NO_CURL is defined)");
@@ -682,55 +733,77 @@ public:
     LicenseError revokedReason() const { std::lock_guard<std::mutex> g(mu_); return revokedErr_; }
 
     // Check a key online and remember it (first run, or the user typed a new key).
+    // If stop(), close() or deactivate() is called while it waits, it throws not_activated.
     License activate(std::string key) {
         key = detail::trim(key);
         if (key.empty()) throw LicenseError("no_key");
-        License l;
-        try { l = client.activate(key, mid_); }
-        catch (const LicenseError& e) {
-            if (e.isRefusal() && savedKey() == key) { std::lock_guard<std::mutex> g(mu_); save(key, "", ""); }
-            throw;
-        }
-        return use(l, true);
+        Login l(this, key);
+        return login(l, false);
     }
 
     // Re-check the saved key. Offline, the signed cache is accepted for offlineGraceDays.
     License check() {
         auto key = savedKey();
         if (key.empty()) throw LicenseError("no_key");
-        try { return activate(key); }
-        catch (const LicenseError& e) {
-            if (e.isRefusal()) throw;
-            return use(fromCache(key), false);
-        }
+        Login l(this, key);
+        return login(l, true);
     }
 
     // Start (or resume) this machine's free trial and activate it.
-    License startTrial() { return activate(client.startTrial(mid_)); }
+    License startTrial() {
+        Login l(this, "");
+        auto key = client.startTrial(mid_);
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            l.key = key;
+            if (l.dropped) throw LicenseError("not_activated");
+        }
+        return login(l, false);
+    }
 
-    // Sign out: give this machine's seat back and forget the key.
+    // Sign out: give this machine's seat back and forget the key. If the seat could not be handed back
+    // (no connection, release_limit, offline_active) this throws and the key stays saved, so calling it
+    // again later can still free the seat. The license ends either way.
     void deactivate() {
         auto key = savedKey();
+        { std::lock_guard<std::mutex> g(mu_); for (auto* l : pending_) l->signedOut = true; }
         stop();
-        struct Reset { Keystamp* k; ~Reset() { std::lock_guard<std::mutex> g(k->mu_); k->save("", "", ""); k->lic_ = License(); } } reset{this};
-        if (!key.empty()) client.deactivate(key, mid_);
+        { std::lock_guard<std::mutex> g(mu_); inUse_.clear(); }
+        auto finish = [&](bool forget) {
+            std::lock_guard<std::mutex> g(mu_);
+            if (!inUse_.empty()) return;  // a new activate() finished while we waited: leave it alone
+            if (forget) save("", "", "");
+            lic_ = License();
+        };
+        try { if (!key.empty()) client.deactivate(key, mid_); }
+        catch (const LicenseError& e) {
+            const auto& r = e.reason();
+            // After these the server still counts this machine, so the key must be kept.
+            finish(e.isRefusal() && r != "release_limit" && r != "offline_active" && r != "bad_signature" && r != "replay");
+            throw;
+        }
+        catch (...) { finish(false); throw; }
+        finish(true);
     }
 
     // Call on exit. Floating licenses give their "running now" slot back.
     void close() {
         stop();
-        auto l = license();
+        License l;
+        { std::lock_guard<std::mutex> g(mu_); inUse_.clear(); l = lic_; }
         if (l.concurrent > 0 && !l.offline && !l.key.empty()) {
             try { client.deactivate(l.key, mid_); } catch (...) {}
         }
     }
 
-    // Stop background re-checks.
+    // Stop background re-checks. An activate(), check() or startTrial() still waiting on the server
+    // throws not_activated instead of saving its result.
     void stop() {
         {
             std::lock_guard<std::mutex> g(mu_);
             stopping_ = true;
             gen_++;
+            for (auto* l : pending_) l->dropped = true;
             if (thread_.get_id() == std::this_thread::get_id()) return;  // from a callback: the loop ends after it
             joining_ = true;
         }
@@ -742,6 +815,17 @@ public:
 
 private:
     struct Cache { std::string key, data, sig; };
+    static constexpr int kMaxMissed = 3;  // lost beats in a row a running session survives without an offline cache
+    // One activate(), check(), startTrial() or full re-check waiting on the server. Guarded by mu_.
+    struct Login {
+        Keystamp* k;
+        std::string key;
+        bool dropped = false, signedOut = false;
+        Login(Keystamp* k_, const std::string& key_) : k(k_), key(key_) { std::lock_guard<std::mutex> g(k->mu_); k->pending_.push_back(this); }
+        ~Login() { std::lock_guard<std::mutex> g(k->mu_); k->end(this); }
+        Login(const Login&) = delete;
+        Login& operator=(const Login&) = delete;
+    };
     Options o_;
     long long graceSec_ = 0;
     std::string dir_, file_, mid_;
@@ -753,14 +837,67 @@ private:
     // Changes on every stop() and every new license. A background check that started under an older
     // value drops its result instead of saving it or reinstating the license.
     unsigned long long gen_ = 0;
+    std::vector<Login*> pending_;  // oldest first
+    std::string inUse_;            // the key whose seat this app is using
+    long long lastFull_ = 0;       // when the last full login succeeded
+    bool cached_ = false;          // that login's reply is on disk and still describes the license
+    std::string reLogin_;          // the heartbeat values that last caused a full login
+    int missed_ = 0;
     std::atomic<bool> revoked_{false};
     License lic_;
     LicenseError revokedErr_{"none", "not revoked"};
 
-    License use(const License& l, bool store) {
-        std::lock_guard<std::mutex> g(mu_);
-        if (store) save(l.key, l.envData, l.envSig);
+    // The functions from here to use() need mu_ held, except login() and finish().
+    void end(Login* l) { pending_.erase(std::remove(pending_.begin(), pending_.end(), l), pending_.end()); }
+
+    License login(Login& l, bool offlineOk) {
+        License lic;
+        try { lic = client.activate(l.key, mid_); }
+        catch (const LicenseError& e) {
+            std::lock_guard<std::mutex> g(mu_);
+            if (e.isRefusal()) {
+                if (savedKey() == l.key) save(l.key, "", "");  // no offline grace for a refused key
+                throw;
+            }
+            if (l.dropped) throw LicenseError("not_activated");
+            if (!offlineOk) throw;
+            return use(fromCache(l.key));
+        }
+        if (!finish(l, lic, [&] { saveLogin(lic); use(lic); })) throw LicenseError("not_activated");
+        return lic;
+    }
+
+    // Ends a successful login: calls `then` with mu_ held, or returns false if the login was dropped
+    // while it waited. A dropped login's seat is given back when nothing here uses it: always after a
+    // sign-out, otherwise only a floating slot (releasing a node-locked seat counts against the
+    // customer's limited moves).
+    bool finish(Login& l, const License& lic, const std::function<void()>& then) {
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            for (auto* p : pending_) {
+                if (p == &l || l.dropped) break;
+                if (p->key != l.key) p->dropped = true;  // an older login for another key lost the race
+            }
+            end(&l);
+            if (!l.dropped) { then(); return true; }
+            bool used = inUse_ == l.key;
+            for (auto* p : pending_) used = used || (!p->dropped && p->key == l.key);
+            if (used || !(l.signedOut || lic.concurrent > 0)) return false;
+        }
+        try { client.deactivate(l.key, mid_); } catch (...) {}
+        return false;
+    }
+
+    void saveLogin(const License& l) {
+        lastFull_ = detail::now();
+        cached_ = save(l.key, l.envData, l.envSig) && graceSec_ > 0;
+    }
+
+    License use(const License& l) {
         lic_ = l;
+        inUse_ = l.key;
+        missed_ = 0;
+        reLogin_.clear();
         gen_++;
         revoked_ = false;
         if (!joining_) {  // otherwise another thread is in stop(), and that wins
@@ -782,7 +919,7 @@ private:
         while (!stopping_ && !lic_.key.empty()) {
             const License cur = lic_;
             const auto gen = gen_;
-            const int sec = cur.offline ? std::min(cur.heartbeatSec, 60) : cur.heartbeatSec;
+            const int sec = cur.offline ? (std::min)(cur.heartbeatSec, 60) : cur.heartbeatSec;
             if (cv_.wait_for(lk, std::chrono::seconds(sec), [&] { return stopping_ || gen != gen_; })) continue;
             lk.unlock();
             tick(cur, gen);
@@ -791,21 +928,45 @@ private:
         running_ = false;
     }
 
+    // What a renewal, upgrade or downgrade changes.
+    static std::string signedValues(const License& l) {
+        std::string s = std::to_string(l.expires) + "\n" + l.plan + "\n" + l.kind;
+        for (auto& f : l.features) s += "\n" + f;
+        return s;
+    }
+
     void tick(const License& cur, unsigned long long gen) {
-        long long cachedTs = 0;
-        auto c = load();
-        if (!c.data.empty()) { try { cachedTs = json::parse(c.data)["ts"].num(); } catch (...) {} }
-        const bool full = cur.offline || detail::now() - cachedTs > 86400;
+        bool full;
+        std::string reLogin;
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            const long long age = detail::now() - lastFull_;
+            // Offline start, or the last full login is a day old: do one, so the cache stays fresh.
+            full = cur.offline || age > 86400 || age < -86400;
+            reLogin = reLogin_;
+        }
         License next;
         LicenseError err("none");
-        bool failed = false, gone = false;
+        bool failed = false, gone = false, beat = false, loginMissed = false;
         try {
-            if (full) {
-                next = client.activate(cur.key, mid_);
-            } else {
+            if (!full) {
                 auto hb = client.heartbeat(cur.key, mid_);
                 next = cur;
-                next.plan = hb.plan; next.kind = hb.kind; next.features = hb.features; next.expires = hb.expires; next.secret = hb.secret;
+                next.plan = hb.plan; next.kind = hb.kind; next.features = hb.features; next.expires = hb.expires; next.secret = hb.secret; next.epoch = hb.epoch;
+                beat = true;
+                // Renewed, upgraded or downgraded: the cached reply is out of date, so replace it now.
+                auto v = signedValues(next);
+                if (v != signedValues(cur) && v != reLogin) { full = true; reLogin = v; }
+            }
+            if (full) {
+                Login l(this, cur.key);
+                License lic;
+                try { lic = client.activate(cur.key, mid_); }
+                catch (const LicenseError& e) { if (!beat || e.isRefusal()) throw; loginMissed = true; }
+                if (!loginMissed) {
+                    if (!finish(l, lic, [&] { if (gen == gen_) saveLogin(lic); })) return;
+                    next = lic;
+                }
             }
         } catch (const LicenseError& e) { failed = true; err = e; }
         bool changed = !failed && (cur.offline || next.plan != cur.plan || next.features != cur.features);
@@ -813,19 +974,28 @@ private:
             std::lock_guard<std::mutex> g(mu_);
             if (gen != gen_) return;  // stopped, signed out or given a new key while we waited on the server
             if (!failed) {
-                if (full) save(cur.key, next.envData, next.envSig);
+                // The heartbeat got through but the login didn't: the cache is out of date, retry next beat.
+                if (loginMissed) { lastFull_ = 0; cached_ = false; }
                 lic_ = next;
+                missed_ = 0;
+                reLogin_ = reLogin;
             } else if (err.isRefusal()) {
                 save(cur.key, "", "");
                 gone = true;
-            } else {
+            } else if (cur.offline || cached_ || ++missed_ > kMaxMissed) {
+                // Otherwise there is no up-to-date approval on disk (grace off, unwritable folder, terms
+                // just changed), and a brief outage is still tolerated.
                 try { auto cached = fromCache(cur.key); if (!cur.offline) lic_ = cached; }
                 catch (const LicenseError& e) { gone = true; err = e; }
             }
-            if (gone) { lic_ = License(); revokedErr_ = err; revoked_ = true; }
+            if (gone) { lic_ = License(); inUse_.clear(); revokedErr_ = err; revoked_ = true; }
         }
-        if (gone && o_.onRevoked) o_.onRevoked(err);
-        if (changed && o_.onChange) o_.onChange(next);
+        // A callback may call activate(), which throws if it is refused or stop() is called meanwhile. An
+        // exception leaving this thread would end the app.
+        try {
+            if (gone && o_.onRevoked) o_.onRevoked(err);
+            if (changed && o_.onChange) o_.onChange(next);
+        } catch (const LicenseError&) {}
     }
 
     License fromCache(const std::string& key) const {
@@ -847,22 +1017,33 @@ private:
     }
 
     Cache load() const {
-        Cache c;
-        try {
-            auto j = json::parse(detail::readFile(file_));
-            c.key = j["key"].str();
-            c.data = j["envelope"]["data"].str();
-            c.sig = j["envelope"]["sig"].str();
-        } catch (...) {}
-        return c;
+        for (int tries = 0; ; tries++) {
+            Cache c;
+            try {
+                auto j = json::parse(detail::readFile(file_));
+                c.key = j["key"].str();
+                c.data = j["envelope"]["data"].str();
+                c.sig = j["envelope"]["sig"].str();
+                return c;
+            } catch (...) {}
+#ifdef _WIN32
+            // Windows locks the file for a moment while another copy of the app replaces it.
+            if (tries < 4 && GetFileAttributesA(file_.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                continue;
+            }
+#endif
+            return Cache();
+        }
     }
 
-    void save(const std::string& key, const std::string& data, const std::string& sig) {
+    // Whether it is on disk now.
+    bool save(const std::string& key, const std::string& data, const std::string& sig) {
         std::string s = "{";
         if (!key.empty()) s += "\"key\":" + json::quote(key);
         if (!data.empty() && graceSec_ > 0)
             s += ",\"envelope\":{\"data\":" + json::quote(data) + ",\"sig\":" + json::quote(sig) + "}";
-        detail::writeFile(dir_, file_, s + "}");
+        return detail::writeFile(dir_, file_, s + "}", data.empty() || graceSec_ == 0);
     }
 };
 

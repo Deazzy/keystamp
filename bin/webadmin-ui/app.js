@@ -45,8 +45,9 @@
 
   // ---- API -------------------------------------------------------------------
   class ApiError extends Error { constructor(m, status, data) { super(m); this.status = status; this.data = data || {}; } }
+  let edits = 0; // goes up with every change sent, so a list asked for before it can be told apart
   async function api(path, { method = 'GET', body, bg = false } = {}) {
-    const headers = {};
+    const headers = {}, session = S.csrf;
     if (body !== undefined) headers['content-type'] = 'application/json';
     if (method !== 'GET' && S.csrf) headers['x-csrf-token'] = S.csrf;
     if (bg) headers['x-ks-poll'] = '1';
@@ -55,11 +56,21 @@
     catch { setOffline(true); throw new ApiError(t('err.offline'), 0); }
     setOffline(false);
     let data = {}; try { data = await r.json(); } catch { /* empty */ }
+    if (session && S.csrf !== session) throw new ApiError('Signed out', 401, data); // signed out while this was on its way
     if (r.status === 401 && data.error === 'signed out') { signedOut(true); throw new ApiError('Signed out', 401, data); }
+    if (method !== 'GET') edits++;
     if (!r.ok) throw new ApiError(data.error || t('err.request', { status: r.status }), r.status, data);
     return data;
   }
   const post = (path, body = {}) => api(path, { method: 'POST', body });
+  // Reads something the user can change. An answer older than a change is asked for again, or null for a background poll.
+  async function latest(path, bg = false) {
+    for (;;) {
+      const seen = edits, r = await api(path, { bg });
+      if (seen === edits) return r;
+      if (bg) return null;
+    }
+  }
   // Fetches a file and hands it to the browser as a download (keeps the CSRF header and cookie).
   async function download(path, { method = 'GET', body } = {}) {
     const headers = {};
@@ -90,8 +101,12 @@
     const s = Math.max(0, now - ts);
     if (s < 60) return unit('s', s); if (s < 3600) return unit('m', Math.floor(s / 60)); if (s < 86_400) return unit('h', Math.floor(s / 3600)); return unit('d', Math.floor(s / 86_400));
   }
-  const fmtDate = (ts) => ts == null ? '' : new Date(ts * 1000).toLocaleDateString(LOCALE, { year: 'numeric', month: 'short', day: 'numeric' });
-  const fmtFull = (ts) => ts == null ? '' : new Date(ts * 1000).toLocaleString(LOCALE, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  // One formatter each: making a new one per cell was most of the time a long key table took.
+  const DATE = new Intl.DateTimeFormat(LOCALE, { year: 'numeric', month: 'short', day: 'numeric' });
+  const DATE_TIME = new Intl.DateTimeFormat(LOCALE, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const fmtTs = (f, ts) => { if (ts == null) return ''; const d = new Date(ts * 1000); return Number.isNaN(d.getTime()) ? String(d) : f.format(d); };
+  const fmtDate = (ts) => fmtTs(DATE, ts);
+  const fmtFull = (ts) => fmtTs(DATE_TIME, ts);
   function expiry(e, now = S.now, pending = null) {
     if (e == null) return pending != null ? { text: tx('exp.pending', { days: pl(pending, 'n.day') }), cls: '' } : { text: tx('common.never'), cls: 'faint' };
     const l = e - now;
@@ -151,7 +166,7 @@
   // Keyed list update: reuse nodes by id, touch only rows whose markup changed, keep order.
   function reconcile(box, items, { id, html, tag = 'div', init, cls, flashNew = false }) {
     const have = new Map();
-    for (const el of [...box.children]) if (el.dataset.id != null) have.set(el.dataset.id, el); else el.remove();
+    for (const el of [...box.children]) if (el.dataset.id != null && !have.has(el.dataset.id)) have.set(el.dataset.id, el); else el.remove(); // two equal events share an id
     const first = !box._seeded; box._seeded = true;
     items.forEach((it, i) => {
       const k = String(id(it));
@@ -181,10 +196,12 @@
   }
   async function busy(btn, fn) {
     if (!btn) return fn();
+    if (btn._running === true) return new Promise(() => {}); // the keyboard can press a busy button: the caller just stops here
     if (btn._ldT) { clearTimeout(btn._ldT); btn.classList.remove('finishing'); }
     let sp = $('.ld-spinner', btn);
     if (!sp) { btn.insertAdjacentHTML('beforeend', SPIN); sp = btn.lastElementChild; }
     sp.classList.remove('done');
+    btn._running = true;
     btn.classList.add('busy');
     btn.setAttribute('aria-busy', 'true');
     const clear = () => { btn._ldT = null; btn.classList.remove('busy', 'finishing'); btn.removeAttribute('aria-busy'); sp.remove(); };
@@ -193,7 +210,7 @@
       if (btn.isConnected) { sp.classList.add('done'); btn.classList.add('finishing'); btn._ldT = setTimeout(clear, 650); }
       else clear();
       return r;
-    } catch (e) { clear(); throw e; }
+    } catch (e) { clear(); throw e; } finally { btn._running = false; }
   }
   function routeBar(on) {
     const b = $('#routeBar');
@@ -207,7 +224,7 @@
 
   function toast(msg, kind = '') {
     const t = document.createElement('div');
-    t.className = 'toast';
+    t.className = kind === 'error' ? 'toast error' : 'toast';
     t.innerHTML = '<span class="dot ' + (kind === 'error' ? 'red' : 'green') + '"></span><span>' + esc(msg) + '</span>';
     $('#toasts').append(t);
     setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 220); }, kind === 'error' ? 4200 : 2400);
@@ -238,6 +255,11 @@
       modalResolve = resolve;
     });
   }
+  // Browsers hand over '' for a number they cannot read, which would pass for a field left blank.
+  function checkNumbers(form) {
+    const i = $$('input[type=number]', form).find((x) => x.validity.badInput || x.validity.valueMissing);
+    if (i) throw new ApiError(i.validationMessage, 400, { field: i.name });
+  }
   // A modal with a form; submit(values, card) returns true to close or throws to show an error.
   function formDialog({ title, lead = '', fields, ok = t('common.save'), danger = false, submit, onOpen }) {
     openModal('<h2>' + esc(title) + '</h2>' + (lead ? '<p>' + lead + '</p>' : '') + '<form novalidate>' + fields +
@@ -250,8 +272,9 @@
           $$('input', c).forEach((i) => i.classList.remove('invalid'));
           setText($('[data-err]', c), '');
           try {
+            checkNumbers(ev.target);
             const done = await busy($('[data-m=ok]', c), () => submit(vals, c));
-            if (done !== false) closeModal(true);
+            if (done !== false && ev.target.isConnected) closeModal(true); // dismissed meanwhile: another dialog may be open
           } catch (e) {
             setText($('[data-err]', c), e.message);
             const f = e.data && e.data.field && $('[name="' + e.data.field + '"]', c);
@@ -331,10 +354,14 @@
     if (!S.csrf) return;
     S.csrf = null; stopPolling();
     showAuth('login', expired ? t('auth.ended', { n: S.idleMinutes }) : '');
+    // Nothing that was loaded stays behind the sign-in form. S.built stays: it makes the next sign-in reload the page.
+    $$('.view, #drawer').forEach((el) => { el.innerHTML = ''; });
+    Object.assign(S, { ov: null, keys: [], keysLoaded: false, keysSeen: null, shown: [], cat: null, feed: [], lastId: 0, logs: [], rt: null, wh: null, scene: null });
+    S.sel.clear();
   }
   async function logout() {
-    try { await post('/admin/api/auth/logout'); } catch { /* ignore */ }
-    S.csrf = null; stopPolling(); showAuth('login', t('auth.signedOut'));
+    try { await post('/admin/api/auth/logout'); } catch (e) { return fail(e); } // still signed in: say so
+    S.csrf = null; stopPolling(); location.reload(); // the reload also drops everything that was loaded
   }
 
   // ---- shell & routing --------------------------------------------------------
@@ -348,7 +375,8 @@
   function parseHash() {
     const m = /^#\/(\w+)(?:\/(.+))?$/.exec(location.hash || '');
     const view = m && TITLES[m[1]] ? m[1] : 'overview';
-    return { view, key: m && m[2] ? decodeURIComponent(m[2]) : null };
+    let key = null; try { key = m && m[2] ? decodeURIComponent(m[2]) : null; } catch { /* a broken link opens the page without a key */ }
+    return { view, key };
   }
   function route() {
     if (!S.csrf) return;
@@ -369,27 +397,31 @@
   function go(hash) { if (location.hash !== hash) location.hash = hash; }
 
   // ---- polling ---------------------------------------------------------------
-  let timer = null;
-  function startPolling() { stopPolling(); void poll(); timer = setInterval(poll, 5000); }
+  let timer = null, polling = 0; // when the poll now running began
+  function startPolling() { stopPolling(); polling = 0; void poll(); timer = setInterval(poll, 5000); }
   function stopPolling() { if (timer) clearInterval(timer); timer = null; }
   async function poll() {
-    if (document.hidden || !S.csrf) return;
+    const began = Date.now();
+    if (document.hidden || !S.csrf || began - polling < 30_000) return; // one at a time, but a request that hangs does not stop polling for good
+    polling = began;
     S.tick++;
     try {
-      const [ov, act] = await Promise.all([api('/admin/api/overview', { bg: true }), api('/admin/api/activity?since=' + S.lastId, { bg: true })]);
-      applyOverview(ov);
-      if (act.events.length) {
-        S.feed = act.events.concat(S.feed).slice(0, 60);
-        S.lastId = Math.max(S.lastId, ...act.events.map((e) => e.id));
+      const [ov, act] = await Promise.all([latest('/admin/api/overview', true), api('/admin/api/activity?since=' + S.lastId, { bg: true })]);
+      if (ov) applyOverview(ov);
+      const events = act.events.filter((e) => e.id > S.lastId);
+      if (events.length) {
+        S.feed = events.concat(S.feed).slice(0, 60);
+        S.lastId = Math.max(...events.map((e) => e.id));
       }
       if (S.view === 'overview') updateOverview();
       if (S.view === 'activity') updateActivity();
+      if (S.view === 'settings') renderServerSettings(); // someone else may have switched lockdown
       if (S.view === 'keys' && S.tick % 2 === 0) await loadKeys(true);
       if (S.view === 'logs' && S.tick % 3 === 0) await loadLogs(true);
       const ev = EXT.views[S.view];
       if (ev && ev.poll) await ev.poll(S.tick);
       if (S.openKey && S.tick % 2 === 0) await refreshDrawer(true);
-    } catch { /* offline state shown in sidebar */ }
+    } catch { /* offline state shown in sidebar */ } finally { if (polling === began) polling = 0; }
   }
   function setOffline(on) {
     if (S.offline === on) return;
@@ -522,7 +554,7 @@
         '<div class="bulk hidden" id="bulkBar" role="region" aria-label="' + esc(t('keys.selectedAria')) + '"><b id="bulkN"></b><button class="btn ghost sm" data-action="bulk-clear">' + tx('common.clear') + '</button><span class="spacer"></span>' +
           bulkBtn('extend', 'keys.extend') + bulkBtn('reset', 'keys.resetMachines') + bulkBtn('unban', 'keys.unban') + '<span class="bulk-sep" aria-hidden="true"></span>' + bulkBtn('ban', 'keys.ban', ' danger') + bulkBtn('delete', 'common.delete', ' danger') + '</div>' +
         '<div class="panel flush"><div class="table-wrap"><table><thead><tr id="keysHead"></tr></thead><tbody id="keysBody">' + skelRows(9) + '</tbody></table></div><div id="keysEmpty" class="empty hidden"></div></div>';
-      $('#keyQ').addEventListener('input', (e) => { S.q = e.target.value; updateKeys(); });
+      let typed; $('#keyQ').addEventListener('input', (e) => { S.q = e.target.value; clearTimeout(typed); typed = setTimeout(updateKeys, 120); });
       $('#prodSel').addEventListener('change', (e) => { S.product = e.target.value; updateKeys(); });
       const cols = [[t('common.key'), 'key'], [t('common.status'), 'status'], [t('common.product'), 'product'], [t('common.plan'), 'plan'], [t('keys.machine'), 'bound'], [t('keys.checks'), 'uses', 'num'], [t('common.lastSeen'), 'last_seen'], [t('common.expires'), 'expires']];
       $('#keysHead').innerHTML = '<th class="selcol"><input type="checkbox" id="selAll" aria-label="' + esc(t('keys.selectAll')) + '"></th>' + cols.map(([l, k, c]) => '<th class="sort ' + (c || '') + '" data-sort="' + k + '" tabindex="0">' + esc(l) + ' <span class="arrow"></span></th>').join('');
@@ -548,7 +580,7 @@
     }
     if (view === 'activity') {
       el.innerHTML =
-        '<div class="panel flush"><div class="panel-head"><h2>' + tx('ov.onlineNow') + '</h2><span class="sub">' + tx('act.seen5') + '</span></div><div class="table-wrap"><table><thead><tr><th>' + tx('common.key') + '</th><th>' + tx('common.lastSeen') + '</th><th class="num">' + tx('act.checkins') + '</th></tr></thead><tbody id="onlineBody">' + skelRows(3, 3) + '</tbody></table></div><div id="onlineEmpty" class="empty hidden">' + tx('act.nobody') + '</div></div>' +
+        '<div class="panel flush"><div class="panel-head"><h2>' + tx('ov.onlineNow') + '</h2><span class="sub" id="onlineSub"></span></div><div class="table-wrap"><table><thead><tr><th>' + tx('common.key') + '</th><th>' + tx('common.lastSeen') + '</th><th class="num">' + tx('act.checkins') + '</th></tr></thead><tbody id="onlineBody">' + skelRows(3, 3) + '</tbody></table></div><div id="onlineEmpty" class="empty hidden">' + tx('act.nobody') + '</div></div>' +
         '<div class="panel flush"><div class="panel-head"><h2>' + tx('act.live') + '</h2><span class="sub">' + tx('act.updates') + '</span></div><div class="panel-body" id="actFeed"></div></div>' +
         '<p class="muted small">' + tx('act.shared') + '</p>';
     }
@@ -611,9 +643,9 @@
           '<div class="form-error" data-err role="alert"></div><div class="row"><button class="btn primary" type="submit">' + tx('set.proActivate') + '</button><a class="btn ghost pro-link hidden" target="_blank" rel="noopener">' + tx('common.upgrade') + '</a></div></form>' +
           '<button class="btn danger hidden" id="proRemove" data-action="pro-remove">' + tx('set.proRemove') + '</button></div></section>' +
         '<section class="panel set-card" id="set-limits">' + head(t('set.limits'), t('set.limitsSub')) + '<div class="panel-body"><form id="limitsForm" class="grid-form" novalidate>' +
-          field('trialsPerIpPerDay', t('set.trials'), { type: 'number', attrs: 'min="0" max="1000"', hint: t('set.trialsHint') }) +
-          field('ipRetentionDays', t('set.ipKeep'), { type: 'number', attrs: 'min="0" max="3650"', hint: t('set.ipKeepHint') }) +
-          field('deleteExpiredAfterDays', t('set.delExpired'), { type: 'number', attrs: 'min="0" max="3650"', hint: t('set.delExpiredHint') }) +
+          field('trialsPerIpPerDay', t('set.trials'), { type: 'number', attrs: 'required min="0" max="1000"', hint: t('set.trialsHint') }) +
+          field('ipRetentionDays', t('set.ipKeep'), { type: 'number', attrs: 'required min="0" max="3650"', hint: t('set.ipKeepHint') }) +
+          field('deleteExpiredAfterDays', t('set.delExpired'), { type: 'number', attrs: 'required min="0" max="3650"', hint: t('set.delExpiredHint') }) +
           '<div class="form-error" data-err role="alert"></div><div><button class="btn primary" type="submit">' + tx('set.saveLimits') + '</button></div></form></div></section>' +
         '<div id="proSettings"></div>' +
         '<section class="panel set-card" id="set-webhooks">' + head(t('set.webhooks'), t('set.webhooksSub')) +
@@ -677,7 +709,7 @@
     }
     countTo($('#stTotal'), k.total, fmtInt); setText($('#stTotald'), t('ov.bound', { n: num(k.bound) }));
     countTo($('#stActive'), k.active, fmtInt); setText($('#stActived'), k.unused ? t('ov.unused', { n: num(k.unused) }) : k.total ? t('ov.pctAll', { n: Math.round(k.active / k.total * 100) }) : ' ');
-    countTo($('#stOnline'), k.online, fmtInt); setText($('#stOnlined'), t('ov.seen5'));
+    countTo($('#stOnline'), k.online, fmtInt); setText($('#stOnlined'), t('ov.seen5', { n: num(k.onlineMin) }));
     countTo($('#stAttn'), k.expired + k.banned, fmtInt); setText($('#stAttnd'), t('ov.expBanN', { e: num(k.expired), b: num(k.banned) }));
     drawBars(); drawGauge(); drawHeat(); drawDonut();
     setText($('#ok1h'), num(a.ok1h)); setText($('#fail1h'), num(a.fail1h)); setText($('#ok24'), num(a.ok24)); setText($('#fail24'), num(a.fail24));
@@ -855,11 +887,11 @@
     const pts = vals.map((v, i) => x(i).toFixed(1) + ',' + y(v).toFixed(1));
     const area = 'M' + x(0) + ',' + y(0) + ' L' + pts.join(' L') + ' L' + x(u.length - 1) + ',' + y(0) + ' Z';
     const lastI = u.length - 1;
-    svg.innerHTML = '<desc id="uDesc">' + tx(key === 'total' ? 'ov.descTotal' : 'ov.descActive', { from: vals[0], to: vals[lastI] }) + '</desc>' + g +
+    setHTML(svg, '<desc id="uDesc">' + tx(key === 'total' ? 'ov.descTotal' : 'ov.descActive', { from: vals[0], to: vals[lastI] }) + '</desc>' + g +
       '<path class="area" d="' + area + '"/><polyline class="line" points="' + pts.join(' ') + '"/>' +
       '<circle class="dotm" r="4" cx="' + x(lastI) + '" cy="' + y(vals[lastI]) + '"/>' +
       '<line class="cross hidden" id="uCross" y1="' + T + '" y2="' + (H - B) + '"/><circle class="dotm hidden" id="uDot" r="4"/>' +
-      '<rect class="hit" x="' + L + '" y="0" width="' + (W - L - R) + '" height="' + H + '"/>';
+      '<rect class="hit" x="' + L + '" y="0" width="' + (W - L - R) + '" height="' + H + '"/>');
     S.uGeom = { x, y, L, R, W, n: u.length, key };
     $('#uEmpty').classList.toggle('hidden', vals.some(Boolean));
   }
@@ -895,8 +927,8 @@
     });
     const tot = r.reduce((a, d) => [a[0] + d.ok, a[1] + d.fail], [0, 0]);
     svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
-    svg.innerHTML = '<desc id="rDesc">' + tx('ov.reqDesc', { n, ok: num(tot[0]), fail: num(tot[1]) }) + '</desc>' +
-      g + '</g>' + ax + '</g>' + bars + '<rect class="hit" x="' + L + '" y="0" width="' + (W - L - R) + '" height="' + H + '"/>';
+    setHTML(svg, '<desc id="rDesc">' + tx('ov.reqDesc', { n, ok: num(tot[0]), fail: num(tot[1]) }) + '</desc>' +
+      g + '</g>' + ax + '</g>' + bars + '<rect class="hit" x="' + L + '" y="0" width="' + (W - L - R) + '" height="' + H + '"/>');
     S.rGeom = { W, L, slot, n, y };
     setHTML($('#rTable'), r.map((d) => '<tr><td>' + esc(dayLabel(d.day, true)) + '</td><td>' + d.ok + '</td><td>' + d.fail + '</td><td>' + d.heartbeat + '</td></tr>').join(''));
     $('#rEmpty').classList.toggle('hidden', tot[0] + tot[1] > 0);
@@ -930,8 +962,13 @@
 
   // ---- keys ----------------------------------------------------------------------
   async function loadKeys(bg = false) {
-    const r = await api('/admin/api/keys', { bg });
-    S.keys = r.keys; S.now = r.now; S.keysLoaded = true;
+    const r = await latest('/admin/api/keys', bg);
+    if (!r) return;
+    S.now = r.now;
+    // Nothing changed, so nothing to draw. The minute is part of it: the table shows times like "5m ago".
+    const seen = Math.floor(r.now / 60) + JSON.stringify(r.keys);
+    if (bg && seen === S.keysSeen) return;
+    S.keys = r.keys; S.keysSeen = seen; S.keysLoaded = true;
     updateKeys();
   }
   function filteredKeys() {
@@ -954,7 +991,7 @@
   }
   function keyRowHtml(k) {
     const ex = expiry(k.expires, S.now, k.pending_days);
-    return '<td class="selcol"><input type="checkbox" class="rowsel" data-sel="' + esc(k.key) + '" aria-label="' + esc(t('keys.select', { key: k.key })) + '"' + (S.sel.has(k.key) ? ' checked' : '') + '></td>' +
+    return '<td class="selcol"><input type="checkbox" class="rowsel" data-sel="' + esc(k.key) + '" aria-label="' + esc(t('keys.select', { key: k.key })) + '"></td>' +
       '<td class="mono">' + esc(k.key) + (k.note ? '<span class="note-ico" role="img" title="' + esc(k.note) + '" aria-label="' + esc(t('keys.noteAria', { note: k.note })) + '"><svg viewBox="0 0 16 16"><path d="M3 2.5h7l3 3v8H3z"/><path d="M5.5 7.5h5M5.5 10h3.5"/></svg></span>' : '') + '</td>' +
       '<td>' + statusHtml(k.status) + '</td>' +
       '<td>' + esc(k.product || '') + '</td>' +
@@ -983,6 +1020,7 @@
       init: (tr, k) => { tr.className = 'click'; tr.tabIndex = 0; tr.dataset.key = k.key; },
       cls: (k) => ({ sel: k.key === S.openKey }),
     });
+    $$('#keysBody .rowsel').forEach((c) => { c.checked = S.sel.has(c.dataset.sel); }); // not in the row's HTML, which cannot see a click
     const empty = $('#keysEmpty');
     empty.classList.toggle('hidden', ks.length > 0);
     if (!ks.length) setHTML(empty, S.keys.length ? '<b>' + tx('keys.noMatchT') + '</b><span>' + tx('keys.noMatch') + '</span>' : '<b>' + tx('keys.noneT') + '</b><span>' + tx('keys.noneHint') + '</span>' + (S.role === 'owner' ? '<button class="btn primary sm" data-action="mint">' + tx('keys.createFirst') + '</button>' : ''));
@@ -1014,16 +1052,27 @@
       if (!(await confirmDialog({ title: t(w + '.title', { keys: pl(keys.length, 'n.key') }), text: tx(w + '.text'), ok: t(w + '.ok'), danger: action === 'ban' || action === 'delete' }))) return;
     }
     try {
-      const r = await busy(btn, () => post('/admin/api/bulk', { action, keys, days }));
-      toast(t(r.failed.length ? 'keys.doneSkipped' : 'keys.done', { n: r.ok, s: r.failed.length }));
+      const r = await busy(btn, async () => {
+        let ok = 0, skipped = 0;
+        for (let i = 0; i < keys.length; i += 1000) { // the server takes at most 2000 at once
+          try { const b = await post('/admin/api/bulk', { action, keys: keys.slice(i, i + 1000), days }); ok += b.ok; skipped += b.failed.length; }
+          catch (e) {
+            keys.slice(0, i).forEach((k) => S.sel.delete(k)); updateKeys(); // only the rest stays selected, so trying again does not extend a key twice
+            throw i ? new ApiError(t('keys.done', { n: t('keys.nOfM', { n: ok, m: keys.length }) }) + '. ' + e.message, e.status) : e;
+          }
+        }
+        return { ok, skipped };
+      });
+      toast(t(r.skipped ? 'keys.doneSkipped' : 'keys.done', { n: r.ok, s: r.skipped }));
       if (action === 'delete') S.sel.clear();
       await loadKeys();
-    } catch (e) { fail(e); }
+    } catch (e) { fail(e); if (S.csrf) loadKeys().catch(() => { /* the reason is already on screen */ }); }
   }
   function patchKey(row) {
     if (!row) return;
     const i = S.keys.findIndex((k) => k.key === row.key);
     if (i >= 0) S.keys[i] = row; else S.keys.unshift(row);
+    S.keysSeen = null;
     updateKeys(); flashRow(row.key);
   }
 
@@ -1053,8 +1102,8 @@
   }
   async function refreshDrawer(bg = false, fresh = false) {
     const key = S.openKey; if (!key) return;
-    const s = await api('/admin/api/key?key=' + encodeURIComponent(key), { bg });
-    if (S.openKey !== key) return;
+    const s = await latest('/admin/api/key?key=' + encodeURIComponent(key), bg);
+    if (!s || S.openKey !== key) return;
     S.drawerData = s;
     const now = s.now || S.now;
     const st = s.banned ? 'banned' : s.expires != null && s.expires < now ? 'expired' : s.uses === 0 ? 'new' : 'active';
@@ -1150,7 +1199,7 @@
       if (action === 'delete') {
         if (!(await confirmDialog({ title: t('keys.deleteTitle'), text: tv('keys.deleteText', { key: '<span class="mono">' + esc(key) + '</span>' }), ok: t('keys.deleteOk'), danger: true }))) return;
         await busy(btn, () => post('/admin/api/delete', { key }));
-        S.keys = S.keys.filter((k) => k.key !== key); updateKeys();
+        S.keys = S.keys.filter((k) => k.key !== key); S.keysSeen = null; updateKeys();
         closeDrawer(); toast(t('keys.deleted'));
       }
     } catch (e) { fail(e); }
@@ -1225,6 +1274,7 @@
         if (v.policy) body.policy = v.policy;
         else Object.assign(body, { plan: (v.plan || '').trim() || 'default', days: v.days || null, lock: !!v.lock });
         try {
+          if (!v.policy) checkNumbers(ev.target);
           const r = await busy($('[data-m=ok]', c), () => post('/admin/api/mint', body));
           if (r.row) patchKey(r.row);
           openModal('<h2>' + tx('keys.created') + '</h2><p>' + tx('mint.sendKey') + '</p><div class="secret"><span>' + esc(r.key) + '</span><button class="btn sm" data-m="copy">' + tx('common.copy') + '</button></div>' +
@@ -1243,6 +1293,7 @@
   function updateActivity() {
     const ov = S.ov; if (!ov || !S.built.activity) return;
     const on = ov.onlineKeys;
+    setText($('#onlineSub'), t('act.seen5', { n: num(ov.keys.onlineMin) }));
     reconcile($('#onlineBody'), on, { id: (o) => o.key, tag: 'tr',
       init: (tr, o) => { tr.className = 'click'; tr.tabIndex = 0; tr.dataset.key = o.key; },
       html: (o) => '<td class="mono">' + esc(o.key) + '</td><td class="muted">' + esc(agoT(short(o.last, ov.now))) + '</td><td class="num">' + num(o.beats) + '</td>' });
@@ -1428,7 +1479,11 @@
           fields: field('newPassword', t('team.newPwOptional'), { type: 'password', attrs: 'autocomplete="new-password"' }) + pwField,
           submit: async (v) => { const r = await post('/admin/api/team/user-password', { ...v, name: d.name }); if (r.password) setTimeout(() => showOnce(t('team.newPwFor', { name: d.name }), t('team.shownOnce'), r.password)); } });
       }
-      if (act === 'team-user-disable') { await post('/admin/api/team/user-disable', { name: d.name, on: d.on === 'true' }); return done(); }
+      if (act === 'team-user-disable' && d.on !== 'true') {
+        return formDialog({ title: t('team.enable') + ': ' + d.name, ok: t('team.enable'), lead: tx('set.totpConfirmPw'), fields: pwField,
+          submit: async (v) => { await post('/admin/api/team/user-disable', { name: d.name, on: false, password: v.password }); void done(); } });
+      }
+      if (act === 'team-user-disable') { await post('/admin/api/team/user-disable', { name: d.name, on: true }); return done(); }
       if (act === 'team-user-remove') {
         if (!(await confirmDialog({ title: t('team.deleteTitle', { name: d.name }), text: tx('team.deleteText'), ok: t('team.deleteUser'), danger: true }))) return;
         await post('/admin/api/team/user-remove', { name: d.name }); return done();
@@ -1470,6 +1525,7 @@
     setText($('[data-err]', form), '');
     $$('input', form).forEach((i) => i.classList.remove('invalid'));
     try {
+      checkNumbers(form);
       const r = await busy($('button[type=submit]', form), () => post('/admin/api/settings', { settings }));
       $$('input', form).forEach((i) => { delete i.dataset.dirty; });
       fillRuntime({ ...S.rt, settings: r.settings });
@@ -1808,6 +1864,7 @@
         }
       }
     }
+    if (ev.key === 'Enter' && ev.repeat && ev.target.tagName !== 'TEXTAREA') { ev.preventDefault(); return; } // a held key is one press
     const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName);
     if (ev.key === 'Escape') {
       if (!$('#modal').classList.contains('hidden')) return closeModal();
