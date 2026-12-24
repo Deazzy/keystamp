@@ -18,6 +18,12 @@ Environment=KEYSTAMP_TRUST_PROXY=1
 Environment=KEYSTAMP_ADMIN_PORT=8788
 Restart=always
 RestartSec=3
+# Limits what a break-in could do: no sudo, a private /tmp, /usr, /boot and /etc read-only, new files
+# private to this user. The folders Keystamp writes to (data, keys, client) are under /home and stay writable.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target

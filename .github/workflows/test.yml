@@ -45,6 +45,17 @@ jobs:
       # The SDK tests skip a missing toolchain without failing; here every one must run.
       - run: "! grep -E '^ +skip .*SDK' \"$RUNNER_TEMP/test.log\""
 
+  oldest-node:
+    name: Tests on Node 20 (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # This image has the compiler that better-sqlite3 needs on Node 20, and no Go or .NET, so those SDK tests are skipped.
+    container: node:20
+    steps:
+      - uses: actions/checkout@v7
+      - run: npm ci
+      - run: npm test
+
   sdks-windows:
     name: SDK tests (Windows)
     runs-on: windows-latest

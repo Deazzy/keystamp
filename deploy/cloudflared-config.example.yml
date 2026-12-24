@@ -1,10 +1,11 @@
 # Cloudflare Tunnel config. On the Pi this lives at ~/.cloudflared/config.yml.
-# Replace <TUNNEL-ID> and auth.YOURDOMAIN.com, then:
-#   sudo cloudflared service install
+# Replace <TUNNEL-ID> (both places; `cloudflared tunnel create` prints it), licenses.YOURDOMAIN.com and
+# /home/pi if your user isn't pi, then:
+#   sudo cloudflared --config /home/pi/.cloudflared/config.yml service install
 #   sudo systemctl enable --now cloudflared
-tunnel: unityauth
+tunnel: <TUNNEL-ID>
 credentials-file: /home/pi/.cloudflared/<TUNNEL-ID>.json
 ingress:
-  - hostname: auth.YOURDOMAIN.com
+  - hostname: licenses.YOURDOMAIN.com
     service: http://127.0.0.1:8787
   - service: http_status:404

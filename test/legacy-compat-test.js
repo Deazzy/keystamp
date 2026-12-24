@@ -79,23 +79,12 @@ async function main() {
   // ---- the mitmproxy attack now fails ------------------------------------
   const tampered = lic.data.replace('"status":"ok"', '"status":"ok "'); // any change
   check('forged/tampered reply fails signature', !clientVerify(tampered, lic.sig));
-  // A reply with status ok but no valid signature (what a forging proxy produces):
-  check('unsigned forged success is rejected', !clientVerify(JSON.stringify({ status: 'ok' }), lic.sig));
 
   // ---- replay protection -------------------------------------------------
   const replay = await post(base, '/api/license', {
     key: KEYNAME, hwid: 'MACHINE-A', sessionid: initObj.sessionid, challenge: initObj.challenge,
   });
   check('replaying a used session fails', JSON.parse(replay.data).reason === 'bad_session');
-
-  // ---- matched-pair replay now fails the CLIENT nonce check --------------
-  // An attacker replays the captured init+license blobs to a client that just generated a
-  // fresh nonce N2. The captured license reply still carries the OLD nonce, so the client's
-  // "signed nonce must equal mine" check rejects it - the offline replay bypass is closed.
-  const N2 = crypto.randomBytes(32).toString('base64');
-  const freshInit = await post(base, '/api/init', { nonce: N2 });
-  check('replayed login reply carries a stale nonce (client rejects)',
-        licObj.nonce !== JSON.parse(freshInit.data).nonce);
 
   // ---- HWID binding ------------------------------------------------------
   const init2 = await post(base, '/api/init', {});

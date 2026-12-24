@@ -23,11 +23,13 @@ const only = opt('--only');
 const spec = require(listFile);
 const mutants = spec.mutants.filter((m) => !only || m.id === only);
 
-// Copy the repo without .git and node_modules (node_modules is linked, not copied).
+// Copy the repo without .git and node_modules (node_modules is linked, not copied), and never the
+// signing keys, customer data or settings of a real install.
+const SKIP = /^(\.git|node_modules|keys|data|demo-data|backups|pro|\.env[^/\\]*|\.ks-transfer)(\/|\\|$)|\.(pem|key)$/;
 function copyRepo(dest) {
   fs.cpSync(root, dest, { recursive: true, filter: (src) => {
     const rel = path.relative(root, src);
-    return !/^(\.git|node_modules)(\/|\\|$)/.test(rel);
+    return !SKIP.test(rel);
   } });
   const nm = path.join(root, 'node_modules');
   if (fs.existsSync(nm)) fs.symlinkSync(nm, path.join(dest, 'node_modules'), 'junction');
@@ -50,6 +52,7 @@ try {
   const base = runIn(clean);
   if (base.status !== 0) {
     console.log('The checker fails on the unchanged code, so planted bugs prove nothing:\n' + (base.stdout + base.stderr).split('\n').slice(-30).join('\n'));
+    fs.rmSync(work, { recursive: true, force: true }); // process.exit skips the finally below
     process.exit(1);
   }
   console.log(`planted-bug check: ${mutants.length} mutants, each must make \`${spec.command.join(' ')}\` fail\n`);

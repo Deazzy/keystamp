@@ -31,12 +31,12 @@ npm run snippet -- --lang js --product myapp            # or python, go, csharp,
 ```
 
 This prints a small, complete program with your server address, product id and **public key**
-already pasted in. Save it next to the SDK file and run it with the key from step 1:
+already pasted in. Save it next to the SDK file, run it, and paste the key from step 1 when it asks:
 
 ```bash
 npm run snippet -- --lang js --product myapp --out sdk/js/myapp.js
-node sdk/js/myapp.js MYAPP-XXXXX-XXXXX-XXXXX-XXXXX  # Licensed: pro (subscription) / Export is unlocked.
-node sdk/js/myapp.js                                # the key was remembered: no need to type it again
+node sdk/js/myapp.js     # License key: MYAPP-...  ->  Licensed: pro (subscription) / Export is unlocked.
+node sdk/js/myapp.js     # the key was remembered: no need to type it again
 ```
 
 Before you ship, add `--server https://your-public-address` (see [DEPLOY.md](../DEPLOY.md)).
@@ -151,6 +151,14 @@ Show `userMessage` to your customer. Use `reason` if you want to react in code.
 | `hwid_mismatch` | 1-machine key already used on another computer | Point to the customer portal or support |
 | `seat_limit` | Key is on its maximum number of computers | Point to the customer portal (`/portal`) to free one |
 | `concurrent_limit` | Floating key: too many computers running right now | Try again later |
+| `not_activated` | This computer's seat was released | Call `activate(key)` again |
+| `release_limit` | Moved between computers too often this month (3 releases in 30 days) | Try later, or contact you |
+| `offline_active` | The seat can't be released while its offline license file is valid | Wait until the file expires |
+| `offline_not_allowed` | The key has no offline days, or is a floating key | Stay online |
+| `ip_limit` | Key used from more internet addresses than it allows | Contact you |
+| `blocked` | You put this machine or address on the blocklist | Lock |
+| `no_trial` | The product has no trial policy | Hide the trial button |
+| `trial_limit` | Too many new trials from this internet address today | Try tomorrow, or buy |
 | `offline` | Can't reach the server and no usable offline grace | Ask them to connect |
 | `grace_expired` | Offline for longer than `offlineGraceDays` | Ask them to connect |
 | `clock` | The computer's date is far behind | Ask them to fix the date |

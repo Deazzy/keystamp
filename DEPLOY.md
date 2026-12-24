@@ -76,15 +76,21 @@ Test from another network: `curl https://<machine>.<tailnet>.ts.net/healthz` →
 ## 4b. Or with Cloudflare Tunnel (your own domain)
 
 ```bash
-curl -L https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64 -o cloudflared
+ARCH=$(dpkg --print-architecture)      # arm64 on a 64-bit Pi, amd64 on most VPSes
+curl -fL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$ARCH -o cloudflared
 chmod +x cloudflared && sudo mv cloudflared /usr/local/bin/
 cloudflared tunnel login
 cloudflared tunnel create keystamp
 cloudflared tunnel route dns keystamp licenses.YOURDOMAIN.com
 ```
 
-Use `deploy/cloudflared-config.example.yml` as `~/.cloudflared/config.yml`, then
-`sudo cloudflared service install && sudo systemctl enable --now cloudflared`.
+Copy `deploy/cloudflared-config.example.yml` to `~/.cloudflared/config.yml` and fill in the tunnel ID
+(printed by `tunnel create`), your hostname and your home folder. Then:
+
+```bash
+sudo cloudflared --config "$HOME/.cloudflared/config.yml" service install   # sudo looks in /root without --config
+sudo systemctl enable --now cloudflared
+```
 
 ## 5. Point your app at it
 
@@ -116,9 +122,17 @@ server. Older builds stop unlocking sealed content.
 
 ### Optional: Windows integrity proof
 
-For a Windows `.exe`/`.dll` client that implements the heartbeat proof (see `docs/PROTOCOL.md`),
-run `npm run admin -- measure <your-build.exe> --product myapp` on every release you ship.
-Heartbeats from a client that reports a different `.text` hash then fail with `tampered`.
+Only for a Windows `.exe`/`.dll` whose own client code sends the heartbeat proof (see `docs/PROTOCOL.md`).
+**None of the Keystamp SDKs can send it**, so measuring an app built with them cuts off all its customers
+at their next heartbeat. That is why the command needs `--custom-client`. Run it on every release you ship:
+
+```bash
+npm run admin -- measure <your-build.exe> --custom-client --product myapp
+npm run admin -- measure --off --product myapp      # turn it off again, no restart needed
+```
+
+Heartbeats without a correct proof for that build then fail with `tampered`. If `KEYSTAMP_TEXT_HASH` (or the
+old `UNITY_TEXT_HASH`) is set for a single-app install, it overrides `--off`: unset it and restart the server.
 
 This is a speed bump, not proof. The client measures itself and reports the result, so a cracker
 who has a valid key and studies the client can make a modified build send the original hash. Use it
