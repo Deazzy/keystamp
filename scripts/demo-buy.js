@@ -26,7 +26,14 @@ const t = Math.floor(Date.now() / 1000);
 const sig = crypto.createHmac('sha256', 'whsec_demo_only_not_secret').update(`${t}.${raw}`).digest('hex');
 fetch(`http://localhost:${PORT}/v1/webhooks/stripe`, {
   method: 'POST', headers: { 'content-type': 'application/json', 'stripe-signature': `t=${t},v1=${sig}` }, body: raw,
-}).then((r) => r.json()).then((j) => {
+}).then(async (r) => {
+  if (!r.ok) {
+    console.error(`The purchase was refused (HTTP ${r.status}): ${await r.text()}`);
+    if (r.status === 404 || r.status === 402) console.error('Stripe purchases need the Keystamp Pro add-on and a Pro license.');
+    process.exitCode = 1;
+    return;
+  }
+  const j = await r.json();
   console.log('Webhook result:', j.result);
   console.log(`\nThe customer would land on:  http://localhost:${PORT}/portal/checkout?session_id=${id}`);
 }).catch((e) => console.error('Is the demo running? (npm run demo)', e.message));

@@ -10,7 +10,6 @@ security/.captured.json
 # TLS certificates / private keys (e.g. the Tailscale cert in security/) - never commit these
 *.pem
 *.key
-security/*.pem
 backups/
 tools/unity/
 demo-data/

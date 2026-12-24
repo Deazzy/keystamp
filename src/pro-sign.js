@@ -14,6 +14,7 @@ const PREFIX = 'KSPRO1';
 const DAY = 86_400;
 const YEAR = 365 * DAY;
 const WINDOW = 30 * DAY;
+const MAX_TIME = 253_402_300_799; // end of year 9999
 const BUYER_RE = /^[A-Za-z0-9_-]{4,64}$/;
 
 class SignError extends Error {}
@@ -105,10 +106,12 @@ function issue(key, { email, name = '', buyer, now, updatesUntil, updatesDays, d
   } else if (updatesDays != null) {
     if (!(Number(updatesDays) > 0)) throw new SignError('updatesDays must be a positive number of days');
     until = now + Math.round(Number(updatesDays) * DAY);
+    if (until > MAX_TIME) throw new SignError('updatesDays is too large');
   } else if (!lifetime) {
     const d = days == null ? 365 : Number(days);
     if (!(d > 0)) throw new SignError('days must be a positive number');
     expires = now + Math.round(d * DAY);
+    if (expires > MAX_TIME) throw new SignError('days is too large'); // Infinity would become null: a lifetime license
   }
   const payload = { v: 1, id: lid, buyer: by, name: nm, email: em, issued: now, expires, features: ['pro'] };
   // The add-on refuses versions released after updatesUntil (pro/lib/license.js). Without it,
