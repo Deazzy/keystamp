@@ -10,17 +10,40 @@ npm run admin -- mint --policy <name> [--product id] [--email e]
 npm run admin -- list | machines <key> | release <key> <hwid> | seats <key> <N> | features <key> a,b
 npm run admin -- ban <key> | unban <key> | reset-hwid <key> | delete <key> | logs
 npm run admin -- offline <key> <hwid> [--days N]          # signed offline license file
-npm run admin -- seal --text "..." | rotate-secret | measure <client.exe>
+npm run admin -- seal --text "..." | rotate-secret [--product id]
+npm run admin -- measure <client.exe> --custom-client | measure --off   # integrity proof, see below
+npm run admin -- release add <version> --file <path> [--publish] | release list
+npm run admin -- release publish|unpublish|delete <version> [--branch b]
+npm run admin -- webhook add <https-url> [--events a,b] | webhook list | webhook remove|test <id>
+npm run admin -- user add <name> [--role support] | user list | user remove|disable|enable|password <name>
+npm run admin -- apikey create <name> [--read] | apikey list | apikey revoke <id>
+npm run admin -- block add hwid|ip <value> [--note "..."] | block remove hwid|ip <value> | block list
+npm run admin -- genkeys [--force]   # legacy: --force replaces the default product's keys and breaks its builds
 npm run web      # web admin on 127.0.0.1:8788 (localhost only)
 ```
+
+Flags are `--name value` or `--name=value`. A flag the command doesn't have, a missing value or an extra
+argument is an error, and nothing is changed. Webhook events from a command are sent by the running server
+or web admin, usually within a minute; only `webhook test` sends at once.
+
+### Integrity proof (`measure`)
+
+`measure` makes the server refuse every heartbeat that lacks a correct integrity proof (`tampered`). **None of
+the Keystamp SDKs can send one**, so measuring an app built with them cuts off all its customers at their next
+heartbeat. Use it only if your own client code sends the proof (see `PROTOCOL.md`), and say so with `--custom-client`.
+
+To turn it off again, run `npm run admin -- measure --off --product <id>`. Heartbeats pass again at once, without
+a restart. If `KEYSTAMP_TEXT_HASH` (or the old `UNITY_TEXT_HASH`) is set for a single-app install, it overrides this:
+unset it and restart the server.
 
 ## HTTP admin API
 
 Off by default.
 
 Start the server with `KEYSTAMP_ADMIN_API=1` to let your own backend manage keys (for example,
-mint a key when a payment succeeds). Every call needs `Authorization: Bearer <admin token>`
-(from `keys/admin_token.txt`). Only enable it behind HTTPS.
+mint a key when a payment succeeds). Every call needs `Authorization: Bearer <token>`: the
+admin token (from `keys/admin_token.txt`) or a named key from `apikey create` (`--read` keys can only GET).
+Only enable it behind HTTPS.
 
 ```
 GET    /v1/admin/products
@@ -31,7 +54,11 @@ POST   /v1/admin/products/<id>/keys        {"policy":"pro","email":"a@example.co
 POST   /v1/admin/keys/<key>/offline        {"hwid":"...","days":30}   -> signed offline license file
 GET    /v1/admin/keys/<key>
 POST   /v1/admin/keys/<key>/ban | unban | reset-machines | extend {"days":30} | release {"hwid":"..."}
+POST   /v1/admin/keys/<key>/ips {"ips":3} | metadata {"metadata":{"tier":"gold"}}
 DELETE /v1/admin/keys/<key>
+GET    /v1/admin/blocklist
+POST   /v1/admin/blocklist                 {"kind":"hwid","value":"...","note":"..."}   (kind: hwid or ip)
+DELETE /v1/admin/blocklist/<kind>/<value>
 ```
 
 `extend` answers 409 for a key that never expires: adding days would give it an end date.
@@ -43,6 +70,11 @@ src/config.js        settings (KEYSTAMP_* environment variables)
 src/db.js            SQLite: products, keys, machines (seats), sessions, logs
 src/crypto.js        per-product Ed25519 signing, sealed blobs, C header output
 src/server.js        HTTP API: /v1/products/<id>/..., legacy /api/..., /v1/admin/...
+src/licensing.js     the license rules (valid, expired, seats), without touching the database
+src/admin-ops.js     key actions shared by the panel, the CLI and the HTTP admin API
+src/team.js          extra panel logins, roles and API keys
+src/webhooks.js      outgoing webhooks: queue, signing, retries
+src/releases.js      release files, update checks, downloads
 src/admin-token.js   the admin token for the HTTP admin API (and first-time web admin setup)
 src/webadmin-auth.js web admin sign-in: scrypt password, sessions, CSRF, lockout, TOTP 2FA
 src/offline.js       signed offline license files

@@ -15,6 +15,7 @@ const KEEP_DAYS = 30;
 const TIMEOUT_MS = 10_000; // idle limit; a send is also cut off after DEADLINE_MS in total
 const DEADLINE_MS = 30_000;
 const LEASE_SEC = 300;     // well past DEADLINE_MS, so a slow send is never picked up twice
+const WORKERS = 10;        // sends at once per process
 
 const sql = (s) => db.open().prepare(s);
 const now = () => Math.floor(Date.now() / 1000);
@@ -91,9 +92,13 @@ const setSender = (fn) => { sender = fn || httpsSend; }; // tests only
 const wanted = (w, event) => w.events === '*' || JSON.parse(w.events).includes(event);
 
 function queue(w, payload, t) {
-  sql(`INSERT INTO webhook_deliveries (webhook, event, payload, attempts, next_at, status, created) VALUES (?,?,?,0,?,'pending',?)`)
-    .run(w.id, payload.type, JSON.stringify(payload), t, t);
+  return sql(`INSERT INTO webhook_deliveries (webhook, event, payload, attempts, next_at, status, created) VALUES (?,?,?,0,?,'pending',?)`)
+    .run(w.id, payload.type, JSON.stringify(payload), t, t).lastInsertRowid;
 }
+
+// The CLI only queues: a slow endpoint must not hold up a command, and the server and panel timers send.
+let autoSend = true;
+const queueOnly = () => { autoSend = false; };
 
 // Records the event for every enabled webhook that subscribed to it. Database only.
 function emit(event, data = {}) {
@@ -102,7 +107,7 @@ function emit(event, data = {}) {
   if (!hooks.length) return;
   const payload = { id: 'evt_' + crypto.randomBytes(12).toString('hex'), type: event, created: t, data };
   for (const w of hooks) queue(w, payload, t);
-  setImmediate(() => deliverDue().catch(() => {})); // after the caller's transaction has committed
+  if (autoSend) setImmediate(() => deliverDue().catch(() => {})); // after the caller's transaction has committed
 }
 
 // Takes a delivery for this process only: next_at moves out as a lease, so a second process
@@ -121,17 +126,51 @@ function settle(row, res) {
     .run(status, res.code ?? null, ok ? null : String(res.error || `HTTP ${res.code}`).slice(0, 200), next == null ? t : t + next, status === 'pending' ? null : t, row.id);
 }
 
+const DUE = `SELECT d.*, w.url, w.secret FROM webhook_deliveries d JOIN webhooks w ON w.id = d.webhook
+             WHERE d.status = 'pending' AND d.next_at <= ? AND w.enabled = 1`;
+
+async function send(row) {
+  let res;
+  try { res = await sender(row.url, row.secret, row.event, row.payload); } catch (e) { res = { error: e.message }; }
+  settle(row, res);
+}
+
+const sending = new Map(); // webhook id -> sends in progress
+// Claims the next due delivery, or null. The webhook with the fewest sends in progress goes first,
+// so one dead endpoint with a long queue can't keep the others waiting.
+function take() {
+  const busy = (w) => sending.get(w.id) || 0;
+  for (const w of sql('SELECT id FROM webhooks WHERE enabled = 1').all().sort((a, b) => busy(a) - busy(b))) {
+    for (let row, t; (row = sql(`${DUE} AND d.webhook = ? ORDER BY d.next_at, d.id LIMIT 1`).get(t = now(), w.id));) if (claim(row.id, t)) return row;
+  }
+  return null;
+}
+
+async function work(row) {
+  for (; row; row = take()) {
+    sending.set(row.webhook, (sending.get(row.webhook) || 0) + 1);
+    try { await send(row); } finally {
+      const left = sending.get(row.webhook) - 1;
+      if (left) sending.set(row.webhook, left); else sending.delete(row.webhook);
+    }
+  }
+}
+
+// Sends everything that is due, at most WORKERS at a time. A call during a run joins that run.
+const workers = new Set();
 async function deliverDue() {
-  const t = now();
-  const due = sql(`SELECT d.*, w.url, w.secret FROM webhook_deliveries d JOIN webhooks w ON w.id = d.webhook
-                   WHERE d.status = 'pending' AND d.next_at <= ? AND w.enabled = 1 ORDER BY d.id LIMIT 50`).all(t);
-  await Promise.all(due.map(async (row) => {
-    if (!claim(row.id, t)) return;
-    let res;
-    try { res = await sender(row.url, row.secret, row.event, row.payload); } catch (e) { res = { error: e.message }; }
-    settle(row, res);
-  }));
-  return due.length;
+  for (let row; workers.size < WORKERS && (row = take());) {
+    // A database error stops one worker; its delivery comes back when the lease ends.
+    const w = work(row).catch(() => {}).finally(() => workers.delete(w));
+    workers.add(w);
+  }
+  await Promise.all(workers);
+}
+
+// Sends one delivery now and waits for the answer (`webhook test` on the command line).
+async function deliverOne(id) {
+  const t = now(), row = sql(`${DUE} AND d.id = ?`).get(t, id);
+  if (row && claim(row.id, t)) await send(row);
 }
 
 function prune() {
@@ -176,11 +215,13 @@ function setEnabled(id, on, via = 'unknown') {
   db.log('admin_webhook_toggle', { detail: `via=${via} ${id} enabled=${on ? 1 : 0}` });
 }
 
-// Queues a webhook.test delivery for this one webhook, whatever it subscribed to.
+// Queues a webhook.test delivery for this one webhook, whatever it subscribed to. Returns the delivery id.
 function test(id) {
   const w = need(id), t = now();
-  queue(w, { id: 'evt_' + crypto.randomBytes(12).toString('hex'), type: 'webhook.test', created: t, data: { message: 'Test event from Keystamp' } }, t);
-  setImmediate(() => deliverDue().catch(() => {}));
+  if (!w.enabled) throw new Error('this webhook is off - turn it on to test it');
+  const delivery = queue(w, { id: 'evt_' + crypto.randomBytes(12).toString('hex'), type: 'webhook.test', created: t, data: { message: 'Test event from Keystamp' } }, t);
+  if (autoSend) setImmediate(() => deliverDue().catch(() => {}));
+  return delivery;
 }
 
 function deliveries(id = null, limit = 50) {
@@ -189,4 +230,4 @@ function deliveries(id = null, limit = 50) {
   return rows.map(({ payload, ...r }) => r);
 }
 
-module.exports = { EVENTS, emit, deliverDue, prune, add, list, remove, setEnabled, reveal, test, deliveries, checkUrl, isPrivateIp, sign, httpsSend, setSender, claim, BACKOFF };
+module.exports = { EVENTS, emit, queueOnly, deliverDue, deliverOne, prune, add, list, remove, setEnabled, reveal, test, deliveries, checkUrl, isPrivateIp, sign, httpsSend, setSender, claim, BACKOFF };
