@@ -718,13 +718,14 @@ class Keystamp extends require('node:events').EventEmitter {
         this.license = this._inUse = null;
         return this.emit('revoked', e);
       }
-      // Can't reach the server: keep running while the offline grace lasts.
-      try {
-        const cached = this._fromCache(cur.key);
-        if (!cur.offline) { this.license = cached; event = ['offline', cached]; }
-      } catch (ge) {
-        // With no cache to fall back on (grace 0, unwritable folder), a brief outage is still tolerated.
-        if (cur.offline || this._cached || ++this._missed > MAX_MISSED) {
+      // Can't reach the server: keep running while the offline grace lasts. If the current license
+      // isn't on disk (grace 0, unwritable folder, terms that just changed), first ride out a brief
+      // outage on what the server said last.
+      if (cur.offline || this._cached || ++this._missed > MAX_MISSED) {
+        try {
+          const cached = this._fromCache(cur.key);
+          if (!cur.offline) { this.license = cached; event = ['offline', cached]; }
+        } catch (ge) {
           this.license = this._inUse = null;
           return this.emit('revoked', ge);
         }

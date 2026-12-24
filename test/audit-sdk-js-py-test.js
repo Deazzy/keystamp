@@ -148,6 +148,37 @@ async function main() {
     check('... and if that login fails, one lost beat does not end the session', !b.ended.length && b.ks.license && b.ks.license.has('export'));
   }
 
+  { // changed while running, and the login that would save it can't get through
+    const { ks, net } = app(), key = mint();
+    await ks.activate(key);
+    db.setFeatures(key, ['export', 'sync']);
+    ks.client.activate = async () => { throw new LicenseError('offline'); };
+    await ks._tick(ks._gen);
+    delete ks.client.activate;
+    net.down = true;
+    for (let i = 0; i < 3; i++) await ks._tick(ks._gen);
+    check('a brief outage does not bring the old features back', ks.license.has('sync') && !ks.license.offline);
+    await ks._tick(ks._gen);
+    check('a longer one falls back to the approval on disk', ks.license.offline && !ks.license.has('sync'));
+    net.down = false; await ks._tick(ks._gen);
+    net.calls.length = 0; await ks._tick(ks._gen);
+    check('back online the new features are saved, and beats are single requests again', ks.license.has('sync')
+      && JSON.parse(ks._load().envelope.data).features.includes('sync') && net.calls.join() === 'heartbeat');
+
+    db.setFeatures(key, []);
+    ks.client.activate = async () => { throw new LicenseError('banned'); };
+    let ended = null; ks.on('revoked', (e) => { ended = e.reason; });
+    await ks._tick(ks._gen); ks.stop();
+    check('a refusal of that login ends the session', ended === 'banned' && !ks.license && !ks._load().envelope);
+
+    db.createPolicy('sdkapp', { name: 'first', kind: 'subscription', days: 30, maxMachines: 1, expiryStart: 'first_use' });
+    const f = app();
+    await f.ks.activate(mint('first'));
+    f.net.calls.length = 0;
+    await f.ks._tick(f.ks._gen); await f.ks._tick(f.ks._gen); f.ks.stop();
+    check('a key whose clock starts at first use causes no extra logins', f.ks.license.expires && f.net.calls.join() === 'heartbeat,heartbeat');
+  }
+
   { // bad_session
     const { ks, net } = app(), key = mint();
     await ks.activate(key);
