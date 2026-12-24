@@ -38,7 +38,7 @@ const ACTIONS = {
   ban:          { event: 'admin_ban',        run: (k) => db.setBanned(k, true, 'admin') },
   unban:        { event: 'admin_unban',      run: (k) => db.setBanned(k, false) },
   'reset-hwid': { event: 'admin_reset_hwid', run: (k) => db.resetHwid(k) },
-  release:      { event: 'admin_release',    run: (k, a) => db.releaseMachine(k, requireArg(a, 'hwid')), hwid: (a) => String(a.hwid) },
+  release:      { event: 'admin_release',    run: (k, a) => { if (!db.releaseMachine(k, requireArg(a, 'hwid'))) throw new AdminError(404, 'that machine is not on this key'); }, hwid: (a) => String(a.hwid) },
   extend:       { event: 'admin_extend',     run: (k, a) => { const d = nonZeroDays(a.days); refuseLifetime(k); return db.extendExpiry(k, d); }, detail: (a) => `${Number(a.days) > 0 ? '+' : ''}${Number(a.days)}d` },
   lifetime:     { event: 'admin_lifetime',   run: (k) => db.makeLifetime(k) },
   plan:         { event: 'admin_plan',       run: (k, a) => db.setPlan(k, a.plan || 'default'), detail: (a) => `plan=${a.plan || 'default'}` },

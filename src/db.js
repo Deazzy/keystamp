@@ -16,8 +16,16 @@ function open() {
   fs.mkdirSync(path.dirname(cfg.dbPath), { recursive: true, mode: 0o700 });
   precreatePrivate(cfg.dbPath);
   db = new Database(cfg.dbPath);
-  db.pragma('journal_mode = WAL');
-  migrate();
+  // The first start after an upgrade may build indexes over a big log. The server and the panel often
+  // start together: the second one waits for that instead of giving up after the usual 5 seconds.
+  db.pragma('busy_timeout = 600000');
+  // Switching a file to WAL ignores that wait: it fails at once while the other process does the same.
+  for (let tries = 100; ; tries--) {
+    try { db.pragma('journal_mode = WAL'); break; } catch (e) { if (e.code !== 'SQLITE_BUSY' || !tries) throw e; }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); // sleep 100 ms
+  }
+  db.transaction(migrate).immediate(); // one at a time, so both can't adopt the same old install
+  db.pragma('busy_timeout = 5000');
   lockDown(cfg.dbPath);
   return db;
 }
@@ -191,7 +199,13 @@ function migrate() {
     CREATE INDEX IF NOT EXISTS idx_keys_order ON keys(order_ref);
     CREATE INDEX IF NOT EXISTS idx_keys_payment ON keys(payment_ref);
   `);
-  db.exec('CREATE INDEX IF NOT EXISTS idx_keys_product ON keys(product)');
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_keys_product ON keys(product);
+    CREATE INDEX IF NOT EXISTS idx_trials_key ON trials(key);
+    -- The overview asks "these events since then" every few seconds; the IP sweep runs every minute.
+    CREATE INDEX IF NOT EXISTS idx_logs_event_ts ON logs(event, ts);
+    CREATE INDEX IF NOT EXISTS idx_logs_with_ip ON logs(ts) WHERE ip IS NOT NULL;
+  `);
   // Self-service seat releases, for the monthly limit. They used to be counted from the logs,
   // which meant clearing old logs would quietly reset everyone's limit.
   db.exec(`
@@ -270,8 +284,7 @@ function migrate() {
 function addColumnIfMissing(table, col, decl) {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all();
   if (cols.some((c) => c.name === col)) return;
-  // The server and the panel often start together after an upgrade: the other one may have just added it.
-  try { db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${decl}`); } catch (e) { if (!/duplicate column name/.test(e.message)) throw e; }
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${decl}`);
 }
 
 // Upgrading a single-app install (from before products existed): its keys already live in keys/ and its
@@ -615,8 +628,10 @@ function heartbeatNow(product, key, hwid, ip) {
 }
 
 // Remember the latest offline file issued to a machine, so its seat stays taken until it runs out.
+// A machine that never connected is added (last_seen NULL = not running). offline.js checks for a free seat first.
 function noteOfflineIssue(key, hwid, validUntil) {
-  q('UPDATE machines SET offline_until = MAX(COALESCE(offline_until, 0), ?) WHERE key = ? AND hwid = ?').run(validUntil, key, hwid);
+  q(`INSERT INTO machines (key, hwid, first_seen, offline_until) VALUES (?,?,?,?)
+     ON CONFLICT(key, hwid) DO UPDATE SET offline_until = MAX(COALESCE(offline_until, 0), excluded.offline_until)`).run(key, hwid, now(), validUntil);
 }
 
 // The app is closing (or the user moves it to another PC): give the seat back.
@@ -945,7 +960,8 @@ function setRuntime(name, value) {
   const spec = runtimeSpec(name);
   if (!spec) throw new Error('unknown setting: ' + name);
   if (spec.type === 'int') {
-    const n = Number(value);
+    // Number() reads '', null, [] and false as 0, which here means "no limit".
+    const n = typeof value === 'number' || (typeof value === 'string' && value.trim()) ? Number(value) : Number.NaN;
     if (!Number.isInteger(n) || n < spec.min || n > spec.max) throw new Error(`${name} must be a whole number from ${spec.min} to ${spec.max}`);
     setSetting('rt:' + name, n);
     return n;
@@ -1008,7 +1024,16 @@ function renameProduct(id, name) {
 }
 
 // A consistent copy of the whole database, safe to take while the servers are running.
-function backupTo(file) { return open().backup(file); }
+// A write by the other process makes SQLite start the copy over, so after one restart the rest is
+// copied in a single step: that blocks this process for longer, but it always finishes.
+function backupTo(file) {
+  let left = Infinity;
+  return open().backup(file, { progress({ remainingPages }) {
+    const restarted = remainingPages >= left;
+    left = restarted ? 0 : remainingPages; // 0: once restarted, stay with the single step
+    return restarted ? 2 ** 31 - 1 : 5000;
+  } });
+}
 
 function getSetting(k, def = null) {
   const r = q('SELECT v FROM settings WHERE k = ?').get(k);
@@ -1030,7 +1055,8 @@ function isLockedDown(product = null) {
 // ---- reporting (for the web admin: who's logging in) ----------------------
 
 // Keys seen (login or heartbeat) within the last `sec` seconds, with their last-seen time.
-function onlineKeys(sec = 300) {
+// By default 5 minutes, or longer when clients check in less often than that.
+function onlineKeys(sec = Math.max(300, cfg.hbIntervalSec + 120)) {
   return q(
     `SELECT key, MAX(ts) last, COUNT(*) beats FROM logs
      WHERE event IN ('heartbeat_ok','license_ok') AND ts >= ? AND key IS NOT NULL
@@ -1050,7 +1076,8 @@ function keyStats(key) {
   const hwids = q("SELECT DISTINCT hwid FROM logs WHERE key=? AND hwid IS NOT NULL AND hwid<>''").all(key).map((r) => r.hwid);
   const ips = q("SELECT DISTINCT ip FROM logs WHERE key=? AND ip IS NOT NULL AND ip<>''").all(key).map((r) => r.ip);
   const first = q('SELECT MIN(ts) t FROM logs WHERE key=?').get(key).t;
-  const lastHb = q("SELECT MAX(ts) t FROM logs WHERE key=? AND event='heartbeat_ok'").get(key).t;
+  // +event: without it SQLite walks every key's heartbeats, newest first, until it meets this key.
+  const lastHb = q("SELECT MAX(ts) t FROM logs WHERE key=? AND +event='heartbeat_ok'").get(key).t;
   const events = q('SELECT ts,event,hwid,ip,detail FROM logs WHERE key=? ORDER BY id DESC LIMIT 80').all(key);
   return { key: row.key, product: row.product, plan: row.plan, banned: !!row.banned, hwid_locked: !!row.hwid_locked,
            bound_hwid: machines[0]?.hwid || null, max_machines: seatLimit(row), machines,
@@ -1095,7 +1122,7 @@ module.exports = {
   getProduct, listProducts, defaultProduct, setDefaultProduct, createProduct, productEpoch, bumpEpoch, setProductLocked,
   createSession, consumeSession, sweepSessions, forgetOldIps,
   getKey, seatLimit, machinesOf, setMaxIps, setMetadata, metaOf, parseMetadata, purgeExpiredKeys,
-  blockAdd, blockRemove, listBlocks, blocked, ipKey, startKeyClock, evaluateKey, heartbeatCheck, deactivate, activeWindowSec,
+  blockAdd, blockRemove, listBlocks, blocked, ipKey, startKeyClock, dropTimedOut, evaluateKey, heartbeatCheck, deactivate, activeWindowSec,
   count, expiryAt, MAX_EXPIRY, createPolicy, getPolicy, listPolicies, deletePolicy, keyKind, keyStatus, parseFeatures, setFeatures, setMaxConcurrent,
   usersPerDay, startTrial, findKeyBy, setBilling, setExpires, firstTimeEvent, forgetEvent, rememberPeriodEnd, periodEndOf,
   mintKey, setBanned, moneyBan, transaction, resetHwid, releaseMachine, setMaxMachines, deleteKey, listKeys, recentLogs, log,
