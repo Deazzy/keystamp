@@ -98,7 +98,7 @@
   "common.all": "Todas",
   "common.block": "Bloquear",
   "common.cancel": "Cancelar",
-  "common.clear": "Borrar",
+  "common.clear": "Quitar selección",
   "common.close": "Cerrar",
   "common.confirm": "Confirmar",
   "common.continue": "Continuar",
