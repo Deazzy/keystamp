@@ -4,6 +4,8 @@
 // 2. Add LicenseGate to a GameObject in your first scene and fill in the three fields
 //    (`npm run snippet -- --lang unity` prints this file with them filled in).
 // 3. Hook up `keyInput`, `statusText` and `lockedPanel` to your own UI, or replace the UI calls.
+//    Put that UI under the same top-level GameObject: it stays alive when you load other scenes, so
+//    a license that ends later can still show its message.
 //
 // Events from the SDK arrive on Unity's main thread, so it's safe to touch the UI in them.
 using System.Threading.Tasks;
@@ -25,7 +27,15 @@ public class LicenseGate : MonoBehaviour
 
     public static License Current { get; private set; } // read this from the rest of your game
 
+    static LicenseGate instance;
     KeystampClient ks;
+
+    void Awake()
+    {
+        if (instance != null) { Destroy(gameObject); return; } // back in the first scene: keep the running one
+        instance = this;
+        DontDestroyOnLoad(gameObject);
+    }
 
     async void Start()
     {
@@ -33,6 +43,12 @@ public class LicenseGate : MonoBehaviour
         {
             Server = server, Product = product, PublicKey = publicKey,
             AppName = Application.productName,
+#if ENABLE_IL2CPP
+            // IL2CPP can't read the computer's own id. Without this the id is a random one in the cache
+            // folder, and copying that folder would share the license. If you already shipped an IL2CPP
+            // build without this line, adding it makes each computer take a new seat.
+            MachineId = SystemInfo.deviceUniqueIdentifier,
+#endif
         });
         ks.Revoked += e => Lock(e.UserMessage);         // banned, expired, offline too long
         ks.Changed += lic => Current = lic;              // upgrade/downgrade while playing
@@ -66,5 +82,9 @@ public class LicenseGate : MonoBehaviour
         statusText.text = message;
     }
 
-    async void OnApplicationQuit() { if (ks != null) await ks.CloseAsync(); } // frees a floating seat
+    // Frees a floating seat. Unity doesn't wait for async code here, so wait for it, but not for long.
+    void OnApplicationQuit()
+    {
+        try { ks?.CloseAsync().Wait(2000); } catch (System.AggregateException) { }
+    }
 }

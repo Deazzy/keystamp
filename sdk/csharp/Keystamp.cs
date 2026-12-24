@@ -39,7 +39,8 @@ namespace Keystamp
         /// <summary>A sentence you can show your customer as-is.</summary>
         public string UserMessage => Messages.Explain(Reason);
         /// <summary>True when the server definitely said no (not just "couldn't reach it").</summary>
-        public bool IsRefusal => Reason != "offline" && Reason != "bad_response" && Reason != "rate_limited";
+        // bad_session is about one login attempt (a request delivered late or twice), not about the key.
+        public bool IsRefusal => Reason != "offline" && Reason != "bad_response" && Reason != "rate_limited" && Reason != "bad_session";
 
         public LicenseException(string reason, string detail = null) : base(detail ?? Messages.Explain(reason)) { Reason = reason; }
     }
@@ -70,6 +71,9 @@ namespace Keystamp
             ["bad_file"] = "That isn't a valid license file for this app.",
             ["ip_limit"] = "This key is being used from too many places.",
             ["blocked"] = "This computer or network has been blocked.",
+            ["bad_session"] = "The sign-in to the license server didn't complete. Please try again.",
+            ["bad_request"] = "The license server couldn't read the app's request. Please update the app or contact support.",
+            ["tampered"] = "This copy of the app seems to have been changed. Reinstall it from the official source.",
         };
         public static string Explain(string reason) =>
             reason != null && M.TryGetValue(reason, out var m) ? m : $"The license check failed ({reason}). Please try again or contact support.";
@@ -126,8 +130,9 @@ namespace Keystamp
         readonly string _base;
         readonly byte[] _pub;
         /// <summary>
-        /// Sends a JSON POST and returns (HTTP status, body). Replace it to use your engine's own HTTP
-        /// stack (for example UnityWebRequest). Throw any exception for "couldn't reach the server".
+        /// Sends a JSON POST and returns (HTTP status, body). Replace it to use your own HTTP stack.
+        /// Throw any exception for "couldn't reach the server". It is called from background threads,
+        /// so in Unity it can't use UnityWebRequest, which only works on the main thread.
         /// </summary>
         public Func<string, string, Task<(int status, string body)>> Transport { get; set; }
         // Real replies are a few KB; anything over 1 MiB is refused instead of read into memory.
@@ -203,6 +208,13 @@ namespace Keystamp
         /// <summary>Full login: init (one-time challenge) then license. Throws LicenseException if refused.</summary>
         public async Task<License> ActivateAsync(string key, string machineId)
         {
+            try { return await LoginAsync(key, machineId).ConfigureAwait(false); }
+            catch (LicenseException e) when (e.Reason == "bad_session") { } // that login was lost, not the key: one fresh try
+            return await LoginAsync(key, machineId).ConfigureAwait(false);
+        }
+
+        async Task<License> LoginAsync(string key, string machineId)
+        {
             var nonce = Nonce(32);
             var init = await Call("/init", new Dictionary<string, string> { ["nonce"] = nonce }, "init").ConfigureAwait(false);
             if (Json.Str(init, "nonce") != nonce) throw new LicenseException("replay", "init reply does not carry our nonce");
@@ -221,12 +233,13 @@ namespace Keystamp
             return l;
         }
 
-        /// <summary>Short fingerprint of a license key, as the server puts it in signed heartbeat replies.</summary>
+        /// <summary>Short fingerprint of a license key, as the server puts it in signed heartbeat replies.
+        /// The server trims the key first.</summary>
         internal static string KeyId(string key)
         {
             using (var sha = SHA256.Create())
             {
-                var h = sha.ComputeHash(Encoding.UTF8.GetBytes(key ?? ""));
+                var h = sha.ComputeHash(Encoding.UTF8.GetBytes((key ?? "").Trim()));
                 var sb = new StringBuilder(32);
                 for (int i = 0; i < 16; i++) sb.Append(h[i].ToString("x2"));
                 return sb.ToString();
@@ -269,7 +282,8 @@ namespace Keystamp
         public double OfflineGraceDays = 7;
         /// <summary>Defaults to the per-user app data folder for AppName.</summary>
         public string CacheDir;
-        /// <summary>Defaults to <see cref="Machine.Id"/>. In Unity you may pass SystemInfo.deviceUniqueIdentifier.</summary>
+        /// <summary>Defaults to <see cref="Machine.Id"/>. Unity's IL2CPP can't read the
+        /// computer's own id, so pass SystemInfo.deviceUniqueIdentifier there (see LicenseGate.cs).</summary>
         public string MachineId;
         /// <summary>Re-check in the background every heartbeat interval.</summary>
         public bool Heartbeat = true;
@@ -301,6 +315,16 @@ namespace Keystamp
         readonly object _lock = new object();
         int _gen;
         const long Day = 86400;
+        const int MaxMissed = 3; // lost beats in a row a running session survives when it has no offline cache
+
+        // One activate, check, trial or full re-check waiting on the server. Guarded by _lock, like all below.
+        sealed class Login { public string Key; public bool Dropped, SignedOut; }
+        readonly List<Login> _pending = new List<Login>(); // oldest first
+        string _inUse;   // the key whose seat this app is using
+        long _lastFull;  // when the last full login succeeded
+        bool _cached;    // that login's reply is on disk and still describes the license
+        string _reLogin; // the heartbeat values that last caused a full login
+        int _missed;
 
         public KeystampClient(Options o)
         {
@@ -316,15 +340,14 @@ namespace Keystamp
         /// <summary>The key saved by the last successful activation, or null.</summary>
         public string SavedKey => Load().key;
 
-        /// <summary>Check a key online and remember it (first run, or the user typed a new key).</summary>
+        /// <summary>Check a key online and remember it (first run, or the user typed a new key). If Stop,
+        /// CloseAsync or DeactivateAsync is called while it waits, it throws not_activated.</summary>
         public async Task<License> ActivateAsync(string key)
         {
             key = (key ?? "").Trim();
             if (key.Length == 0) throw new LicenseException("no_key");
-            License lic;
-            try { lic = await Client.ActivateAsync(key, MachineId).ConfigureAwait(false); }
-            catch (LicenseException e) when (e.IsRefusal && SavedKey == key) { Save(key, null, null); throw; }
-            return Use(lic, true);
+            var l = Begin(key);
+            try { return await LoginAsync(l, false).ConfigureAwait(false); } finally { End(l); }
         }
 
         /// <summary>Re-check the saved key. Offline, the signed cache is accepted for OfflineGraceDays.</summary>
@@ -332,44 +355,155 @@ namespace Keystamp
         {
             var key = SavedKey;
             if (string.IsNullOrEmpty(key)) throw new LicenseException("no_key");
-            try { return await ActivateAsync(key).ConfigureAwait(false); }
-            catch (LicenseException e) when (!e.IsRefusal) { return Use(FromCache(key), false); }
+            var l = Begin(key);
+            try { return await LoginAsync(l, true).ConfigureAwait(false); } finally { End(l); }
         }
 
         /// <summary>Start (or resume) this machine's free trial and activate it.</summary>
-        public async Task<License> StartTrialAsync() =>
-            await ActivateAsync(await Client.StartTrialAsync(MachineId).ConfigureAwait(false)).ConfigureAwait(false);
+        public async Task<License> StartTrialAsync()
+        {
+            var l = Begin(null);
+            try
+            {
+                var key = await Client.StartTrialAsync(MachineId).ConfigureAwait(false);
+                lock (_lock)
+                {
+                    l.Key = key;
+                    if (l.Dropped) throw new LicenseException("not_activated");
+                }
+                return await LoginAsync(l, false).ConfigureAwait(false);
+            }
+            finally { End(l); }
+        }
 
-        /// <summary>Sign out: give this machine's seat back and forget the key.</summary>
+        /// <summary>Sign out: give this machine's seat back and forget the key. If the seat could not be
+        /// handed back (no connection, release_limit, offline_active) this throws and the key stays saved,
+        /// so calling it again later can still free the seat. The license ends either way.</summary>
         public async Task DeactivateAsync()
         {
             var key = SavedKey;
-            Stop();
-            try { if (!string.IsNullOrEmpty(key)) await Client.DeactivateAsync(key, MachineId).ConfigureAwait(false); }
-            finally { lock (_lock) { Save(null, null, null); License = null; } }
+            lock (_lock)
+            {
+                foreach (var l in _pending) l.SignedOut = true;
+                Stop();
+                _inUse = null;
+            }
+            bool forget = false;
+            try
+            {
+                if (!string.IsNullOrEmpty(key)) await Client.DeactivateAsync(key, MachineId).ConfigureAwait(false);
+                forget = true;
+            }
+            catch (LicenseException e)
+            {
+                // After these the server still counts this machine, so the key must be kept.
+                forget = e.IsRefusal && e.Reason != "release_limit" && e.Reason != "offline_active" && e.Reason != "bad_signature" && e.Reason != "replay";
+                throw;
+            }
+            finally
+            {
+                lock (_lock)
+                {
+                    if (_inUse == null) // else a new activation finished while we waited: leave it alone
+                    {
+                        if (forget) Save(null, null, null);
+                        License = null;
+                    }
+                }
+            }
         }
 
         /// <summary>Call on exit. Floating licenses give their "running now" slot back.</summary>
         public async Task CloseAsync()
         {
-            Stop();
-            var lic = License;
+            License lic;
+            lock (_lock) { Stop(); _inUse = null; lic = License; }
             if (lic != null && lic.Concurrent > 0 && !lic.Offline)
                 try { await Client.DeactivateAsync(lic.Key, MachineId).ConfigureAwait(false); } catch (LicenseException) { }
         }
 
-        public void Stop() { lock (_lock) { _gen++; _timer?.Dispose(); _timer = null; } }
-        public void Dispose() => Stop();
-
-        // ---- internals -------------------------------------------------------------------------
-        License Use(License lic, bool store)
+        /// <summary>Stop the background re-checks. An activation or check still waiting on the server
+        /// throws not_activated instead of saving its result.</summary>
+        public void Stop()
         {
             lock (_lock)
             {
-                if (store) Save(lic.Key, lic.EnvData, lic.EnvSig);
-                License = lic;
-                if (_o.Heartbeat) Schedule();
+                foreach (var l in _pending) l.Dropped = true;
+                CancelTimer();
             }
+        }
+        public void Dispose() => Stop();
+
+        // ---- internals -------------------------------------------------------------------------
+        void CancelTimer() { lock (_lock) { _gen++; _timer?.Dispose(); _timer = null; } }
+
+        Login Begin(string key)
+        {
+            var l = new Login { Key = key };
+            lock (_lock) _pending.Add(l);
+            return l;
+        }
+
+        void End(Login l) { lock (_lock) _pending.Remove(l); }
+
+        async Task<License> LoginAsync(Login l, bool offlineOk)
+        {
+            License lic;
+            try { lic = await Client.ActivateAsync(l.Key, MachineId).ConfigureAwait(false); }
+            catch (LicenseException e)
+            {
+                lock (_lock)
+                {
+                    if (e.IsRefusal)
+                    {
+                        if (SavedKey == l.Key) Save(l.Key, null, null); // no offline grace for a refused key
+                        throw;
+                    }
+                    if (l.Dropped) throw new LicenseException("not_activated");
+                    if (!offlineOk) throw;
+                    return Use(FromCache(l.Key));
+                }
+            }
+            if (!await Finish(l, lic, () => { SaveLogin(lic); Use(lic); }).ConfigureAwait(false)) throw new LicenseException("not_activated");
+            return lic;
+        }
+
+        // Ends a successful login: calls `then` with the lock held, or returns false if the login was
+        // dropped while it waited. A dropped login's seat is given back when nothing here uses it: always
+        // after a sign-out, otherwise only a floating slot (releasing a node-locked seat counts against
+        // the customer's limited moves).
+        async Task<bool> Finish(Login l, License lic, Action then)
+        {
+            lock (_lock)
+            {
+                foreach (var p in _pending)
+                {
+                    if (p == l || l.Dropped) break;
+                    if (p.Key != l.Key) p.Dropped = true; // an older login for another key lost the race
+                }
+                _pending.Remove(l);
+                if (!l.Dropped) { then(); return true; }
+                if (_inUse == l.Key || _pending.Any(p => !p.Dropped && p.Key == l.Key)) return false;
+                if (!l.SignedOut && lic.Concurrent <= 0) return false;
+            }
+            try { await Client.DeactivateAsync(l.Key, MachineId).ConfigureAwait(false); } catch (LicenseException) { }
+            return false;
+        }
+
+        void SaveLogin(License lic)
+        {
+            _lastFull = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            _cached = Save(lic.Key, lic.EnvData, lic.EnvSig) && _graceSec > 0;
+        }
+
+        // Needs the lock held.
+        License Use(License lic)
+        {
+            License = lic;
+            _inUse = lic.Key;
+            _missed = 0;
+            _reLogin = null;
+            if (_o.Heartbeat) Schedule();
             return lic;
         }
 
@@ -377,7 +511,7 @@ namespace Keystamp
         {
             lock (_lock)
             {
-                Stop();
+                CancelTimer();
                 var lic = License;
                 if (lic == null) return;
                 var sec = lic.Offline ? Math.Min(lic.HeartbeatSec, 60) : lic.HeartbeatSec;
@@ -394,31 +528,32 @@ namespace Keystamp
             catch (Exception) { lock (_lock) { if (gen == _gen) Schedule(); } }
         }
 
-        // Age of the cached signed reply. The cache file is the user's to edit, so anything odd
-        // counts as "no usable cache", which makes the next check a full online one.
-        long CachedTs()
-        {
-            try
-            {
-                var c = Load();
-                return c.data != null && Json.Parse(c.data) is Dictionary<string, object> cd ? Json.Long(cd, "ts") : 0;
-            }
-            catch (Exception) { return 0; }
-        }
+        // What a renewal, upgrade or downgrade changes.
+        static string SignedValues(License l) =>
+            (l.Expires?.ToUnixTimeSeconds() ?? 0) + "\n" + l.Plan + "\n" + l.Kind + "\n" + string.Join("\n", l.Features);
 
         void Raise(Action a) { if (_ctx != null) _ctx.Post(_ => a(), null); else a(); }
 
         async Task Tick(int gen)
         {
             License cur;
-            lock (_lock) { cur = License; if (cur == null || gen != _gen) return; }
-            bool full = cur.Offline || DateTimeOffset.UtcNow.ToUnixTimeSeconds() - CachedTs() > Day;
+            bool full;
+            string reLogin;
+            lock (_lock)
+            {
+                cur = License;
+                if (cur == null || gen != _gen) return;
+                // Offline start, or the last full login is a day old: do one, so the cache stays fresh.
+                long age = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - _lastFull;
+                full = cur.Offline || age > Day || age < -Day;
+                reLogin = _reLogin;
+            }
             LicenseException fail = null;
             License next = null;
+            bool loginMissed = false;
             try
             {
-                if (full) next = await Client.ActivateAsync(cur.Key, MachineId).ConfigureAwait(false);
-                else
+                if (!full)
                 {
                     var hb = await Client.HeartbeatAsync(cur.Key, MachineId).ConfigureAwait(false);
                     next = new License
@@ -426,6 +561,21 @@ namespace Keystamp
                         Key = cur.Key, Plan = hb.Plan, Kind = hb.Kind, Features = hb.Features, Expires = hb.Expires, Secret = hb.Secret,
                         Epoch = hb.Epoch, Seats = cur.Seats, SeatsUsed = cur.SeatsUsed, Concurrent = cur.Concurrent, HeartbeatSec = cur.HeartbeatSec,
                     };
+                    // Renewed, upgraded or downgraded: the cached reply is out of date, so replace it now.
+                    var v = SignedValues(next);
+                    if (v != SignedValues(cur) && v != reLogin) { full = true; reLogin = v; }
+                }
+                if (full)
+                {
+                    var l = Begin(cur.Key);
+                    try
+                    {
+                        var lic = await Client.ActivateAsync(cur.Key, MachineId).ConfigureAwait(false);
+                        if (!await Finish(l, lic, () => { if (gen == _gen) SaveLogin(lic); }).ConfigureAwait(false)) return;
+                        next = lic;
+                    }
+                    catch (LicenseException e) when (next != null && !e.IsRefusal) { loginMissed = true; }
+                    finally { End(l); }
                 }
             }
             catch (LicenseException e) { fail = e; }
@@ -435,8 +585,11 @@ namespace Keystamp
                 if (gen != _gen) return; // stopped, signed out or given a new key while we waited on the server
                 if (fail == null)
                 {
-                    if (full) Save(cur.Key, next.EnvData, next.EnvSig);
+                    // The heartbeat got through but the login didn't: the cache is out of date, retry next beat.
+                    if (loginMissed) { _lastFull = 0; _cached = false; }
                     License = next;
+                    _missed = 0;
+                    _reLogin = reLogin;
                     Schedule();
                 }
                 else
@@ -444,6 +597,9 @@ namespace Keystamp
                     if (fail.IsRefusal) Save(cur.Key, null, null);
                     else
                     {
+                        // With no up-to-date approval on disk (grace off, unwritable folder, terms just
+                        // changed), a brief outage is still tolerated.
+                        if (!cur.Offline && !_cached && ++_missed <= MaxMissed) { Schedule(); return; }
                         try
                         {
                             var cached = FromCache(cur.Key);
@@ -454,7 +610,8 @@ namespace Keystamp
                         catch (LicenseException ge) { fail = ge; }
                     }
                     License = null;
-                    Stop();
+                    _inUse = null;
+                    CancelTimer();
                 }
             }
             // Outside the lock, and last: a handler may call back into this object, or throw.
@@ -494,38 +651,81 @@ namespace Keystamp
             return (null, null, null);
         }
 
-        void Save(string key, string data, string sig)
+        // Writes a new file and moves it over the old one, so a full disk or a crash halfway can't lose
+        // the saved key, and another copy of the app never reads half a file. Whether it is on disk now.
+        bool Save(string key, string data, string sig)
         {
+            var sb = new StringBuilder("{");
+            if (key != null) sb.Append("\"key\":").Append(Json.Quote(key));
+            bool approval = data != null && _graceSec > 0;
+            if (approval)
+                sb.Append(",\"envelope\":{\"data\":").Append(Json.Quote(data)).Append(",\"sig\":").Append(Json.Quote(sig)).Append('}');
+            var bytes = Encoding.UTF8.GetBytes(sb.Append('}').ToString());
+            var tmp = CacheFile + ".tmp" + Guid.NewGuid().ToString("N");
             try
             {
-                var sb = new StringBuilder("{");
-                if (key != null) sb.Append("\"key\":").Append(Json.Quote(key));
-                if (data != null && _graceSec > 0)
-                    sb.Append(",\"envelope\":{\"data\":").Append(Json.Quote(data)).Append(",\"sig\":").Append(Json.Quote(sig)).Append('}');
-                var text = sb.Append('}').ToString();
 #if NET7_0_OR_GREATER
-                // The cache holds the license key: owner-only on macOS/Linux, set when the file is
-                // created and again before writing, so an older file with wider permissions is fixed.
-                if (!OperatingSystem.IsWindows())
+                if (!OperatingSystem.IsWindows()) Directory.CreateDirectory(_dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+#endif
+                Directory.CreateDirectory(_dir);
+                WriteOwnerOnly(tmp, FileMode.CreateNew, bytes);
+                MoveOver(tmp, CacheFile);
+                return true;
+            }
+            catch (Exception e)
+            {
+                try { File.Delete(tmp); } catch (Exception) { }
+                // The file is held open (Windows), or only the file is writable, not its folder: overwrite
+                // it in place. Removing an approval or a key must also work when the disk is full.
+                bool busy = e is UnauthorizedAccessException || e.HResult == SharingViolation || e.HResult == CantReplace;
+                if (approval && !busy) return false;
+                try { WriteOwnerOnly(CacheFile, FileMode.Open, bytes); return true; } catch (Exception) { return false; }
+            }
+        }
+
+        const int SharingViolation = unchecked((int)0x80070020), CantReplace = unchecked((int)0x80070497);
+
+        static void MoveOver(string from, string to)
+        {
+            for (int tries = 0; ; tries++)
+            {
+                try
                 {
-                    const UnixFileMode rw = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-                    Directory.CreateDirectory(_dir, rw | UnixFileMode.UserExecute);
-                    var fo = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write, UnixCreateMode = rw };
-                    using (var fs = new FileStream(CacheFile, fo))
-                    {
-                        File.SetUnixFileMode(fs.SafeFileHandle, rw);
-                        var bytes = Encoding.UTF8.GetBytes(text);
-                        fs.Write(bytes, 0, bytes.Length);
-                    }
+                    if (File.Exists(to)) File.Replace(from, to, null); else File.Move(from, to);
                     return;
                 }
-#endif
-                // Windows: the per-user app-data folder is already private to the user.
-                Directory.CreateDirectory(_dir);
-                File.WriteAllText(CacheFile, text);
+                // Windows refuses while another program has the file open, usually only for a moment.
+                catch (Exception e) when (Machine.IsWindows && tries < 4 && (e is IOException || e is UnauthorizedAccessException)) { Thread.Sleep(20); }
             }
-            catch (Exception) { }
         }
+
+        // The cache holds the license key: owner-only on macOS and Linux. (The Windows app-data folder is
+        // already private to the user.)
+        static void WriteOwnerOnly(string path, FileMode mode, byte[] bytes)
+        {
+#if NET7_0_OR_GREATER
+            const UnixFileMode rw = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            var fo = new FileStreamOptions { Mode = mode, Access = FileAccess.Write };
+            if (!OperatingSystem.IsWindows() && mode == FileMode.CreateNew) fo.UnixCreateMode = rw;
+            using (var fs = new FileStream(path, fo))
+            {
+                if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(fs.SafeFileHandle, rw);
+#else
+            using (var fs = new FileStream(path, mode, FileAccess.Write))
+            {
+                if (!Machine.IsWindows) try { chmod(path, 0x180); } catch (Exception) { } // 0600
+#endif
+                fs.Write(bytes, 0, bytes.Length);
+                fs.SetLength(bytes.Length);
+                fs.Flush();
+                try { fs.Flush(true); } catch (IOException) { }
+            }
+        }
+
+#if !NET7_0_OR_GREATER
+        [System.Runtime.InteropServices.DllImport("libc")]
+        static extern int chmod(string path, uint mode);
+#endif
     }
 
     /// <summary>Machine id and cache folder helpers. The id matches the JS, Python and Go SDKs.</summary>
@@ -542,7 +742,7 @@ namespace Keystamp
             return Path.Combine(b, app);
         }
 
-        static bool IsWindows => Path.DirectorySeparatorChar == '\\';
+        internal static bool IsWindows => Path.DirectorySeparatorChar == '\\';
         static bool IsMac => !IsWindows && Directory.Exists("/System/Library/CoreServices") && File.Exists("/usr/sbin/ioreg");
 
         static string Run(string file, string args)

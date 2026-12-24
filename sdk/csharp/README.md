@@ -23,8 +23,10 @@ Options: `OfflineGraceDays` (default 7, 0 = off), `Heartbeat` (default true), `C
 `License`, and the `Changed` event.
 
 **Unity:** use [examples/unity/LicenseGate.cs](../../examples/unity/LicenseGate.cs) (`npm run snippet
--- --lang unity`). Events arrive on the main thread. For WebGL or consoles, set
-`ks.Client.Transport` to a function that posts with `UnityWebRequest`.
+-- --lang unity`). Events arrive on the main thread. WebGL is not supported: the
+SDK needs threads. `ks.Client.Transport` can be replaced with your own HTTP stack, but it is called
+from background threads, so it can't use `UnityWebRequest`. IL2CPP builds need `MachineId` set (the
+example does it).
 
 `dotnet run --project quickstart` (it asks for the key, or reads `KEYSTAMP_LICENSE_KEY`) runs a complete example; `selftest/` checks the Ed25519
 code against the RFC 8032 test vectors and a live server.

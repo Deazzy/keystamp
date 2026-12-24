@@ -48,7 +48,12 @@ func (e *LicenseError) UserMessage() string { return Explain(e.Reason) }
 
 // IsRefusal is true when the server definitely said no (not just "couldn't reach it").
 func (e *LicenseError) IsRefusal() bool {
-	return e.Reason != "offline" && e.Reason != "bad_response" && e.Reason != "rate_limited"
+	switch e.Reason {
+	case "offline", "bad_response", "rate_limited",
+		"bad_session": // about one login attempt (a request delivered late or twice), not about the key
+		return false
+	}
+	return true
 }
 
 func lerr(reason, msg string) error { return &LicenseError{Reason: reason, Msg: msg} }
@@ -76,6 +81,9 @@ var messages = map[string]string{
 	"bad_file":            "That isn't a valid license file for this app.",
 	"ip_limit":            "This key is being used from too many places.",
 	"blocked":             "This computer or network has been blocked.",
+	"bad_session":         "The sign-in to the license server didn't complete. Please try again.",
+	"bad_request":         "The license server couldn't read the app's request. Please update the app or contact support.",
+	"tampered":            "This copy of the app seems to have been changed. Reinstall it from the official source.",
 }
 
 // Translated messages (machine-translated; needs a native speaker review). English is the fallback.
@@ -103,6 +111,9 @@ var translations = map[string]map[string]string{
 		"bad_file":            "Tämä ei ole kelvollinen lisenssitiedosto tälle sovellukselle.",
 		"ip_limit":            "Tätä avainta käytetään liian monesta paikasta.",
 		"blocked":             "Tämä tietokone tai verkko on estetty.",
+		"bad_session":         "Kirjautuminen lisenssipalvelimeen jäi kesken. Yritä uudelleen.",
+		"bad_request":         "Lisenssipalvelin ei ymmärtänyt sovelluksen pyyntöä. Päivitä sovellus tai ota yhteys tukeen.",
+		"tampered":            "Tätä sovelluksen kopiota on ilmeisesti muutettu. Asenna se uudelleen virallisesta lähteestä.",
 		"generic":             "Lisenssitarkistus epäonnistui ({reason}). Yritä uudelleen tai ota yhteys tukeen.",
 	},
 	"es": {
@@ -128,6 +139,9 @@ var translations = map[string]map[string]string{
 		"bad_file":            "Ese no es un archivo de licencia válido para esta aplicación.",
 		"ip_limit":            "Esta clave se está usando desde demasiados lugares.",
 		"blocked":             "Este equipo o esta red ha sido bloqueado.",
+		"bad_session":         "No se completó el inicio de sesión en el servidor de licencias. Inténtalo de nuevo.",
+		"bad_request":         "El servidor de licencias no pudo leer la solicitud de la aplicación. Actualiza la aplicación o contacta con soporte.",
+		"tampered":            "Parece que esta copia de la aplicación ha sido modificada. Vuelve a instalarla desde la fuente oficial.",
 		"generic":             "La comprobación de licencia falló ({reason}). Inténtalo de nuevo o contacta con soporte.",
 	},
 	"pl": {
@@ -153,6 +167,9 @@ var translations = map[string]map[string]string{
 		"bad_file":            "To nie jest prawidłowy plik licencji dla tej aplikacji.",
 		"ip_limit":            "Ten klucz jest używany z zbyt wielu miejsc.",
 		"blocked":             "Ten komputer lub ta sieć została zablokowana.",
+		"bad_session":         "Logowanie do serwera licencji nie zostało ukończone. Spróbuj ponownie.",
+		"bad_request":         "Serwer licencji nie mógł odczytać żądania aplikacji. Zaktualizuj aplikację lub skontaktuj się z pomocą techniczną.",
+		"tampered":            "Wygląda na to, że ta kopia aplikacji została zmieniona. Zainstaluj ją ponownie z oficjalnego źródła.",
 		"generic":             "Weryfikacja licencji nie powiodła się ({reason}). Spróbuj ponownie lub skontaktuj się z pomocą techniczną.",
 	},
 	"zh": {
@@ -178,6 +195,9 @@ var translations = map[string]map[string]string{
 		"bad_file":            "这不是适用于此应用的有效许可证文件。",
 		"ip_limit":            "此密钥在过多的地方被使用。",
 		"blocked":             "这台电脑或此网络已被屏蔽。",
+		"bad_session":         "未能完成与许可证服务器的登录，请重试。",
+		"bad_request":         "许可证服务器无法读取应用的请求。请更新应用或联系客服。",
+		"tampered":            "此应用副本似乎已被修改，请从官方来源重新安装。",
 		"generic":             "许可证校验失败（{reason}）。请重试或联系客服。",
 	},
 }
@@ -300,11 +320,15 @@ type envelope struct {
 	Error string `json:"error,omitempty"`
 }
 
-func nonce(n int) string {
+func randomBytes(n int) []byte {
 	b := make([]byte, n)
-	_, _ = rand.Read(b)
-	return base64.StdEncoding.EncodeToString(b)
+	if _, err := rand.Read(b); err != nil {
+		panic("keystamp: no random source: " + err.Error()) // a predictable nonce would allow replays
+	}
+	return b
 }
+
+func nonce(n int) string { return base64.StdEncoding.EncodeToString(randomBytes(n)) }
 
 func (c *Client) post(path string, body any) (int, []byte, error) {
 	buf, _ := json.Marshal(body)
@@ -381,6 +405,14 @@ func (c *Client) callWithNonce(path string, body map[string]string, expectType s
 
 // Activate performs a full login (init + license) and activates this machine if needed.
 func (c *Client) Activate(key, machineID string) (*License, error) {
+	lic, err := c.login(key, machineID)
+	if le, ok := err.(*LicenseError); ok && le.Reason == "bad_session" {
+		return c.login(key, machineID) // that login was lost, not the key: one fresh try
+	}
+	return lic, err
+}
+
+func (c *Client) login(key, machineID string) (*License, error) {
 	n := nonce(32)
 	init, err := c.call("/init", map[string]string{"nonce": n}, "init")
 	if err != nil {
@@ -417,8 +449,9 @@ func licenseFrom(lic *reply) *License {
 }
 
 // keyID is a short fingerprint of a license key, as the server puts it in signed heartbeat replies.
+// The server trims the key first.
 func keyID(key string) string {
-	h := sha256.Sum256([]byte(key))
+	h := sha256.Sum256([]byte(strings.TrimSpace(key)))
 	return hex.EncodeToString(h[:16])
 }
 
@@ -437,7 +470,7 @@ func (c *Client) Heartbeat(key, machineID string) (*License, error) {
 		return nil, lerr("replay", "heartbeat reply is for another license")
 	}
 	secret, _ := base64.StdEncoding.DecodeString(hb.Secret)
-	return &License{Plan: hb.Plan, Kind: hb.Kind, Features: hb.Features, Meta: hb.Meta, Expires: hb.Expires, Secret: secret}, nil
+	return &License{Plan: hb.Plan, Kind: hb.Kind, Features: hb.Features, Meta: hb.Meta, Expires: hb.Expires, Secret: secret, Epoch: hb.Epoch}, nil
 }
 
 // Deactivate gives this machine's seat back.
