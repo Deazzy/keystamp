@@ -1,6 +1,6 @@
 {
   "name": "keystamp",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "description": "Self-hosted software licensing server: signed license checks, machine seats, heartbeats and a JS SDK. Licenses any number of apps from one server.",
   "main": "src/server.js",
