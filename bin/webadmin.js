@@ -57,10 +57,10 @@ const ASSETS = {
 };
 // IBM Plex, the same type as the product site (SIL Open Font License, see fonts/LICENSE-OFL.txt).
 for (const f of fs.readdirSync(path.join(UI, 'fonts')).filter((n) => n.endsWith('.woff2'))) {
-  ASSETS['/assets/fonts/' + f] = { type: 'font/woff2', body: fs.readFileSync(path.join(UI, 'fonts', f)) };
+  ASSETS['/assets/fonts/' + f] = { type: 'font/woff2', body: fs.readFileSync(path.join(UI, 'fonts', f)), headers: { 'cache-control': 'public, max-age=86400' } };
 }
 
-// Background pictures. The only assets a browser may keep: they are large, public and rarely change.
+// Background pictures. With the fonts, the only assets a browser may keep: they are large, public and rarely change.
 for (const f of fs.readdirSync(path.join(UI, 'backgrounds')).filter((n) => n.endsWith('.webp'))) {
   ASSETS['/assets/backgrounds/' + f] = { type: 'image/webp', body: fs.readFileSync(path.join(UI, 'backgrounds', f)), headers: { 'cache-control': 'public, max-age=86400' } };
 }
@@ -109,7 +109,7 @@ function keyRow(k, now, onlineSet) {
     hwid_locked: !!k.hwid_locked, pending_days: k.pending_days, note: k.note, email: k.email || null, online: onlineSet.has(k.key),
   };
 }
-function onlineSet() { return new Set(db.onlineKeys(300).map((o) => o.key)); }
+function onlineSet() { return new Set(db.onlineKeys().map((o) => o.key)); }
 function oneKey(key) { const k = db.getKey(key); return k ? keyRow(k, db.now(), onlineSet()) : null; }
 
 // CSV with spreadsheet formula injection blocked: a ' goes before any = + - @ that starts a cell, so
@@ -141,10 +141,28 @@ function proStatus() {
 const ext = addon.loadAdmin({ http: { json, send, csv, isoDate, money }, admin: { keyRow, onlineSet } });
 ASSETS['/assets/pro.js'] = { type: 'text/javascript; charset=utf-8', body: (ext && ext.ui()) || '// Keystamp Pro add-on not installed.\n' };
 
+// The multi-day charts scan weeks of log rows, and every open tab asks every 5 seconds: worked out once a minute.
+let charts = null, chartsMinute = null;
+function chartData(now) {
+  const minute = Math.floor(now / 60);
+  if (minute !== chartsMinute) {
+    charts = {
+      logins7d: db.loginsPerDay(7),
+      logins14d: db.loginsPerDay(14),
+      heat28d: db.checksByHourOfWeek(28),
+      users30d: db.usersPerDay(30),
+      requests30d: db.requestsPerDay(30),
+      failingKeys: db.topFailingKeys(30, 8),
+    };
+    chartsMinute = minute;
+  }
+  return charts;
+}
+
 function overview() {
   const now = db.now();
   const keys = db.listKeys();
-  const online = db.onlineKeys(300);
+  const online = db.onlineKeys();
   return {
     lockdown: db.isLockedDown(),
     pro: proStatus(),
@@ -166,12 +184,7 @@ function overview() {
       fail24: db.countEvents('license_fail', now - 86_400),
     },
     failReasons: db.topFailReasons(now - 86_400),
-    logins7d: db.loginsPerDay(7),
-    logins14d: db.loginsPerDay(14),
-    heat28d: db.checksByHourOfWeek(28),
-    users30d: db.usersPerDay(30),
-    requests30d: db.requestsPerDay(30),
-    failingKeys: db.topFailingKeys(30, 8),
+    ...chartData(now),
     server: {
       uptime: now - STARTED,
       lastCheck: keys.reduce((m, k) => Math.max(m, k.last_seen || 0), 0) || null,
@@ -354,7 +367,7 @@ async function api(req, res, pathname, query, ip) {
   }
   if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' });
 
-  let body = {}; try { body = await readBody(req, pathname === '/admin/api/bulk' ? 131_072 : 16_384); } catch { return json(res, 400, { error: 'bad body' }); }
+  let body = {}; try { body = await readBody(req, pathname === '/admin/api/bulk' ? 1_048_576 : 16_384); } catch { return json(res, 400, { error: 'bad body' }); }
   // Key actions all go through src/admin-ops.js, which checks, changes and logs them.
   const KEY_ACTIONS = {
     '/admin/api/ban': () => [body.banned ? 'ban' : 'unban'],
@@ -388,21 +401,29 @@ async function api(req, res, pathname, query, ip) {
     throw e;
   }
 
-  // Many keys at once. Each one goes through the same checks and log line as a single action.
+  // Many keys at once. Each one goes through the same checks and log line as a single action. All in one
+  // transaction: an error answer means no key changed, and its log lines and webhooks are undone too.
   if (pathname === '/admin/api/bulk') {
     const BULK = { ban: 'ban', unban: 'unban', extend: 'extend', delete: 'delete', reset: 'reset-hwid' };
     const action = Object.hasOwn(BULK, body.action) ? BULK[body.action] : null;
-    const keys = Array.isArray(body.keys) ? [...new Set(body.keys.map(String))].slice(0, 2000) : [];
+    const keys = Array.isArray(body.keys) ? [...new Set(body.keys.map(String))] : [];
     if (!action || !keys.length) return json(res, 400, { error: 'Pick an action and at least one key.' });
+    if (keys.length > 2000) return json(res, 400, { error: `That is ${keys.length} keys. One bulk action takes at most 2000, so nothing was changed.` });
     const args = action === 'extend' ? { days: body.days } : {};
     let ok = 0; const failed = [];
-    for (const key of keys) {
-      try { ops.perform(action, key, args, { via: 'web bulk', role }); ok++; }
-      catch (e) {
-        if (!(e instanceof ops.AdminError)) throw e;
-        if (e.status === 400) return json(res, 400, { error: e.message, field: 'days' }); // same bad input for every key
-        failed.push({ key, error: e.message });
-      }
+    try {
+      db.transaction(() => {
+        for (const key of keys) {
+          try { ops.perform(action, key, args, { via: 'web bulk', role }); ok++; }
+          catch (e) {
+            if (!(e instanceof ops.AdminError) || e.status === 400) throw e;
+            failed.push({ key, error: e.message });
+          }
+        }
+      });
+    } catch (e) {
+      if (e instanceof ops.AdminError) return json(res, 400, { error: e.message, field: 'days' });
+      throw e;
     }
     return json(res, 200, { ok, failed });
   }
@@ -490,7 +511,7 @@ async function api(req, res, pathname, query, ip) {
       }
     }
   } catch (e) {
-    if (e instanceof Error && /^(product|policy|no such|a (trial|subscription)|kind must|name required|metadata|expiry|block kind|value required)/i.test(e.message)) return json(res, 400, { error: e.message });
+    if (e instanceof Error && /^(product|policy|no such|a (trial|subscription)|kind must|name required|metadata|expiry|block kind|value required|days|limits)/i.test(e.message)) return json(res, 400, { error: e.message });
     throw e;
   }
 
@@ -609,6 +630,8 @@ const server = http.createServer(async (req, res) => {
     if (!res.headersSent) json(res, 500, { error: 'server error' });
   }
 });
+// Node's default stops any request after 5 minutes: too short for a large release over a slow link.
+server.requestTimeout = 60 * 60 * 1000;
 
 function cleanup() {
   webhooks.deliverDue().catch(() => {});

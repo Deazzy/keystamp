@@ -118,7 +118,7 @@ async function main() {
   await owner('/admin/api/team/user-disable', { method: 'POST', body: { name: 'sam', on: true } });
   check('disabling a user ends their session', (await sup('/admin/api/keys')).status === 401);
   check('a disabled user cannot sign in', (await login('sam', SUP)).status === 401);
-  await owner('/admin/api/team/user-disable', { method: 'POST', body: { name: 'sam', on: false } });
+  await owner('/admin/api/team/user-disable', { method: 'POST', body: { name: 'sam', on: false, password: PW } });
   const again = as(await login('sam', SUP));
   check('enabling lets them back in', (await again('/admin/api/keys')).status === 200);
   team.setDisabled('sam', true); // as the CLI would, from another process: no in-memory help
