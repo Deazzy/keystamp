@@ -6,10 +6,22 @@
 const kc = require('./crypto');
 const db = require('./db');
 const cfg = require('./config');
+const { AdminError } = require('./admin-ops');
 
 // Build the signed file for an already-validated key + machine. `days` caps how long it lasts;
-// it never outlives the key itself.
+// it never outlives the key itself. The file holds a seat, so a new machine needs a free one.
 function issue(product, row, hwid, days) {
+  return db.transaction(() => issueNow(product, row, hwid, days));
+}
+function issueNow(product, row, hwid, days) {
+  row = db.getKey(row.key); // read again inside the transaction: the panel may have just changed it
+  if (!row) throw new AdminError(404, 'no such key');
+  if (row.banned) throw new AdminError(409, 'This key is banned.');
+  db.dropTimedOut(row, db.now());
+  const machines = db.machinesOf(row.key), limit = db.seatLimit(row);
+  if (limit !== 0 && machines.length >= limit && !machines.some((m) => m.hwid === hwid)) {
+    throw new AdminError(409, 'All seats on this key are taken. Release a machine first.');
+  }
   row = db.startKeyClock(row); // a first-use key starts its clock here too, so the file can't outlive it
   const issued = db.now();
   // The key's own offline_days is capped, so a customer always gets a file. Days typed by an admin
