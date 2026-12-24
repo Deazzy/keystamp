@@ -181,6 +181,28 @@ async function polling() {
   check('the lockdown switch follows a change made elsewhere', p.$('#lockSwitch').classList.contains('on'));
 }
 
+async function logPage() {
+  const ev = (id, x = {}) => ({ id, ts: NOW - 100 + id, event: 'license_ok', key: 'K-1', hwid: 'PC', ip: '192.0.2.1', detail: 'pro', product: 'app', ...x });
+  let logs = [ev(3), ev(2)], slow = null;
+  const asked = [], p = page(server({ 'GET /admin/api/logs': async (_b, url) => {
+    const q = new URLSearchParams(url.split('?')[1]); asked.push(q);
+    const now = q.get('type') === 'fail' ? [ev(1, { event: 'license_fail' })] : logs; if (slow && q.get('type') !== 'fail') await slow.p;
+    return ok(q.get('before') ? { logs: [ev(1)], more: false, now: NOW } : { logs: now, more: true, now: NOW }); } }), { hash: '#/logs' });
+  await p.boot();
+  const shown = () => p.S.logs.map((l) => l.id).join(), poll3 = async () => { for (let i = 0; i < 3; i++) await poll(p); };
+  check('the log page loads with check-ins hidden', shown() === '3,2' && asked[0].get('checkins') === '0');
+  await p.click('log-older');
+  check('older events are added under the list', shown() === '3,2,1' && asked.at(-1).get('before') === `${NOW - 98}.2` && !p.S.logMore);
+  p.S.logOpen.add(2); logs = [ev(4), ev(3), ev(2)]; await poll3();
+  check('new events wait while one is open', shown() === '3,2,1' && p.S.logNew === 1 && !p.$('#logNew').classList.contains('hidden'));
+  p.S.logOpen.clear(); await poll3();
+  check('and join the list otherwise', shown() === '4,3,2,1' && p.S.logNew === 0);
+  slow = gate(); const old = p.click('log-clear'); await tick();
+  const b = new p.El('button'); b.dataset.logf = 'fail'; b.closest = (s) => (s === '[data-logf]' ? b : null);
+  await p.fire('click', { target: b, preventDefault() {} }); slow.open(); await old; await tick(20);
+  check('a slow answer to an older filter is dropped', shown() === '1' && p.S.logs[0].event === 'license_fail');
+}
+
 async function signOut() {
   let down = true;
   const p = page(server({ 'POST /admin/api/auth/logout': () => { if (down) throw new TypeError('down'); return ok({ ok: true }); } }), { hash: '#/keys/%' });
@@ -229,7 +251,7 @@ function sampler({ hidden, opaque }) {
 }
 
 async function main() {
-  await forms(); await lists(); await bulk(); await polling(); await signOut(); await team();
+  await forms(); await lists(); await bulk(); await polling(); await logPage(); await signOut(); await team();
   check('a hidden tab is sampled slowly', sampler({ hidden: true, opaque: true }).every((ms) => ms === 2000));
   const blank = sampler({ hidden: false, opaque: false });
   check('a picture that never shows is tried quickly, then slowly', blank[0] === 150 && blank.at(-1) === 2000);

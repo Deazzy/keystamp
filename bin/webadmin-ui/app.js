@@ -38,7 +38,7 @@
   const S = {
     csrf: null, view: null, ov: null, now: 0, keys: [], keysLoaded: false, cat: null,
     sort: 'last_seen', dir: -1, q: '', status: 'all', product: '',
-    feed: [], lastId: 0, logs: [], logFilter: 'all', logQ: '',
+    feed: [], lastId: 0, logs: [], logFilter: 'all', logQ: '', logRange: '', logApp: '', logCheckins: false, logMore: false, logNew: 0, logOpen: new Set(), logApps: null,
     openKey: null, drawerData: null, tick: 0, offline: false, idleMinutes: 30, built: {},
     sel: new Set(), rt: null,
   };
@@ -356,7 +356,7 @@
     showAuth('login', expired ? t('auth.ended', { n: S.idleMinutes }) : '');
     // Nothing that was loaded stays behind the sign-in form. S.built stays: it makes the next sign-in reload the page.
     $$('.view, #drawer').forEach((el) => { el.innerHTML = ''; });
-    Object.assign(S, { ov: null, keys: [], keysLoaded: false, keysSeen: null, shown: [], cat: null, feed: [], lastId: 0, logs: [], rt: null, wh: null, scene: null });
+    Object.assign(S, { ov: null, keys: [], keysLoaded: false, keysSeen: null, shown: [], cat: null, feed: [], lastId: 0, logs: [], logMore: false, logNew: 0, logApps: null, rt: null, wh: null, scene: null });
     S.sel.clear();
   }
   async function logout() {
@@ -592,9 +592,20 @@
       el.innerHTML =
         '<div class="toolbar"><div class="seg" id="logSeg">' +
           [['all', t('common.all')], ['license', t('logs.license')], ['fail', t('logs.failures')], ['admin', t('logs.admin')]].map(([k, l]) => '<button data-logf="' + k + '"' + (k === 'all' ? ' class="on"' : '') + ' aria-pressed="' + (k === 'all') + '">' + esc(l) + '</button>').join('') +
-        '</div><div class="search"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg><input id="logQ" placeholder="' + esc(t('logs.filter')) + '" autocomplete="off" spellcheck="false"></div><span class="spacer"></span><span class="muted small" id="logCount"></span></div>' +
-        '<div class="panel flush"><div class="table-wrap"><table><thead><tr><th>' + tx('common.time') + '</th><th>' + tx('common.event') + '</th><th>' + tx('common.key') + '</th><th>' + tx('logs.detail') + '</th><th>' + tx('logs.ip') + '</th></tr></thead><tbody id="logsBody">' + skelRows(5) + '</tbody></table></div><div id="logsEmpty" class="empty hidden">' + tx('logs.none') + '</div></div>';
-      $('#logQ').addEventListener('input', (e) => { S.logQ = e.target.value; updateLogs(); });
+        '</div><div class="search"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg><input id="logQ" placeholder="' + esc(t('logs.search')) + '" aria-label="' + esc(t('logs.search')) + '" autocomplete="off" spellcheck="false"></div>' +
+          '<select id="logRange" aria-label="' + esc(t('logs.range')) + '">' + [['', t('logs.anyTime')], ['3600', t('logs.h1')], ['86400', t('logs.h24')], ['604800', t('logs.d7')], ['2592000', t('logs.d30')]].map(([v, l]) => '<option value="' + v + '">' + esc(l) + '</option>').join('') + '</select>' +
+          '<select id="logApp" class="hidden" aria-label="' + esc(t('common.product')) + '"></select>' +
+          '<span class="spacer"></span><label class="check"><input type="checkbox" id="logCheckins">' + tx('logs.checkins') + '</label><button class="btn sm" data-action="export" data-what="logs">' + tx('keys.export') + '</button></div>' +
+        '<div class="panel flush log-panel"><button class="btn primary sm log-new hidden" id="logNew" data-action="log-new"></button><div class="table-wrap" id="logScroll"><table><thead><tr>' +
+          [t('common.time'), t('common.event'), t('common.key'), t('logs.detail'), t('logs.ip')].map((l) => '<th>' + esc(l) + '</th>').join('') + '<th><span class="sr-only">' + tx('logs.details') + '</span></th></tr></thead><tbody id="logsBody">' + skelRows(6) + '</tbody></table>' +
+          '<div id="logsEmpty" class="empty hidden"><span>' + tx('logs.none') + '</span><button class="btn sm" data-action="log-clear">' + tx('logs.clear') + '</button></div>' +
+          '<div class="log-foot"><button class="btn sm hidden" id="logOlder" data-action="log-older">' + tx('logs.older') + '</button></div></div></div>';
+      let typed; $('#logQ').addEventListener('input', (e) => { S.logQ = e.target.value; clearTimeout(typed); typed = setTimeout(reloadLogs, 250); });
+      $('#logRange').addEventListener('change', (e) => { S.logRange = e.target.value; void reloadLogs(); });
+      $('#logApp').addEventListener('change', (e) => { S.logApp = e.target.value; void reloadLogs(); });
+      $('#logCheckins').addEventListener('change', (e) => { S.logCheckins = e.target.checked; void reloadLogs(); });
+      // older events load by themselves near the end of the list; the button is for the keyboard and for a retry
+      if (window.IntersectionObserver) new window.IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) void olderLogs(); }).observe($('#logOlder'));
     }
     if (view === 'settings') {
       // Settings: a section index on wide screens, then one card per area. Every string here
@@ -1319,26 +1330,100 @@
   }
 
   // ---- logs --------------------------------------------------------------------------
+  // The server filters, so a search covers the whole log and not only the rows on screen.
+  let logAsk = 0, logBusy = false; // logAsk goes up when the filters change: answers to an older question are dropped
+  const logParams = (more = {}) => new URLSearchParams({ n: 100, type: S.logFilter, q: S.logQ.trim(), product: S.logApp, checkins: S.logCheckins ? '1' : '0',
+    since: S.logRange ? Math.floor(S.now - Number(S.logRange)) : 0, ...more }).toString();
+  // Someone is reading: they scrolled down or opened an event, so new rows must not push the list.
+  const readingLogs = () => S.logOpen.size > 0 || $('#logScroll').scrollTop > 8 || $('#main').scrollTop > 120;
   async function loadLogs(bg = false) {
-    const r = await api('/admin/api/logs?n=500', { bg });
-    S.logs = r.logs; S.now = r.now;
+    if (!bg && !S.logApps) {
+      S.logApps = (await api('/admin/api/catalog')).products;
+      setHTML($('#logApp'), '<option value="">' + tx('keys.allProducts') + '</option>' + S.logApps.map((p) => '<option value="' + esc(p.id) + '">' + esc(p.name || p.id) + '</option>').join(''));
+      $('#logApp').classList.toggle('hidden', S.logApps.length < 2);
+    }
+    const ask = bg ? logAsk : ++logAsk;
+    const r = await api('/admin/api/logs?' + logParams(), { bg });
+    if (ask !== logAsk) return;
+    S.now = r.now;
+    if (bg) {
+      const have = new Set(S.logs.map((l) => l.id)), fresh = r.logs.filter((l) => !have.has(l.id));
+      if (!fresh.length) return;
+      if (S.logs.length && readingLogs()) { S.logNew = fresh.length; return updateLogs(); }
+      // a whole page of new rows may hide a gap behind it, so start again from the top
+      if (fresh.length === r.logs.length) { S.logs = r.logs; S.logMore = !!r.more; } else S.logs = fresh.concat(S.logs);
+    } else { S.logs = r.logs; S.logMore = !!r.more; S.logOpen.clear(); }
+    S.logNew = 0;
+    updateLogs(bg);
+  }
+  const reloadLogs = () => loadLogs().then(() => { $('#logScroll').scrollTop = 0; }).catch(fail);
+  async function olderLogs() {
+    if (logBusy || !S.logMore) return;
+    logBusy = true;
+    const ask = logAsk, last = S.logs.at(-1);
+    try {
+      const r = await busy($('#logOlder'), () => api('/admin/api/logs?' + logParams({ before: last.ts + '.' + last.id })));
+      if (ask !== logAsk) return;
+      S.logs = S.logs.concat(r.logs); S.logMore = !!r.more;
+      updateLogs();
+    } catch (e) { fail(e); } finally { logBusy = false; }
+  }
+  const CLOCK = new Intl.DateTimeFormat(LOCALE, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const LOG_DAY = new Intl.DateTimeFormat(LOCALE, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+  // The events with a heading per day, and the details under each opened event.
+  function logRows() {
+    const rows = [], dayOf = (ts) => new Date(ts * 1000).toDateString(), today = dayOf(S.now);
+    let day = null;
+    for (const l of S.logs) {
+      const d = dayOf(l.ts);
+      if (d !== day) rows.push({ id: 'day-' + d, day: (d === today ? t('time.today') + ', ' : '') + fmtTs(LOG_DAY, l.ts) });
+      day = d;
+      rows.push({ id: l.id, l });
+      if (S.logOpen.has(l.id)) rows.push({ id: 'x-' + l.id, x: l });
+    }
+    return rows;
+  }
+  const keyLink = (k) => '<a href="#/keys/' + encodeURIComponent(k) + '">' + esc(k) + '</a>';
+  function logDetails(l) {
+    const only = (v, label) => (v ? '<button class="btn sm" data-action="log-only" data-text="' + esc(v) + '">' + tx(label) + '</button>' : '');
+    const facts = [[t('common.time'), fmtTs(LOG_DAY, l.ts) + ', ' + fmtTs(CLOCK, l.ts)], [t('logs.code'), l.event], [t('common.key'), l.key], [t('keys.machine'), l.hwid], [t('logs.ip'), l.ip], [t('common.product'), l.product], [t('logs.detail'), l.detail]];
+    return '<div class="log-x"><dl class="kv">' + facts.flatMap(([k, v]) => (v ? ['<dt>' + esc(k) + '</dt><dd>' + (v === l.key ? keyLink(v) : esc(v)) + '</dd>'] : [])).join('') + '</dl><div class="row wrap">' +
+      only(l.key, 'logs.onlyKey') + only(l.hwid, 'logs.onlyMachine') + only(l.ip, 'logs.onlyIp') + '</div></div>';
+  }
+  function logCells(l) {
+    const d = detailText(l);
+    return '<td class="muted" title="' + esc(fmtFull(l.ts)) + '">' + esc(fmtTs(CLOCK, l.ts)) + '</td><td><span class="status">' + evName(l.event) + '</span></td>' +
+      '<td class="mono">' + (l.key ? keyLink(l.key) : '<span class="faint">–</span>') + '</td>' +
+      '<td class="muted">' + esc(d) + '</td><td class="mono faint">' + esc(l.ip || '') + '</td>' +
+      '<td class="num"><button class="log-tog" aria-label="' + esc(t('logs.details') + ': ' + evLabel(l.event)[1]) + '"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg></button></td>';
+  }
+  function updateLogs(flashNew = false) {
+    if (!S.built.logs) return;
+    $$('#logSeg button').forEach((b) => press(b, b.dataset.logf === S.logFilter));
+    $('#logCheckins').disabled = S.logFilter === 'fail' || S.logFilter === 'admin'; // neither has routine check-ins
+    reconcile($('#logsBody'), logRows(), { id: (r) => r.id, tag: 'tr', flashNew,
+      cls: (r) => ({ click: r.l, 'log-day': r.day, 'log-more': r.x, 'log-open': r.l && S.logOpen.has(r.l.id) }),
+      html: (r) => (r.day ? '<th colspan="6" scope="colgroup">' + esc(r.day) + '</th>' : r.x ? '<td colspan="6">' + logDetails(r.x) + '</td>' : logCells(r.l)) });
+    $$('#logsBody .log-tog').forEach((b) => b.setAttribute('aria-expanded', String(b.closest('tr').classList.contains('log-open')))); // not in the markup: a redrawn button would lose the focus
+    $('#logsEmpty').classList.toggle('hidden', S.logs.length > 0);
+    $('#logOlder').classList.toggle('hidden', !S.logMore);
+    $('#logNew').classList.toggle('hidden', !S.logNew);
+    if (S.logNew) setText($('#logNew'), t('logs.new', { n: num(S.logNew) }));
+  }
+  function toggleLog(id) {
+    if (!S.logOpen.delete(id)) S.logOpen.add(id);
     updateLogs();
   }
-  function updateLogs() {
-    if (!S.built.logs) return;
-    const q = S.logQ.trim().toLowerCase();
-    let ls = S.logs;
-    if (S.logFilter === 'license') ls = ls.filter((l) => /^(license|heartbeat)/.test(l.event));
-    if (S.logFilter === 'fail') ls = ls.filter((l) => /fail|refus/.test(l.event));
-    if (S.logFilter === 'admin') ls = ls.filter((l) => l.event.startsWith('admin'));
-    if (q) ls = ls.filter((l) => [l.key, l.ip, l.detail, l.event].some((v) => v && String(v).toLowerCase().includes(q)));
-    $$('#logSeg button').forEach((b) => press(b, b.dataset.logf === S.logFilter));
-    reconcile($('#logsBody'), ls.slice(0, 300), { id: (l) => l.id, tag: 'tr', flashNew: true,
-      html: (l) => '<td class="muted" title="' + esc(fmtFull(l.ts)) + '">' + esc(fmtFull(l.ts)) + '</td><td><span class="status">' + evName(l.event) + '</span></td>' +
-        '<td class="mono">' + (l.key ? '<a href="#/keys/' + encodeURIComponent(l.key) + '">' + esc(l.key) + '</a>' : '<span class="faint">–</span>') + '</td>' +
-        '<td class="muted trunc" title="' + esc(l.detail || '') + '">' + esc(detailText(l)) + '</td><td class="mono faint">' + esc(l.ip || '') + '</td>' });
-    $('#logsEmpty').classList.toggle('hidden', ls.length > 0);
-    setText($('#logCount'), ls.length > 300 ? t('logs.showing', { n: 300, m: ls.length }) : pl(ls.length, 'n.event'));
+  // Every event of one key, machine or address, check-ins included.
+  function onlyLogs(text) {
+    Object.assign(S, { logQ: text, logFilter: 'all', logCheckins: true });
+    $('#logQ').value = text; $('#logCheckins').checked = true;
+    return reloadLogs();
+  }
+  function clearLogs() {
+    Object.assign(S, { logQ: '', logFilter: 'all', logRange: '', logApp: '' });
+    for (const id of ['#logQ', '#logRange', '#logApp']) $(id).value = '';
+    return reloadLogs();
   }
 
   // ---- settings ----------------------------------------------------------------------
@@ -1766,10 +1851,16 @@
     if (segB) { S.status = segB.dataset.status; return updateKeys(); }
     for (const h of EXT.clicks) if (await h(tg, ev)) return;
     const logB = tg.closest('[data-logf]');
-    if (logB) { S.logFilter = logB.dataset.logf; return updateLogs(); }
+    if (logB) { S.logFilter = logB.dataset.logf; $$('#logSeg button').forEach((b) => press(b, b === logB)); return reloadLogs(); }
+    const logTr = tg.closest('#logsBody tr.click');
+    if (logTr && !tg.closest('a') && !String(window.getSelection())) return toggleLog(Number(logTr.dataset.id)); // selecting text to copy is not a click
     const a = tg.closest('[data-action]');
     if (a) {
       const act = a.dataset.action;
+      if (act === 'log-new') return reloadLogs();
+      if (act === 'log-older') return olderLogs();
+      if (act === 'log-only') return onlyLogs(a.dataset.text);
+      if (act === 'log-clear') return clearLogs();
       if (act === 'logout') return logout();
       if (act === 'theme') return setLook({ theme: document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark' });
       if (act === 'palette') return setLook({ palette: a.dataset.palette });
@@ -1798,7 +1889,7 @@
       if (['ban', 'unban', 'reset', 'extend', 'lifetime', 'release', 'delete'].includes(act)) return keyAction(a, act);
       if (act === 'bulk') return bulkAction(a, a.dataset.bulk);
       if (act === 'bulk-clear') { S.sel.clear(); return updateKeys(); }
-      if (act === 'export') { try { await busy(a, () => download('/admin/api/export?what=' + a.dataset.what)); } catch (e) { fail(e); } return; }
+      if (act === 'export') { try { await busy(a, () => download('/admin/api/export?what=' + a.dataset.what + (a.dataset.what === 'logs' ? '&' + logParams() : ''))); } catch (e) { fail(e); } return; }
       if (act === 'backup') return backupDialog();
       if (act === 'wh-add') return webhookAdd();
       if (['wh-test', 'wh-reveal', 'wh-toggle', 'wh-remove'].includes(act)) return webhookAction(a, act);

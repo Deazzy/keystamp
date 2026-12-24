@@ -112,6 +112,14 @@ function keyRow(k, now, onlineSet) {
 function onlineSet() { return new Set(db.onlineKeys().map((o) => o.key)); }
 function oneKey(key) { const k = db.getKey(key); return k ? keyRow(k, db.now(), onlineSet()) : null; }
 
+// The log page's filters from the address. Anything odd falls back to the default.
+function logFilters(query, max) {
+  const whole = (v) => (/^\d{1,15}$/.test(v) ? Number(v) : 0);
+  const at = /^(\d{1,15})\.(\d{1,15})$/.exec(query.before || '');
+  return { type: query.type, checkins: query.checkins === '1', text: String(query.q || '').trim().slice(0, 200), product: String(query.product || '').slice(0, 64),
+    since: whole(query.since), before: at && [Number(at[1]), Number(at[2])], limit: Math.min(max, Math.max(1, Math.floor(Number(query.n)) || 200)) };
+}
+
 // CSV with spreadsheet formula injection blocked: a ' goes before any = + - @ that starts a cell, so
 // Excel and Sheets show it as text. Where the list separator is a semicolon (most of Europe), Excel
 // also splits cells at ; so what follows a separator or line break counts as a start too.
@@ -344,6 +352,12 @@ async function api(req, res, pathname, query, ip) {
     if (pathname === '/admin/api/settings') return json(res, 200, { settings: db.runtimeAll(), lastBackup: Number(db.getSetting('last_backup', 0)) || null, now });
     if (pathname === '/admin/api/export') {
       const day = new Date().toISOString().slice(0, 10);
+      if (query.what === 'logs') {
+        const rows = db.searchLogs(logFilters({ ...query, n: 10_000 }, 10_000)).logs;
+        const out = csv(rows, [['time', (l) => new Date(l.ts * 1000).toISOString()], ...['event', 'key', 'machine', 'ip', 'product', 'detail'].map((c) => [c, (l) => l[c === 'machine' ? 'hwid' : c]])]);
+        db.log('admin_export', { ip, detail: 'logs' });
+        return send(res, 200, 'text/csv; charset=utf-8', '\ufeff' + out, { 'content-disposition': `attachment; filename="keystamp-logs-${day}.csv"` });
+      }
       const body = csv(db.listKeys(), [['key', (k) => k.key], ['product', (k) => k.product], ['plan', (k) => k.plan], ['kind', (k) => k.kind], ['status', (k) => db.keyStatus(k, now)],
             ['email', (k) => k.email], ['machines', (k) => k.machines_used], ['checks', (k) => k.uses], ['created', (k) => isoDate(k.created)],
             ['expires', (k) => (k.expires == null ? 'never' : isoDate(k.expires))], ['last_seen', (k) => isoDate(k.last_seen)], ['banned', (k) => (k.banned ? 'yes' : '')], ['note', (k) => k.note]]);
@@ -352,7 +366,7 @@ async function api(req, res, pathname, query, ip) {
     }
     if (pathname === '/admin/api/webhooks') return json(res, 200, { webhooks: webhooks.list(), events: webhooks.EVENTS, deliveries: webhooks.deliveries(null, 30), now });
     if (pathname === '/admin/api/blocklist') return json(res, 200, { blocklist: db.listBlocks(), now });
-    if (pathname === '/admin/api/logs') return json(res, 200, { logs: db.recentLogs(Math.min(500, Math.max(1, Math.floor(Number(query.n)) || 200))), now });
+    if (pathname === '/admin/api/logs') return json(res, 200, { ...db.searchLogs(logFilters(query, 500)), now });
     if (pathname === '/admin/api/activity') {
       return json(res, 200, { events: db.eventsSince(Number(query.since) || 0), now });
     }
