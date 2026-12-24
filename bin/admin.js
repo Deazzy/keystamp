@@ -11,23 +11,53 @@ const releases = require('../src/releases');
 const webhooks = require('../src/webhooks');
 const team = require('../src/team');
 
-// Tiny flag parser: --flag value / --flag (boolean) / positionals.
-function parse(argv) {
-  const out = { _: [] };
+webhooks.queueOnly();
+
+// What each command takes: [plain arguments after the command, flags]. Anything else is refused:
+// an ignored typo could mint a lifetime key or change the wrong product.
+const LIMITS = 'max-ips ip-timeout machine-timeout first-use meta';
+const ACCEPTS = {
+  'product create': [1, 'name prefix'], 'product list': [0], 'product default': [1], 'product lock': [1], 'product unlock': [1], 'product pubkey': [1, 'product'],
+  'policy create': [1, `product kind days seats concurrent features offline-days ${LIMITS}`], 'policy list': [0, 'product'], 'policy delete': [1, 'product'],
+  'block add': [2, 'note'], 'block remove': [2], 'block list': [0],
+  'webhook add': [1, 'events'], 'webhook list': [0], 'webhook remove': [1], 'webhook test': [1],
+  'user add': [1, 'role'], 'user list': [0], 'user remove': [1], 'user disable': [1], 'user enable': [1], 'user password': [1],
+  'apikey create': [1, 'read'], 'apikey list': [0], 'apikey revoke': [1],
+  'release add': [1, 'product file branch notes feature publish'], 'release list': [0, 'product'],
+  'release publish': [1, 'product branch'], 'release unpublish': [1, 'product branch'], 'release delete': [1, 'product branch'], release: [2],
+  mint: [0, `product policy plan days key seats concurrent features offline-days note email no-hwid-lock ${LIMITS}`],
+  list: [0, 'product plan'], logs: [0, 'n product'], offline: [2, 'days out'], features: [2], seats: [2],
+  ban: [1], unban: [1], 'reset-hwid': [1], machines: [1], delete: [1],
+  genkeys: [0, 'id name force'], seal: [0, 'product text in'], measure: [1, 'product file custom-client off'], 'rotate-secret': [0, 'product'],
+};
+const SWITCHES = new Set(['first-use', 'no-hwid-lock', 'publish', 'read', 'force', 'custom-client', 'off']); // flags without a value
+const MAY_BE_EMPTY = new Set(['features', 'note', 'notes', 'email', 'meta', 'name']); // elsewhere an empty value is an unset shell variable
+
+// --flag value / --flag=value / --switch / plain arguments. Messages never repeat a value: it may be a secret.
+function parse(cmd, argv) {
+  const out = { _: [] }, flags = [];
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a.startsWith('--')) {
-      const name = a.slice(2);
-      const next = argv[i + 1];
-      if (next === undefined || next.startsWith('--')) out[name] = true;
-      else { out[name] = next; i++; }
-    } else out._.push(a);
+    const [, name, eq] = /^--([^=]*)(?:=(.*))?$/s.exec(argv[i]) || [];
+    if (name === undefined) { out._.push(argv[i]); continue; }
+    let value = eq;
+    if (!SWITCHES.has(name) && eq === undefined && argv[i + 1] !== undefined && !argv[i + 1].startsWith('--')) value = argv[++i];
+    flags.push([name, value]);
   }
+  const sub = `${cmd} ${out._[0]}`, hasSub = Object.hasOwn(ACCEPTS, sub);
+  if (!hasSub && !Object.hasOwn(ACCEPTS, cmd)) return out; // missing or unknown subcommand: the command prints its usage
+  const [max, names = ''] = ACCEPTS[hasSub ? sub : cmd], title = hasSub ? sub : cmd;
+  for (const [name, value] of flags) {
+    if (!names.split(' ').includes(name) || !name) throw new Error(`${title} has no flag --${safe(name)}   (see help)`);
+    if (SWITCHES.has(name)) {
+      if (value !== undefined) throw new Error(`--${name} takes no value`);
+    } else if (value === undefined || (!value.trim() && !MAY_BE_EMPTY.has(name))) throw new Error(`--${name} needs a value   (write --${name}=<value> if it starts with --)`);
+    out[name] = value ?? true;
+  }
+  if (out._.length - (hasSub ? 1 : 0) > max) throw new Error(`too many arguments for ${title}   (put quotes around a value with spaces; see help)`);
   return out;
 }
-const str = (v) => (v != null && v !== true ? String(v) : null);
-// null when --days is absent. A bare --days becomes NaN, which db.js refuses, never a lifetime key.
-const daysOf = (a) => (a.days == null ? null : Number(str(a.days)?.trim() || Number.NaN));
+const str = (v) => (v == null ? null : String(v));
+const daysOf = (a) => (a.days == null ? null : Number(a.days));
 // A limit, or `none` when the flag is absent. 0 means unlimited, so a missing or mistyped number is
 // refused instead of being read as 0.
 function whole(v, what, none = null) {
@@ -104,7 +134,7 @@ const product = {
   lock(a) { const id = a._[0]; console.log(db.setProductLocked(id, true) ? `Locked ${id}: every login and heartbeat is refused` : 'no such product'); },
   unlock(a) { const id = a._[0]; console.log(db.setProductLocked(id, false) ? `Unlocked ${id}` : 'no such product'); },
   pubkey(a) {
-    const p = db.getProduct(a._[0]) || pickProduct(a);
+    const p = pickProduct(a._[0] ? { product: a._[0] } : a);
     console.log(kc.loadPublicRaw(p).toString('base64'));
     console.log('C header:', kc.emitPublicHeader(p));
   },
@@ -149,20 +179,24 @@ function describePolicy(pol) {
 async function releaseVersions(a) {
   const [sub, version] = a._;
   const p = pickProduct(a), branch = str(a.branch) || 'stable';
+  const audit = (action, v) => db.log('admin_release_' + action, { product: p.id, detail: `via=cli ${branch}/${v}` }); // the panel logs its own
   if (sub === 'add') {
     const file = str(a.file);
     if (!version || !file) throw new Error('usage: release add <version> --file <path> [--branch b] [--notes ".."] [--feature f] [--publish]');
     const size = fs.statSync(file).size;
     let r = await releases.add({ product: p.id, version, branch, notes: str(a.notes), feature: str(a.feature), name: file }, fs.createReadStream(file), size);
-    if (a.publish) r = releases.setPublished(p.id, branch, version, true);
+    audit('add', r.version);
+    if (a.publish) { r = releases.setPublished(p.id, branch, version, true); audit('publish', r.version); }
     console.log(`${r.status === 'published' ? 'Published' : 'Added (draft)'} ${p.id} ${r.branch}/${r.version}  ${r.file_size} bytes  sha256 ${r.file_sha256}`);
   } else if (sub === 'list') {
     for (const r of releases.list(p.id)) console.log(`${r.branch}/${r.version}  ${r.status}  ${r.file_size} bytes  ${r.downloads} downloads${r.feature ? '  needs ' + safe(r.feature) : ''}`);
   } else if (['publish', 'unpublish'].includes(sub) && version) {
     releases.setPublished(p.id, branch, version, sub === 'publish');
+    audit(sub, version);
     console.log(`${sub === 'publish' ? 'Published' : 'Unpublished'} ${p.id} ${branch}/${version}`);
   } else if (sub === 'delete' && version) {
     releases.remove(p.id, branch, version);
+    audit('delete', version);
     console.log(`Deleted ${p.id} ${branch}/${version}`);
   } else throw new Error('usage: release add|list|publish|unpublish|delete ...  (see help)');
 }
@@ -191,7 +225,7 @@ const commands = {
   },
 
   // Outgoing webhooks. The secret is printed once, when you add one.
-  webhook(a) {
+  async webhook(a) {
     const [sub, arg] = a._;
     if (sub === 'list') {
       const rows = webhooks.list();
@@ -205,8 +239,10 @@ const commands = {
     }
     if (sub === 'remove' && arg) { webhooks.remove(arg, 'cli'); return console.log('Removed ' + arg); }
     if (sub === 'test' && arg) {
-      webhooks.test(arg);
-      return webhooks.deliverDue().then(() => console.log(webhooks.deliveries(arg, 1).map((d) => `${d.status} ${d.last_code ?? d.last_error ?? ''}`)[0]));
+      const id = webhooks.test(arg);
+      await webhooks.deliverOne(id);
+      const d = webhooks.deliveries(arg).find((x) => x.id === id);
+      return console.log(`${d.status} ${safe(d.last_code ?? d.last_error)}`);
     }
     throw new Error(`usage: webhook add <https-url> [--events ${webhooks.EVENTS.slice(0, 2).join(',')}]   webhook list|remove <id>|test <id>`);
   },
@@ -313,6 +349,7 @@ const commands = {
     if (!k || !hwid) throw new Error('usage: offline <key> <hwid> [--days 30] [--out file.lic]');
     const row = db.getKey(k);
     if (!row) throw new Error('no such key');
+    if (row.banned) throw new Error('this key is banned - unban it before making an offline file');
     const p = db.getProduct(row.product);
     const days = str(a.days) != null ? Number(a.days) : (row.offline_days || 30);
     const { file, validUntil } = offline.issue(p, row, hwid, days);
@@ -378,7 +415,19 @@ const commands = {
   measure(a) {
     const p = pickProduct(a);
     const file = a._[0] || str(a.file);
-    if (!file) throw new Error('usage: measure <path-to-client.exe-or-.dll> [--product id]');
+    if (a.off && !file && !a['custom-client']) {
+      kc.saveTextHash(p, ''); // the server reads this file at every heartbeat; empty means no proof is asked for
+      console.log(`Integrity proof turned off for "${p.id}". It takes effect at the next heartbeat, no restart needed.`);
+      if (!p.keys_dir) console.log('Note: if KEYSTAMP_TEXT_HASH/UNITY_TEXT_HASH is set where the server runs, it still wins - unset it and restart the server.');
+      return;
+    }
+    if (!file || a.off) throw new Error('usage: measure <path-to-client.exe-or-.dll> --custom-client [--product id]   measure --off [--product id]');
+    if (!a['custom-client']) {
+      throw new Error(`nothing was changed. After measuring, the server refuses every heartbeat without a correct integrity proof (tampered).
+None of the Keystamp SDKs can send one, so an app built with them would lose all its customers at their next heartbeat.
+  Your own client code sends the proof (docs/PROTOCOL.md)?  Add --custom-client.
+  Already measured by mistake?  Turn it off:  npm run admin -- measure --off --product ${p.id}`);
+    }
     const buf = fs.readFileSync(file);
     const e_lfanew = buf.readUInt32LE(0x3c);
     const numSections = buf.readUInt16LE(e_lfanew + 6);
@@ -425,9 +474,9 @@ Policies (licensing models: templates for keys):
                 [--concurrent N] [--features a,b] [--offline-days N] [--product id]
                 [--max-ips N] [--ip-timeout DAYS] [--machine-timeout DAYS]
                 [--first-use] (expiry counts from first activation) [--meta '{"tier":"gold"}']
-  policy list [--product id]        policy delete <name>
+  policy list [--product id]        policy delete <name> [--product id]
 
-Keys (add --product <id> to pick a product; default product otherwise):
+Keys (mint and list take --product <id>; mint uses the default product without it):
   mint --policy <name> [--email e]  mint from a policy (recommended)
   mint [--plan p] [--days N] [--seats N] [--concurrent N] [--features a,b] [--key K] [--note "..."]
                                     (--seats 0 = unlimited machines)
@@ -443,7 +492,8 @@ Keys (add --product <id> to pick a product; default product otherwise):
 
 Releases (update checks and downloads for activated keys):
   release add <version> --file <path> [--branch b] [--notes "..."] [--feature f] [--publish] [--product id]
-  release list | release publish|unpublish|delete <version> [--branch b]
+  release list [--product id]
+  release publish|unpublish|delete <version> [--branch b] [--product id]
 
 Team logins and API keys:
   user add <name> [--role support]   user list   user remove|disable|enable|password <name>
@@ -456,10 +506,12 @@ Blocklist (refused on every key):
 Outgoing webhooks:
   webhook add <https-url> [--events a,b]   webhook list   webhook remove <id>   webhook test <id>
 
-Client build helpers:
+Client build helpers (seal, rotate-secret and measure take --product <id>):
   seal --text "<s>" | --in <file>   seal a blob under the product's secret K -> C header
   rotate-secret                     new K + bump epoch (then rebuild the client)
-  measure <client.exe|.dll>         Windows only: enable the heartbeat integrity proof
+  measure <client.exe|.dll> --custom-client   Windows only: require the heartbeat integrity proof
+                                    (the SDKs can't send it: only for your own client code)
+  measure --off                     stop requiring the proof
   genkeys [--force]                 legacy: (re)generate the default product's keys
 `);
   },
@@ -467,6 +519,5 @@ Client build helpers:
 
 const argv = process.argv.slice(2);
 const cmd = argv[0];
-const a = parse(argv.slice(1));
 if (!cmd || cmd === 'help' || !Object.hasOwn(commands, cmd)) { commands.help(); process.exit(cmd && cmd !== 'help' ? 1 : 0); }
-Promise.resolve().then(() => commands[cmd](a)).catch((e) => { console.error('error:', e && e.message); process.exit(1); });
+Promise.resolve().then(() => commands[cmd](parse(cmd, argv.slice(1)))).catch((e) => { console.error('error:', e && e.message); process.exit(1); });

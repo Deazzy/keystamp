@@ -9,6 +9,7 @@ const { pipeline } = require('node:stream/promises');
 const { Transform } = require('node:stream');
 const cfg = require('./config');
 const db = require('./db');
+const kc = require('./crypto');
 const { parseFeatures, checkKey, now } = require('./licensing');
 
 const VERSION_RE = /^\d+(\.\d+){0,3}(-[0-9A-Za-z.]+)?$/;
@@ -85,6 +86,15 @@ function latest(product, branch = 'stable', features = null) {
   return best;
 }
 
+// A process killed during an upload leaves its .part file. A live upload keeps its file's time fresh.
+function dropStaleParts(dir) {
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.endsWith('.part')) continue;
+    const st = fs.statSync(path.join(dir, f), { throwIfNoEntry: false });
+    if (st && st.mtimeMs < Date.now() - 86_400_000) fs.rmSync(path.join(dir, f), { force: true });
+  }
+}
+
 // Streams `input` to a temp file (counting bytes, hashing as it goes), then moves it into place and
 // records a draft. Nothing is left behind on any failure.
 async function add({ product, version, branch, notes, feature, name }, input, declaredSize = null) {
@@ -98,6 +108,7 @@ async function add({ product, version, branch, notes, feature, name }, input, de
 
   const dir = fileDir(product);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  dropStaleParts(dir);
   const rec = { product, version, branch };
   const dest = filePath(rec), tmp = dest + '.' + crypto.randomBytes(6).toString('hex') + '.part';
   const hash = crypto.createHash('sha256');
@@ -155,14 +166,17 @@ function updateField(productId, keyRow, body) {
 }
 
 // ---- download (client route) ---------------------------------------------------------------
-function refuse(res, code, error) {
+// `error` is for older clients. { data, sig } is the signed reply, with its own type ('download_refused')
+// so it can never pass as the answer to another request.
+function refuse(res, code, error, product, hwid, nonce = '') {
+  const data = JSON.stringify({ v: cfg.proto, t: 'download_refused', product: product.id, status: 'fail', reason: error, hwid, nonce, ts: now() });
   res.writeHead(code, { 'content-type': 'application/json' });
-  res.end(JSON.stringify({ error }));
+  res.end(JSON.stringify({ error, data, sig: kc.sign(product, data).toString('base64') }));
 }
 
-// POST /v1/products/<id>/download  { key, hwid, version?, branch? }
-async function download({ res, ip, product }, { body, key, hwid }) {
-  const fail = (code, why) => { db.log('release_download_fail', { key, hwid, ip, detail: why, product: product.id }); return refuse(res, code, why); };
+// POST /v1/products/<id>/download  { key, hwid, version?, branch?, nonce? }
+async function download({ res, ip, product }, { body, key, hwid, nonce }) {
+  const fail = (code, why) => { db.log('release_download_fail', { key, hwid, ip, detail: why, product: product.id }); return refuse(res, code, why, product, hwid, nonce); };
   if (db.isLockedDown(product)) return fail(403, 'locked');
   if (!key || !hwid) return fail(403, 'bad_request');
   if (db.blocked(hwid, ip)) return fail(403, 'blocked');
