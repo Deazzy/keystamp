@@ -105,4 +105,23 @@ db.setRuntime('deleteExpiredAfterDays', 10);
 check('cleanup: removes keys expired longer than the setting', db.purgeExpiredKeys() >= 1 && !db.getKey(old) && !!db.getKey(fresh));
 check('cleanup: lifetime keys are never removed', !!db.getKey(k6));
 
+
+// ---- deleting old check-ins ------------------------------------------------------------------
+const hb = (e) => db.q('SELECT COUNT(*) c FROM logs WHERE event = ?').get(e).c;
+db.setRuntime('heartbeatRetentionDays', 0);
+db.q("DELETE FROM logs WHERE event = 'heartbeat_ok'").run();
+const others = db.totalEvents();
+for (let i = 0; i < 3; i++) db.log('heartbeat_ok', { key: k6, product: 'lim' });
+db.log('license_ok', { key: k6, product: 'lim' });
+t += 89 * DAY;
+db.log('heartbeat_ok', { key: k6, product: 'lim' });
+check('check-ins: 0 keeps them forever', db.forgetOldHeartbeats() === 0);
+db.q("DELETE FROM settings WHERE k = 'rt:heartbeatRetentionDays'").run();
+check('check-ins: kept for 90 days by default', db.runtime('heartbeatRetentionDays') === 90 && db.forgetOldHeartbeats() === 0);
+t += 2 * DAY;
+check('check-ins: a big clean-up goes in steps', db.forgetOldHeartbeats(90, 2) === 2 && hb('heartbeat_ok') === 2);
+db.sweepSessions();
+check('check-ins: the sweep deletes the old ones and keeps the recent one', hb('heartbeat_ok') === 1);
+check('check-ins: every other event stays', db.totalEvents() >= others + 2 && hb('license_ok') >= 1);
+
 done();

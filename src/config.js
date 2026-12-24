@@ -72,6 +72,10 @@ module.exports = {
   // stays, so counts and history still work. 0 keeps IPs forever.
   ipRetentionDays: intEnv('IP_RETENTION_DAYS', 30),
 
+  // Days to keep routine check-ins (heartbeat_ok) in the event log: nearly all of its rows. Logins,
+  // refusals, bans and admin actions always stay. 0 keeps check-ins forever.
+  heartbeatRetentionDays: intEnv('HEARTBEAT_RETENTION_DAYS', 90),
+
   // New free trials one internet address can start per app in 24 hours. Stops someone taking
   // endless trials by faking new machine IDs. 0 turns the cap off.
   trialsPerIpPerDay: intEnv('TRIALS_PER_IP_PER_DAY', 3),

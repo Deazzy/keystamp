@@ -645,6 +645,7 @@
         '<section class="panel set-card" id="set-limits">' + head(t('set.limits'), t('set.limitsSub')) + '<div class="panel-body"><form id="limitsForm" class="grid-form" novalidate>' +
           field('trialsPerIpPerDay', t('set.trials'), { type: 'number', attrs: 'required min="0" max="1000"', hint: t('set.trialsHint') }) +
           field('ipRetentionDays', t('set.ipKeep'), { type: 'number', attrs: 'required min="0" max="3650"', hint: t('set.ipKeepHint') }) +
+          field('heartbeatRetentionDays', t('set.hbKeep'), { type: 'number', attrs: 'required min="0" max="3650"', hint: t('set.hbKeepHint') }) +
           field('deleteExpiredAfterDays', t('set.delExpired'), { type: 'number', attrs: 'required min="0" max="3650"', hint: t('set.delExpiredHint') }) +
           '<div class="form-error" data-err role="alert"></div><div><button class="btn primary" type="submit">' + tx('set.saveLimits') + '</button></div></form></div></section>' +
         '<div id="proSettings"></div>' +
@@ -1538,7 +1539,7 @@
   }
   document.addEventListener('submit', (ev) => {
     if (ev.target.id === 'proForm') { ev.preventDefault(); void installPro(ev.target); }
-    if (ev.target.id === 'limitsForm') { ev.preventDefault(); void saveRuntime(ev.target, ['trialsPerIpPerDay', 'ipRetentionDays', 'deleteExpiredAfterDays']); }
+    if (ev.target.id === 'limitsForm') { ev.preventDefault(); void saveRuntime(ev.target, ['trialsPerIpPerDay', 'ipRetentionDays', 'heartbeatRetentionDays', 'deleteExpiredAfterDays']); }
   });
   function backupDialog() {
     formDialog({ title: t('set.backupDl'), lead: tx('set.backupLead'),

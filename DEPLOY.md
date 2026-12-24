@@ -156,6 +156,9 @@ address. Don't use it with `tailscale funnel --tcp`, which passes the header thr
 IP addresses in the event log are erased after 30 days (the events themselves stay).
 Change that with `KEYSTAMP_IP_RETENTION_DAYS`, or set it to `0` to keep them.
 
+Routine check-ins (heartbeats) are deleted from the event log after 90 days; logins, refusals, bans and
+admin actions stay. Change that with `KEYSTAMP_HEARTBEAT_RETENTION_DAYS`, or set it to `0` to keep them.
+
 One internet address can start at most 3 new free trials per app in 24 hours, so nobody can take
 endless trials by faking machine IDs. Change it with `KEYSTAMP_TRIALS_PER_IP_PER_DAY` (`0` turns it off).
 The cap only works when the server can see real addresses, so it needs `KEYSTAMP_TRUST_PROXY=1` behind a tunnel.

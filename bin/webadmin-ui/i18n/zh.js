@@ -526,6 +526,8 @@
   "set.digits6": "6 位数字",
   "set.epoch": "密钥纪元",
   "set.eventsLogged": "已记录事件",
+  "set.hbKeep": "常规心跳保留天数",
+  "set.hbKeepHint": "较早的心跳会从日志中删除；登录、拒绝和管理操作会保留。图表使用最近 30 天的数据。0 表示永久保留。",
   "set.ipKeep": "IP 地址保留天数",
   "set.ipKeepHint": "较早的 IP 会从日志中清除，事件保留。0 表示永久保留。",
   "set.language": "语言",

@@ -533,6 +533,8 @@
   "set.digits6": "6 cyfr",
   "set.epoch": "Epoka klucza",
   "set.eventsLogged": "Zapisane zdarzenia",
+  "set.hbKeep": "Przechowuj zwykłe heartbeaty przez (dni)",
+  "set.hbKeepHint": "Starsze heartbeaty są usuwane z logów; logowania, odmowy i działania administratorów zostają. Wykresy używają ostatnich 30 dni. 0 oznacza przechowywanie bez końca.",
   "set.ipKeep": "Przechowuj adresy IP przez (dni)",
   "set.ipKeepHint": "Starsze adresy IP są usuwane z logów, zdarzenia zostają. 0 oznacza przechowywanie bez końca.",
   "set.language": "Język",

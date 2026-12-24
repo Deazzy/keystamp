@@ -526,6 +526,8 @@
   "set.digits6": "6 dígitos",
   "set.epoch": "Época de clave",
   "set.eventsLogged": "Eventos registrados",
+  "set.hbKeep": "Conservar los latidos rutinarios durante (días)",
+  "set.hbKeepHint": "Los latidos más antiguos se borran de los registros; los inicios de sesión, los rechazos y las acciones de administración se conservan. Los gráficos usan los últimos 30 días. 0 los conserva siempre.",
   "set.ipKeep": "Conservar las direcciones IP durante (días)",
   "set.ipKeepHint": "Las IP más antiguas se borran de los registros; los eventos se conservan. 0 las conserva siempre.",
   "set.language": "Idioma",
