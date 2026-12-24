@@ -1370,7 +1370,13 @@ select, .toolbar select { /* own arrow: the browser's ignores padding */
 #sChart .empty-note { left: 76px; margin: 0; padding-bottom: 90px; } /* clear of the axis labels */
 
 /* long tables: the column names stay in sight under the page title, unless the table is so wide that it scrolls sideways (app.js sets .fits) */
-.panel:has(> .table-wrap.fits) { overflow: clip; }
+.panel:has(> .table-wrap.fits) { position: relative; overflow: clip; } /* clips the solid headings to the round corners */
+.panel:has(> .table-wrap.fits)::after { content: ""; position: absolute; inset: 0; z-index: 3; border-radius: inherit; box-shadow: var(--rim); pointer-events: none; } /* the pane's edge, over the headings */
+/* edge to edge, as in Logs; the same with and without .fits, or the table would keep switching */
+:is(#v-keys, #v-customers) .table-wrap { padding: 0 0 8px; }
+:is(#v-keys, #v-customers) :is(th, td):first-child { padding-left: 20px; }
+:is(#v-keys, #v-customers) :is(th, td):last-child { padding-right: 20px; }
+#v-keys .selcol { width: 50px; }
 .table-wrap.fits { overflow: visible; }
 .table-wrap.fits th { top: 64px; z-index: 2; background: var(--pane-tone); }
 
