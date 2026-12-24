@@ -23,6 +23,7 @@ Object.assign(process.env, {
   KEYSTAMP_HB_INTERVAL: process.env.KEYSTAMP_HB_INTERVAL || '20', // short heartbeats so you can watch them in the demo
   PORT: process.env.PORT || '8787',
   HOST: '127.0.0.1',
+  KEYSTAMP_ADMIN_HOST: '127.0.0.1',
 });
 
 const db = require('../src/db');
@@ -57,9 +58,26 @@ fs.writeFileSync(path.join(DEMO, 'app-config.json'), JSON.stringify({
 
 const { server } = require('../src/server');
 server.listen(cfg.port, cfg.host, () => {
-  const web = spawn(process.execPath, [path.join(ROOT, 'bin', 'webadmin.js')], { env: process.env, stdio: 'ignore' });
+  const web = spawn(process.execPath, [path.join(ROOT, 'bin', 'webadmin.js')], { env: process.env, stdio: ['ignore', 'pipe', 'inherit'] });
   process.on('exit', () => web.kill());
   process.on('SIGINT', () => process.exit(0));
+  // Print the panel's address only once OUR panel listens there: the port may belong to a real one
+  // (an SSH tunnel to your server uses the same number).
+  let ready = false;
+  web.on('exit', () => {
+    if (ready) return;
+    console.error(`\nThe demo's admin panel could not start. If port ${cfg.adminPort} is in use, set KEYSTAMP_ADMIN_PORT to a free one.`);
+    process.exit(1);
+  });
+  let said = '';
+  web.stdout.on('data', (d) => {
+    if (ready) return;
+    said += d;
+    if (said.includes('web admin on http')) { ready = true; banner(); }
+  });
+});
+
+function banner() {
   const token = require('../src/admin-token').load();
   const b = `http://localhost:${cfg.port}`;
   console.log(`
@@ -86,4 +104,4 @@ server.listen(cfg.port, cfg.host, () => {
 
   Ctrl+C to stop. Delete the demo-data folder to start over.
 `);
-});
+}

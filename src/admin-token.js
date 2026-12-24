@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const cfg = require('./config');
+const { writePrivate } = require('./crypto');
 
 function tokenFile() { return path.join(cfg.keysDir, 'admin_token.txt'); }
 
@@ -26,8 +27,8 @@ function fromEnv() { return !!cfg.env('ADMIN_TOKEN', null); }
 
 function rotate() {
   const t = crypto.randomBytes(24).toString('base64url');
-  fs.mkdirSync(cfg.keysDir, { recursive: true });
-  fs.writeFileSync(tokenFile(), t, { mode: 0o600 });
+  fs.mkdirSync(cfg.keysDir, { recursive: true, mode: 0o700 });
+  writePrivate(tokenFile(), t);
   return t;
 }
 

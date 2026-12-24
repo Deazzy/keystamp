@@ -39,6 +39,16 @@ function sha256(...bufs) {
 
 // ---- key material ----------------------------------------------------------
 
+// Replaces a secret file in one step, owner-only: a reader (or a power cut) gets the old content or
+// the new, never an empty file, and a loose mode on the old file is not kept.
+function writePrivate(file, data) {
+  const tmp = `${file}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmp, data, { mode: 0o600, flag: 'wx', flush: true });
+    fs.renameSync(tmp, file);
+  } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+}
+
 function keysExist(product) {
   const p = paths(product);
   return fs.existsSync(p.priv) && fs.existsSync(p.secret);
@@ -49,34 +59,63 @@ function genKeys(product, force = false) {
   fs.mkdirSync(p.dir, { recursive: true, mode: 0o700 });
   privateDir(cfg.keysDir);
   privateDir(p.dir);
-  if (!force && keysExist(product)) {
-    throw new Error('keys already exist - refusing to overwrite (pass --force to replace them; this invalidates every client build of this product)');
+  if (!force) {
+    if (keysExist(product)) throw new Error('keys already exist - refusing to overwrite (pass --force to replace them; this invalidates every client build of this product)');
+    const [have, missing] = fs.existsSync(p.priv) ? [p.priv, p.secret] : [p.secret, p.priv];
+    if (fs.existsSync(have)) throw new Error(`${have} exists but ${path.basename(missing)} is missing - refusing to overwrite. Restore the missing file from your backup (new keys invalidate every client build of this product)`);
   }
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
   const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' });
-  // An Ed25519 SPKI DER ends with the 32-byte raw public key.
-  const spki = publicKey.export({ type: 'spki', format: 'der' });
-  const rawPub = spki.subarray(spki.length - 32);
+  const rawPub = rawPublic(publicKey);
   const secret = crypto.randomBytes(32);
 
-  fs.writeFileSync(p.priv, privPem, { mode: 0o600 });
-  fs.writeFileSync(p.pubRaw, rawPub);
-  fs.writeFileSync(p.secret, secret, { mode: 0o600 });
-  _cache.delete(p.priv);
-  emitPublicHeader(product, rawPub);
+  // Without force, 'wx' on the secret decides which of two processes creates the product. The private
+  // key goes last: privateKey() switches to it only once the public key matches.
+  const made = [];
+  const create = (file, data) => {
+    const fd = fs.openSync(file, 'wx', 0o600);
+    made.push(file);
+    try { fs.writeFileSync(fd, data); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  };
+  const write = force ? writePrivate : create;
+  try {
+    write(p.secret, secret);
+    writePrivate(p.pubRaw, rawPub);
+    write(p.priv, privPem);
+    emitPublicHeader(product, rawPub);
+  } catch (e) {
+    for (const file of made) fs.rmSync(file, { force: true }); // so creating the product can be retried
+    throw e;
+  }
   return { rawPub, secret };
 }
+
+// An Ed25519 SPKI DER ends with the 32-byte raw public key.
+function rawPublic(publicKey) { return publicKey.export({ type: 'spki', format: 'der' }).subarray(-32); }
 
 // keys/ holds signing keys, secrets and the admin token: owner-only. No-op on Windows.
 function privateDir(dir) {
   try { fs.chmodSync(dir, 0o700); } catch { /* unsupported FS */ }
 }
 
-const _cache = new Map(); // private key file -> KeyObject
+const _cache = new Map(); // private key file -> { key, stamp }
+// `genkeys --force` runs in another process, so a changed file is loaded again. While the files on
+// disk are missing, unreadable or not a matching pair, the key already in use keeps signing.
 function privateKey(product) {
   const file = paths(product).priv;
-  if (!_cache.has(file)) _cache.set(file, crypto.createPrivateKey(fs.readFileSync(file)));
-  return _cache.get(file);
+  const cached = _cache.get(file);
+  try {
+    const st = fs.statSync(file);
+    const stamp = `${st.mtimeMs}:${st.ino}:${st.size}`;
+    if (cached && cached.stamp === stamp) return cached.key;
+    const key = crypto.createPrivateKey(fs.readFileSync(file));
+    if (cached && !rawPublic(crypto.createPublicKey(key)).equals(loadPublicRaw(product))) return cached.key;
+    _cache.set(file, { key, stamp });
+    return key;
+  } catch (e) {
+    if (cached) return cached.key;
+    throw e;
+  }
 }
 
 function loadSecret(product) {
@@ -85,7 +124,7 @@ function loadSecret(product) {
 
 function rotateSecret(product) {
   const K = crypto.randomBytes(32);
-  fs.writeFileSync(paths(product).secret, K, { mode: 0o600 });
+  writePrivate(paths(product).secret, K);
   return K;
 }
 
@@ -221,7 +260,7 @@ ${cArray(`${N}_SEALED_TAG`, tag)}
 
 module.exports = {
   DEFAULT_SEAL_MAGIC, LEGACY_SEAL_MAGIC,
-  paths, keysDirFor, keysExist, genKeys, privateKey, loadSecret, rotateSecret, loadPublicRaw,
+  paths, keysDirFor, keysExist, writePrivate, genKeys, privateKey, loadSecret, rotateSecret, loadPublicRaw,
   loadTextHash, saveTextHash,
   sign, verify, publicKeyFromRaw, seal, unseal, sealWith, unsealWith, sha256,
   emitPublicHeader, emitSealedHeader,

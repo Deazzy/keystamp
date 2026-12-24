@@ -5,7 +5,7 @@
 // can make a file that passes.
 //
 // File format, one line, pasted into Settings > Keystamp Pro or saved where KEYSTAMP_PRO_LICENSE
-// points:   KSPRO1.<base64url JSON payload>.<base64url Ed25519 signature of the payload part>
+// points:   KSPRO1.<base64url JSON payload>.<base64url Ed25519 signature of "KSPRO1.<payload part>">
 // Payload:  { v: 1, id, name, email, issued, expires, features: ["pro"] }   (times in unix sec)
 //
 // When a Pro license expires, Pro turns off after a 14-day grace period: the Stripe webhook and
