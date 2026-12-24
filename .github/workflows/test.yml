@@ -79,5 +79,7 @@ jobs:
       - run: pip install cryptography
       - run: npm ci
       - run: node test/sdks-test.js | tee "$RUNNER_TEMP/test.log"
+      - run: node test/audit-sdk-native-test.js | tee -a "$RUNNER_TEMP/test.log"
+      - run: node test/audit-sdk-js-py-test.js | tee -a "$RUNNER_TEMP/test.log"
       # C++ is covered on Linux only.
       - run: "! grep -E '^ +skip +(Python|Go|C#) SDK' \"$RUNNER_TEMP/test.log\""
