@@ -40,7 +40,8 @@ function page(handler, { hash = '' } = {}) {
     querySelector: (s) => { const m = /data-sel="([^"]*)"/.exec(s); return m ? get('#keysBody').children.map((c) => c.box).find((b) => b && b.dataset.sel === m[1]) || null : get(s); },
     querySelectorAll: (s) => (s === '.view, #drawer' ? ['#v-keys', '#v-settings', '#drawer'].map(get) : s.includes('rowsel') || s.includes('data-sel') ? get('#keysBody').querySelectorAll(s) : []), getElementById: (i) => get('#' + i), createElement: (t) => new El(t), addEventListener: (e, f) => (on[e] ||= []).push(f) };
   const window = { addEventListener: (e, f) => (wOn[e] ||= []).push(f), KSBackdrop: { setPro() {}, extra: [], own: null, current: 'engraving', allowVideo: false, paused: false } };
-  const quiet = (f, ms) => { delays.push(ms || 0); const h = setTimeout(f, Math.min(ms || 0, 5)); h.unref(); return h; };
+  // Short waits are cut to 5 ms. Long ones (a toast going away) never end, or a slow machine would miss the toast.
+  const quiet = (f, ms) => { delays.push(ms || 0); const h = setTimeout(f, ms >= 1000 ? 60_000 : Math.min(ms || 0, 5)); h.unref(); return h; };
   const box = { window, document, location: { hash, reload: () => { reloads++; } }, navigator: { language: 'en' }, localStorage: { getItem: () => null, setItem() {} }, console,
     matchMedia: () => ({ matches: true, addEventListener() {} }), setTimeout: quiet, clearTimeout, setInterval: (f, ms) => { intervals.push({ f, ms }); return intervals.length; }, clearInterval() {}, requestAnimationFrame: () => 0, cancelAnimationFrame() {},
     performance, CSS: { escape: String }, URL, URLSearchParams, ResizeObserver: class { observe() {} }, FormData: class { constructor(f) { this.v = f.values || {}; } *[Symbol.iterator]() { yield* Object.entries(this.v); } get(k) { return this.v[k] ?? null; } },
