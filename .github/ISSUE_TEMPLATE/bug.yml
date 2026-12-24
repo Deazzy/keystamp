@@ -1,0 +1,48 @@
+name: Bug report
+description: Something doesn't work the way it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Issues are public. Leave out license keys, tokens and customer details.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include what you expected, and any error message.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Keystamp version
+      placeholder: 2.0.0, or a commit
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Where is the problem?
+      options:
+        - Server
+        - Web admin
+        - Command line
+        - JavaScript SDK
+        - Python SDK
+        - Go SDK
+        - C# SDK or Unity
+        - C++ SDK
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system and Node version
+      placeholder: Raspberry Pi OS 12, Node 24
