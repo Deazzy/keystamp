@@ -25,9 +25,14 @@ Every reply the client trusts looks like:
 3. Check `t` (message type) and `product` match what you asked for.
 
 Every answer from a client endpoint (init, license, heartbeat, deactivate, trial, offline) is
-signed, refusals included. Only transport-level errors (bad JSON, rate limit, unknown product)
-come back as `{ "error": "..." }` with an
-HTTP error code and are **never** a reason to grant access.
+signed, refusals included; for `download`, see [Downloads](#downloads). Only transport-level errors
+(bad JSON, a body over 8 KB, rate limit, unknown product) come back as `{ "error": "..." }` with an
+HTTP error code and are **never** a reason to grant access. (`init` is the exception for bad JSON: it
+answers as if no nonce was sent, so the nonce check fails.)
+
+**Limits.** The server trims spaces around `key` and `hwid`, and keeps the first 256 characters of
+`hwid` and the first 128 of `nonce`. Replies echo the shortened value, so stay within these or your
+own checks will fail.
 
 ## Login: init, then license
 
@@ -55,7 +60,10 @@ Signed data on success:
   features,     // array of feature flags, e.g. ["export","sync"]
   seats, seats_used,   // machines allowed (0 = unlimited) / activated
   concurrent,   // floating limit: machines running at once (0 = no limit)
-  hb_interval, ts }
+  hb_interval,
+  meta,         // object with the seller's custom fields, {} if none
+  update,       // only when a newer release exists, see Downloads
+  ts }
 ```
 
 On refusal: `{ v:1, t:"license", product, status:"fail", reason, challenge, ts }`
@@ -64,7 +72,11 @@ Check: `challenge` equals the one from init, `nonce` equals yours, `hwid` equals
 
 **Reasons:** `invalid_key`, `banned`, `expired`, `hwid_mismatch` (1-machine key already used on
 another machine), `seat_limit` (multi-machine key is full), `concurrent_limit` (floating key: too
-many machines running right now), `bad_session`, `bad_request`, `locked`.
+many machines running right now), `ip_limit` (used from too many addresses), `blocked` (this machine
+or address is on the seller's blocklist), `bad_session`, `bad_request`, `locked`.
+
+`bad_session` says nothing about the key: the session expired, was already used, or the server no
+longer has it. Start again from init, and never delete a cached license because of it.
 
 ## Heartbeat: `POST /v1/products/<id>/heartbeat`
 
@@ -72,16 +84,17 @@ Every `hb_interval` seconds (default 180) while the app runs.
 
 Request: `{ "key": "...", "hwid": "...", "nonce": "<fresh random>", "proof": "<optional>" }`
 
-Signed data: `{ v:1, t:"heartbeat", product, status:"ok"|"fail", nonce, hwid, kid, plan, expires, secret, epoch, kind, features, reason, ts }`
+Signed data: `{ v:1, t:"heartbeat", product, status:"ok"|"fail", nonce, hwid, kid, plan, expires, secret, epoch, kind, features, meta, update, reason, ts }`
 
 On success the reply names what it approved: `hwid` is the machine id that was checked and `kid` is
-the first 32 hex characters of `SHA-256(license key)`. A client must refuse the reply (`replay`) if
+the first 32 hex characters of `SHA-256(license key)`, with the spaces around the key trimmed. A client must refuse the reply (`replay`) if
 either is present and differs from what it sent, so nobody can swap in another machine's approval
 while keeping the nonce. Servers before 2026-12 don't send them; their absence is allowed.
 
 Feature flags can change between heartbeats (an upgrade, a downgrade), so apply the latest list.
 Floating keys also fail with `not_activated` (this machine deactivated: log in again) or
-`concurrent_limit` (its slot was taken after it stopped checking in).
+`concurrent_limit` (its slot was taken after it stopped checking in). With the
+[integrity proof](#integrity-proof-optional-windows-pe-only) on, a wrong proof fails with `tampered`.
 
 Check `nonce`. On `status:"fail"` shut the licensed features down. On network errors, allow a few
 missed beats before giving up so a brief outage doesn't kill the app.
@@ -102,6 +115,7 @@ Request: `{ "hwid", "nonce" }`. Signed reply
 Check `nonce` and `hwid` match what you sent, and `status == "ok"`; then activate that key
 normally. One trial per machine per product: asking again returns the same key, so reinstalling
 doesn't restart the clock. Needs a policy of kind `trial` on the product (`no_trial` otherwise).
+`trial_limit` means this address started too many trials in the last 24 hours.
 
 ## Offline license files
 
@@ -112,7 +126,7 @@ file (or the admin makes one with `admin offline <key> <hwid>`):
 { "format": "keystamp-license-v1", "data": "<JSON string>", "sig": "<base64 Ed25519>" }
 ```
 
-`data` = `{ v:1, t:"offline", product, key, hwid, plan, kind, features, expires, issued, valid_until }`.
+`data` = `{ v:1, t:"offline", product, key, hwid, plan, kind, features, meta, expires, issued, valid_until }`.
 
 To check it with no network: verify `sig` over `data` with the product public key, then check
 `t == "offline"`, `product`, `hwid == this machine`, and `valid_until > now`. Only keys whose policy
@@ -122,6 +136,23 @@ sets `offline_days` can request one, and floating keys (`max_concurrent > 0`) ne
 A refusal is a signed envelope too, with `data` =
 `{ v, t:"offline_refused", product, hwid, nonce, status:"fail", reason, ts }`. Its own type means
 it can never be mistaken for a license file; check the `nonce` before showing the `reason`.
+
+## Downloads
+
+To ask for updates, add `version` (your app's version, like `1.2.3` or `1.2.3-beta.1`) and optionally
+`branch` (default `stable`) to the license and heartbeat requests. When a newer published release
+exists that this key may have, the signed reply carries `update: { version, sha256, size, notes }`.
+
+`POST /v1/products/<id>/download` with `{ "key", "hwid", "nonce", "version", "branch" }` (the last two
+optional; without `version` you get the newest on the branch) returns the file itself. The machine
+must be activated on the key. The file and its `x-sha256` header are **not** signed: compare the
+file's SHA-256 with `update.sha256` from the signed reply before you use it.
+
+A refusal has HTTP status 403, 404 or 429 and the body `{ "error": "<reason>", "data": "...", "sig": "..." }`,
+where `data` = `{ v, t:"download_refused", product, status:"fail", reason, hwid, nonce, ts }`. `error` is
+unsigned and only there for older clients; verify `sig`, `nonce` and `hwid`, then use `reason`. Besides
+the reasons above it can be `not_activated`, `no_release`, `feature_required` (the key lacks the
+release's feature flag) or `download_limit` (20 files per key per day). Older servers send `error` only.
 
 ## Sealed blobs (optional)
 
@@ -137,12 +168,17 @@ MAGIC             = "KEYSTAMP-SEAL-v1"   (products upgraded from a pre-products 
 
 ## Integrity proof (optional, Windows PE only)
 
-If `admin measure <client.exe>` was run for the product, heartbeats must include
+If `admin measure <client.exe> --custom-client` was run for the product, heartbeats must include
 `proof = base64( SHA256( K || SHA256(.text section bytes) || nonce ) )`.
 
 The client computes this about itself, and K is released to every licensed client, so the proof is
 self-reporting: a modified client that knows the original hash can still produce it. It catches
 casual patching, not a determined attacker with a valid key.
+
+**Only measure an app whose own client code sends the proof.** None of the Keystamp SDKs can send a
+correct one. Once a product is measured, every heartbeat without a correct proof is refused with `tampered`,
+which ends the session. `admin measure --off [--product id]` turns the check off again from the next
+heartbeat, without a restart.
 
 ## Recommended client behaviour
 
@@ -165,14 +201,19 @@ elsewhere.
 reached (network error, a reply that isn't a signed envelope, or HTTP 429), fall back to the
 cached envelope: verify its signature, check `t == "license"`, `product`, `status == "ok"` and
 `hwid == this machine`, refuse if `ts` is more than a day in the future (`clock`) or `expires` has
-passed, and accept it until `ts + grace` (default 7 days; `grace_expired` after that). A definite
-refusal (any signed `status: "fail"`, or `bad_signature`) deletes the cached envelope, so a banned
+passed, and accept it until `ts + grace` (default 7 days; `grace_expired` after that). On `bad_session`
+do one fresh init + license at once; if that also gives `bad_session`, treat it like a server that
+can't be reached. A definite
+refusal (any signed `status: "fail"` except `bad_session`, or `bad_signature`) deletes the cached envelope, so a banned
 key never gets offline grace.
 
-**While running.** Heartbeat every `hb_interval` seconds. If the cached envelope is more than a day
-old, do a full init + license instead, and save the new envelope, so the offline grace always counts
-from recently. A refusal ends the session; a network failure is tolerated while the cached envelope
-is within its grace.
+**While running.** Heartbeat every `hb_interval` seconds. If the last full login (init + license) was
+more than a day ago, or the app is running from its cache, do a full login instead and save the new
+envelope, so the offline grace always counts from recently. When a heartbeat's `expires`, `plan` or
+`features` differ from the last full login (a renewal, an upgrade), do a full login right away, so the
+cached copy is current. A refusal ends the session. A network failure is tolerated while the cached
+envelope is within its grace. If the approval could not be cached (grace 0, a folder that can't be
+written), 3 lost beats in a row are tolerated and the 4th ends the session.
 
 **Errors.** Report the server's `reason` code as-is, plus `no_key`, `offline`, `grace_expired`,
 `clock`, `bad_signature`, `bad_response` and `replay` from the client side.
@@ -180,5 +221,6 @@ is within its grace.
 ## Legacy routes
 
 `POST /api/init`, `/api/license`, `/api/heartbeat` serve the **default product** and reply
-without the `product`, `seats`, `seats_used` and `hb_interval` fields, exactly like the original single-app protocol.
+without the `product`, `kind`, `features`, `seats`, `seats_used`, `concurrent`, `hb_interval`, `meta` and
+`update` fields (nor `hwid` and `kid` on a heartbeat), exactly like the original single-app protocol.
 New clients should use the `/v1/products/<id>/...` routes.
