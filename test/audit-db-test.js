@@ -50,7 +50,7 @@ async function main() {
   const hb = cfg.hbIntervalSec;
   check('unseen for 400 s is offline at the normal heartbeat', hb === 180 && db.onlineKeys().length === 0);
   cfg.hbIntervalSec = 600;
-  check('but online when clients check in every 600 s', db.onlineKeys().length === 1);
+  check('but online when clients check in every 600 s', db.onlineKeys().length === 1 && db.onlineWindowSec() === 720);
   cfg.hbIntervalSec = hb;
   check('the IP sweep only reads rows that have an IP', plan('UPDATE logs SET ip = NULL WHERE ip IS NOT NULL AND ts < 5').includes('idx_logs_with_ip'));
   check('recent events are found by event and time', /idx_logs_event_ts \(event=\? AND ts>\?\)/.test(plan("SELECT key FROM logs WHERE event IN ('heartbeat_ok', 'license_ok') AND ts >= 5")));

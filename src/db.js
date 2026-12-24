@@ -1056,7 +1056,8 @@ function isLockedDown(product = null) {
 
 // Keys seen (login or heartbeat) within the last `sec` seconds, with their last-seen time.
 // By default 5 minutes, or longer when clients check in less often than that.
-function onlineKeys(sec = Math.max(300, cfg.hbIntervalSec + 120)) {
+function onlineWindowSec() { return Math.max(300, cfg.hbIntervalSec + 120); }
+function onlineKeys(sec = onlineWindowSec()) {
   return q(
     `SELECT key, MAX(ts) last, COUNT(*) beats FROM logs
      WHERE event IN ('heartbeat_ok','license_ok') AND ts >= ? AND key IS NOT NULL
@@ -1128,6 +1129,6 @@ module.exports = {
   mintKey, setBanned, moneyBan, transaction, resetHwid, releaseMachine, setMaxMachines, deleteKey, listKeys, recentLogs, log,
   extendExpiry, makeLifetime, setPlan, setNote, loginsPerDay, requestsPerDay, topFailingKeys, checksByHourOfWeek,
   getSetting, setSetting, runtime, runtimeAll, setRuntime, registerRuntime, runtimeSpec, recordSale, replaceRefund,
-  renameProduct, backupTo, isLockedDown, onlineKeys, keyStats,
+  renameProduct, backupTo, isLockedDown, onlineKeys, onlineWindowSec, keyStats,
   countEvents, totalEvents, topFailReasons, eventsSince,
 };

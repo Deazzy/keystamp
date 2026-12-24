@@ -580,7 +580,7 @@
     }
     if (view === 'activity') {
       el.innerHTML =
-        '<div class="panel flush"><div class="panel-head"><h2>' + tx('ov.onlineNow') + '</h2><span class="sub">' + tx('act.seen5') + '</span></div><div class="table-wrap"><table><thead><tr><th>' + tx('common.key') + '</th><th>' + tx('common.lastSeen') + '</th><th class="num">' + tx('act.checkins') + '</th></tr></thead><tbody id="onlineBody">' + skelRows(3, 3) + '</tbody></table></div><div id="onlineEmpty" class="empty hidden">' + tx('act.nobody') + '</div></div>' +
+        '<div class="panel flush"><div class="panel-head"><h2>' + tx('ov.onlineNow') + '</h2><span class="sub" id="onlineSub"></span></div><div class="table-wrap"><table><thead><tr><th>' + tx('common.key') + '</th><th>' + tx('common.lastSeen') + '</th><th class="num">' + tx('act.checkins') + '</th></tr></thead><tbody id="onlineBody">' + skelRows(3, 3) + '</tbody></table></div><div id="onlineEmpty" class="empty hidden">' + tx('act.nobody') + '</div></div>' +
         '<div class="panel flush"><div class="panel-head"><h2>' + tx('act.live') + '</h2><span class="sub">' + tx('act.updates') + '</span></div><div class="panel-body" id="actFeed"></div></div>' +
         '<p class="muted small">' + tx('act.shared') + '</p>';
     }
@@ -709,7 +709,7 @@
     }
     countTo($('#stTotal'), k.total, fmtInt); setText($('#stTotald'), t('ov.bound', { n: num(k.bound) }));
     countTo($('#stActive'), k.active, fmtInt); setText($('#stActived'), k.unused ? t('ov.unused', { n: num(k.unused) }) : k.total ? t('ov.pctAll', { n: Math.round(k.active / k.total * 100) }) : ' ');
-    countTo($('#stOnline'), k.online, fmtInt); setText($('#stOnlined'), t('ov.seen5'));
+    countTo($('#stOnline'), k.online, fmtInt); setText($('#stOnlined'), t('ov.seen5', { n: num(k.onlineMin) }));
     countTo($('#stAttn'), k.expired + k.banned, fmtInt); setText($('#stAttnd'), t('ov.expBanN', { e: num(k.expired), b: num(k.banned) }));
     drawBars(); drawGauge(); drawHeat(); drawDonut();
     setText($('#ok1h'), num(a.ok1h)); setText($('#fail1h'), num(a.fail1h)); setText($('#ok24'), num(a.ok24)); setText($('#fail24'), num(a.fail24));
@@ -1293,6 +1293,7 @@
   function updateActivity() {
     const ov = S.ov; if (!ov || !S.built.activity) return;
     const on = ov.onlineKeys;
+    setText($('#onlineSub'), t('act.seen5', { n: num(ov.keys.onlineMin) }));
     reconcile($('#onlineBody'), on, { id: (o) => o.key, tag: 'tr',
       init: (tr, o) => { tr.className = 'click'; tr.tabIndex = 0; tr.dataset.key = o.key; },
       html: (o) => '<td class="mono">' + esc(o.key) + '</td><td class="muted">' + esc(agoT(short(o.last, ov.now))) + '</td><td class="num">' + num(o.beats) + '</td>' });

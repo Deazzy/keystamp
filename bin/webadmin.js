@@ -176,6 +176,7 @@ function overview() {
       expired: keys.filter((k) => k.expires != null && k.expires < now).length,
       bound: keys.filter((k) => k.machines_used > 0).length,
       online: online.length,
+      onlineMin: Math.ceil(db.onlineWindowSec() / 60), // how recently a key was seen to count as online
     },
     activity: {
       ok1h: db.countEvents('license_ok', now - 3600),
