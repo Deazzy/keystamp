@@ -3,7 +3,7 @@ import type { EventEmitter } from 'node:events';
 
 export type Reason =
   | 'no_key' | 'invalid_key' | 'banned' | 'expired' | 'hwid_mismatch' | 'seat_limit' | 'concurrent_limit'
-  | 'not_activated' | 'release_limit' | 'offline_active' | 'locked' | 'no_trial' | 'offline_not_allowed' | 'offline'
+  | 'not_activated' | 'release_limit' | 'offline_active' | 'locked' | 'no_trial' | 'trial_limit' | 'bad_session' | 'bad_request' | 'tampered' | 'offline_not_allowed' | 'offline'
   | 'grace_expired' | 'rate_limited' | 'clock' | 'bad_signature' | 'bad_file' | 'ip_limit' | 'blocked' | 'bad_response' | 'replay'
   | (string & {});
 
@@ -79,8 +79,10 @@ export class Keystamp extends EventEmitter {
   activate(key: string): Promise<License>;
   check(key?: string): Promise<License>;
   startTrial(): Promise<License>;
+  /** Sign out. If the seat couldn't be given back this rejects and keeps the key, so you can call it again. */
   deactivate(): Promise<void>;
   close(): Promise<void>;
+  /** Ends the background checks. An activate() or check() still waiting rejects with 'not_activated'. */
   stop(): void;
   on(event: 'revoked', listener: (err: LicenseError) => void): this;
   on(event: 'change', listener: (lic: License) => void): this;
@@ -94,6 +96,7 @@ export interface OfflineLicenseInfo {
 export class LicenseClient {
   constructor(options: { server: string; product: string; publicKey: string; fetchImpl?: typeof fetch; timeoutMs?: number; version?: string; branch?: string });
   activate(key: string, machineId: string): Promise<LicenseInfo>;
+  /** Leave `proof` out: a valid one must cover a nonce made inside this call, so no value you pass can match. */
   heartbeat(key: string, machineId: string, proof?: string): Promise<Pick<LicenseInfo, 'plan' | 'kind' | 'features' | 'meta' | 'expires' | 'secret' | 'update'>>;
   deactivate(key: string, machineId: string): Promise<true>;
   startTrial(machineId: string): Promise<{ key: string; expires: Date | null; existing: boolean }>;
