@@ -1,7 +1,7 @@
 # Add licensing to your app in 5 minutes
 
 This page takes you from nothing to "my app refuses to run without a valid key" in about five
-minutes. You need Node 18+ for the server, plus the toolchain for whichever language your app is
+minutes. You need Node 20+ for the server, plus the toolchain for whichever language your app is
 written in.
 
 | Your app is written in | SDK | What you copy into your project |

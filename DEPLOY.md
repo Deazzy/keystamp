@@ -1,6 +1,6 @@
 # Deploying Keystamp
 
-The license server is a small Node.js app with a SQLite database. Anything that runs Node 18+
+The license server is a small Node.js app with a SQLite database. Anything that runs Node 20+
 works: a Raspberry Pi at home, a $5 VPS, or a container. This guide uses a Linux box with
 systemd, and shows two ways to put it on the internet over HTTPS **without opening router ports**:
 Tailscale Funnel (no domain needed) or Cloudflare Tunnel (your own domain).
@@ -13,7 +13,7 @@ don't matter much.
 ## 1. Install
 
 ```bash
-# Node 18 LTS or newer
+# Node 20 or newer
 curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
 sudo apt-get install -y nodejs
 

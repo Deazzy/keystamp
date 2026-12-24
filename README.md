@@ -7,7 +7,7 @@
 <br>
 
 [![License: FCL-1.0-MIT](https://img.shields.io/badge/license-FCL--1.0--MIT-b8341a?style=flat&labelColor=1b1b1b)](LICENSE.md)
-[![Node 18 or newer](https://img.shields.io/badge/node-18%2B-b8341a?style=flat&labelColor=1b1b1b)](package.json)
+[![Node 20 or newer](https://img.shields.io/badge/node-20%2B-b8341a?style=flat&labelColor=1b1b1b)](package.json)
 [![SQLite database](https://img.shields.io/badge/database-SQLite-b8341a?style=flat&labelColor=1b1b1b)](DEPLOY.md)
 [![Runs on a Raspberry Pi](https://img.shields.io/badge/runs%20on-Raspberry%20Pi-b8341a?style=flat&labelColor=1b1b1b)](DEPLOY.md)
 
@@ -31,7 +31,7 @@ on a Raspberry Pi. There are client SDKs for [JavaScript](sdk/js), [Python](sdk/
 
 ## Try the demo
 
-You need Node 18 or newer.
+You need Node 20 or newer.
 
 ```bash
 git clone https://github.com/Deazzy/keystamp.git && cd keystamp
