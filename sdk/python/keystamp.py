@@ -831,21 +831,19 @@ class Keystamp:
                     self._gen += 1
                     revoked = e
                 else:
+                    # If the current license isn't on disk (grace 0, unwritable folder, terms that just
+                    # changed), first ride out a brief outage on what the server said last.
+                    self._missed += 1
                     try:
-                        cached = self._from_cache(cur.key)
-                        if not cur.offline:
-                            self.license = cached
+                        if cur.offline or self._cached or self._missed > MAX_MISSED:
+                            cached = self._from_cache(cur.key)
+                            if not cur.offline:
+                                self.license = cached
                         self._schedule()
                     except LicenseError as ge:
-                        # With no cache to fall back on (grace 0, unwritable folder), a brief outage is
-                        # still tolerated.
-                        self._missed += 1
-                        if cur.offline or self._cached or self._missed > MAX_MISSED:
-                            self.license = self._in_use = None
-                            self._gen += 1
-                            revoked = ge
-                        else:
-                            self._schedule()
+                        self.license = self._in_use = None
+                        self._gen += 1
+                        revoked = ge
             if revoked is not None:
                 self.on_revoked(revoked)
 

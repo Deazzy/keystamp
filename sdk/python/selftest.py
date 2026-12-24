@@ -119,7 +119,8 @@ def session_checks():
     ks._check(ks._gen)
     ks._check(ks._gen)
     ks.stop()
-    assert ks.license.plan == "p2" and not ks._cached
+    ks._check(ks._gen)
+    assert ks.license.plan == "p2" and not ks._cached and not ks.license.offline
 
     # A full disk keeps the saved key, but can't keep the approval of a refused one.
     ks = app()
