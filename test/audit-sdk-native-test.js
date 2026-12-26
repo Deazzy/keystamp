@@ -3,6 +3,7 @@
 // or sign-out goes wrong. Each SDK's selftest plays the app; this file plays a scripted license server.
 // Skips a language whose toolchain isn't installed. The rules are the same as for JS and Python.
 const { check, done } = require('./_tmpenv');
+const buildCpp = require('./_cpp');
 const { spawn, spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -84,16 +85,8 @@ const BUILD = {
     return [exe, []];
   },
   'C++'() {
-    const cxx = ['c++', 'g++', 'clang++'].find((c) => works(c, ['--version']).status === 0);
-    const inc = ['/opt/homebrew/opt/openssl@3', '/usr/local/opt/openssl@3'].flatMap((d) => (fs.existsSync(d) ? [`-I${d}/include`, `-L${d}/lib`] : []));
-    const probe = path.join(tmp, 'probe.cpp');
-    fs.writeFileSync(probe, '#include <curl/curl.h>\n#include <openssl/evp.h>\nint main() { curl_global_init(0); EVP_MD_CTX_free(EVP_MD_CTX_new()); }\n');
-    const cc = (src, exe) => works(cxx, ['-std=c++17', '-O1', ...inc, '-o', exe, src, '-lcurl', '-lcrypto', '-lpthread']);
-    if (!cxx || cc(probe, path.join(tmp, 'probe')).status !== 0) return null;
-    const exe = path.join(tmp, 'cpp');
-    const b = cc(path.join(sdk, 'cpp', 'selftest', 'selftest.cpp'), exe);
-    if (b.status !== 0) console.log(b.stderr);
-    return [exe, []];
+    const exe = buildCpp(tmp);
+    return exe && [exe, []];
   },
   'C#'() {
     if (works('dotnet', ['--version']).status !== 0) return null;

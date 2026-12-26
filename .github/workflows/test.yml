@@ -81,5 +81,32 @@ jobs:
       - run: node test/sdks-test.js | tee "$RUNNER_TEMP/test.log"
       - run: node test/audit-sdk-native-test.js | tee -a "$RUNNER_TEMP/test.log"
       - run: node test/audit-sdk-js-py-test.js | tee -a "$RUNNER_TEMP/test.log"
-      # C++ is covered on Linux only.
+      # C++ has a job of its own below.
       - run: "! grep -E '^ +skip +(Python|Go|C#) SDK' \"$RUNNER_TEMP/test.log\""
+
+  sdk-cpp:
+    name: C++ SDK tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # As sdk/cpp/README.md tells Windows developers to build it. On a Mac the tests build it themselves.
+      - name: Build with Visual C++
+        if: runner.os == 'Windows'
+        run: |
+          "$VCPKG_INSTALLATION_ROOT/vcpkg" install curl openssl --triplet x64-windows
+          cmake -S sdk/cpp -B build-cpp -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
+          cmake --build build-cpp --config Release
+          echo "KEYSTAMP_CPP_SELFTEST=build-cpp/Release/keystamp_selftest.exe" >> "$GITHUB_ENV"
+      - run: node test/sdks-test.js | tee "$RUNNER_TEMP/test.log"
+      - run: node test/audit-sdk-native-test.js | tee -a "$RUNNER_TEMP/test.log"
+      - run: "! grep -E '^ +skip +C\\+\\+ SDK' \"$RUNNER_TEMP/test.log\""
