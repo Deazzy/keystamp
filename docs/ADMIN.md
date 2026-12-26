@@ -7,6 +7,7 @@ npm run admin -- help
 npm run admin -- product create|list|default|lock|unlock|pubkey
 npm run admin -- policy create|list|delete
 npm run admin -- mint --policy <name> [--product id] [--email e]
+npm run admin -- import --lemon-squeezy [--dry-run] | import <file>   # keys from another service, see IMPORT.md
 npm run admin -- list | machines <key> | release <key> <hwid> | seats <key> <N> | features <key> a,b
 npm run admin -- ban <key> | unban <key> | reset-hwid <key> | delete <key> | logs
 npm run admin -- offline <key> <hwid> [--days N]          # signed offline license file
@@ -78,13 +79,14 @@ src/releases.js      release files, update checks, downloads
 src/admin-token.js   the admin token for the HTTP admin API (and first-time web admin setup)
 src/webadmin-auth.js web admin sign-in: scrypt password, sessions, CSRF, lockout, TOTP 2FA
 src/offline.js       signed offline license files
+src/import-keys.js   bringing keys from another service
 src/addon.js         loads the Keystamp Pro add-on when it is installed
 bin/                 admin CLI, web admin
 sdk/                 client SDKs (js, python, go, csharp, cpp) and `npm run snippet`
 examples/unity/      drop-in Unity license screen
 examples/juce/       audio plugin with a license screen
 scripts/             npm run demo and its helpers
-docs/                quickstart, protocol spec, billing
+docs/                quickstart, protocol spec, billing, importing keys
 test/                npm test (throwaway database and keys)
 keys/                SECRET: each app's signing keys (keys/<id>/). Never ship, always back up
 data/                the database

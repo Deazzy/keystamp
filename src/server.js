@@ -67,15 +67,18 @@ async function readJson(req, limit) {
 }
 
 // Reads a client request's JSON body and cleans the fields every client endpoint uses.
-async function readClientBody(req) {
+// `key` is the key as stored here. `typed` is what the client sent, for replies it compares with that.
+async function readClientBody({ req, product }) {
   let body;
   try {
     body = await readJson(req);
     for (const v of Object.values(body)) String(v); // throws on a value that can't be text, like {"toString":1}
   } catch { throw new BadRequest('bad request'); }
+  const typed = String(body.key || '').trim();
   return {
     body,
-    key: String(body.key || '').trim(),
+    typed,
+    key: db.storedKey(product.id, typed),
     hwid: String(body.hwid || '').trim().slice(0, 256),
     nonce: String(body.nonce || '').slice(0, 128),
   };
@@ -164,8 +167,8 @@ async function handleInit(ctx) {
 }
 
 async function handleLicense(ctx) {
-  const { req, ip, product } = ctx;
-  const { body, key, hwid } = await readClientBody(req);
+  const { ip, product } = ctx;
+  const { body, key, hwid } = await readClientBody(ctx);
   const sessionid = String(body.sessionid || '');
   const challenge = String(body.challenge || '');
 
@@ -208,8 +211,8 @@ async function handleLicense(ctx) {
 // stops getting 'ok' here, so the client tears down mid-session. Replay-safe via the client
 // nonce echoed in the signed reply.
 async function handleHeartbeat(ctx) {
-  const { req, ip, product } = ctx;
-  const { body, key, hwid, nonce } = await readClientBody(req);
+  const { ip, product } = ctx;
+  const { body, key, typed, hwid, nonce } = await readClientBody(ctx);
 
   const fail = (reason) => {
     db.log('heartbeat_fail', { key, hwid, ip, detail: reason, product: product.id });
@@ -237,7 +240,7 @@ async function handleHeartbeat(ctx) {
   // Name the machine and license this approval is for, so a client can tell that nobody swapped
   // them in transit. /v1 only: the legacy reply keeps its original shape.
   const bound = {};
-  if (!ctx.legacy) { bound.hwid = hwid; bound.kid = keyId(key); }
+  if (!ctx.legacy) { bound.hwid = hwid; bound.kid = keyId(typed); }
   reply(ctx, {
     v: cfg.proto,
     t: 'heartbeat',
@@ -257,8 +260,8 @@ async function handleHeartbeat(ctx) {
 
 // The app is closing or moving to another PC: give the seat back. Signed, nonce-echoed reply.
 async function handleDeactivate(ctx) {
-  const { req, ip, product } = ctx;
-  const { key, hwid, nonce } = await readClientBody(req);
+  const { ip, product } = ctx;
+  const { key, hwid, nonce } = await readClientBody(ctx);
   const r = key && hwid ? db.deactivate(product, key, hwid, 'app') : { ok: false, reason: 'bad_request' };
   db.log(r.ok ? 'deactivate_ok' : 'deactivate_fail', { key, hwid, ip, detail: r.ok ? r.released : r.reason, product: product.id });
   reply(ctx, { v: cfg.proto, t: 'deactivate', product: product.id, status: r.ok ? 'ok' : 'fail',
@@ -269,8 +272,8 @@ async function handleDeactivate(ctx) {
 // Like every other /v1 reply it is signed and echoes the client's nonce, so a forged or replayed
 // reply can't hand the app a key the server never issued.
 async function handleTrial(ctx) {
-  const { req, ip, product } = ctx;
-  const { body, hwid, nonce } = await readClientBody(req);
+  const { ip, product } = ctx;
+  const { body, hwid, nonce } = await readClientBody(ctx);
   const base = { v: cfg.proto, t: 'trial', product: product.id, hwid, nonce };
   const fail = (reason) => reply(ctx, { ...base, status: 'fail', reason, ts: db.now() });
   if (db.isLockedDown(product)) return fail('locked');
@@ -285,8 +288,8 @@ async function handleTrial(ctx) {
 // Activate this machine, then hand back a signed license file it can use without the network.
 // A refusal is signed too, with its own type ('offline_refused') so it can never pass as a file.
 async function handleOffline(ctx) {
-  const { req, res, ip, product } = ctx;
-  const { key, hwid, nonce } = await readClientBody(req);
+  const { res, ip, product } = ctx;
+  const { key, hwid, nonce } = await readClientBody(ctx);
   const fail = (reason) => reply(ctx, { v: cfg.proto, t: 'offline_refused', product: product.id, status: 'fail',
                                          reason, hwid, nonce, ts: db.now() });
   if (db.isLockedDown(product)) return fail('locked');
@@ -309,7 +312,7 @@ async function handleOffline(ctx) {
 const CLIENT_ACTIONS = {
   init: handleInit, license: handleLicense, heartbeat: handleHeartbeat,
   deactivate: handleDeactivate, trial: handleTrial, offline: handleOffline,
-  download: async (ctx) => releases.download(ctx, await readClientBody(ctx.req)),
+  download: async (ctx) => releases.download(ctx, await readClientBody(ctx)),
 };
 
 // ---- admin API (for a developer's own shop/backend) -------------------------

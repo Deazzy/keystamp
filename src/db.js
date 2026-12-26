@@ -201,6 +201,7 @@ function migrate() {
   `);
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_keys_product ON keys(product);
+    CREATE INDEX IF NOT EXISTS idx_keys_nocase ON keys(key COLLATE NOCASE); -- storedKey()
     CREATE INDEX IF NOT EXISTS idx_trials_key ON trials(key);
     -- The overview asks "these events since then" every few seconds; the IP sweep runs every minute.
     CREATE INDEX IF NOT EXISTS idx_logs_event_ts ON logs(event, ts);
@@ -527,6 +528,16 @@ function forgetOldHeartbeats(days = runtime('heartbeatRetentionDays'), limit = 5
 function getKey(key) {
   return q('SELECT * FROM keys WHERE key = ?').get(key);
 }
+
+// A key as this server spells it, from how a customer typed it: capitals don't matter. An exact match
+// wins, and a spelling that could mean two keys is not guessed. Anything else comes back unchanged.
+function storedKey(product, typed) {
+  if (getKey(typed)?.product === product) return typed;
+  const rows = q('SELECT key FROM keys WHERE key = ? COLLATE NOCASE AND product = ? LIMIT 2').all(typed, product);
+  return rows.length === 1 ? rows[0].key : typed;
+}
+// Is there a key with this text, whatever its capitals or product?
+function keyTaken(key) { return !!q('SELECT 1 FROM keys WHERE key = ? COLLATE NOCASE').get(key); }
 
 function machinesOf(key) {
   return q('SELECT hwid, first_seen, last_seen FROM machines WHERE key = ? ORDER BY first_seen').all(key);
@@ -1132,7 +1143,7 @@ module.exports = {
   now, open, close,
   getProduct, listProducts, defaultProduct, setDefaultProduct, createProduct, productEpoch, bumpEpoch, setProductLocked,
   createSession, consumeSession, sweepSessions, forgetOldIps, forgetOldHeartbeats,
-  getKey, seatLimit, machinesOf, setMaxIps, setMetadata, metaOf, parseMetadata, purgeExpiredKeys,
+  getKey, storedKey, keyTaken, seatLimit, machinesOf, setMaxIps, setMetadata, metaOf, parseMetadata, purgeExpiredKeys,
   blockAdd, blockRemove, listBlocks, blocked, ipKey, startKeyClock, dropTimedOut, evaluateKey, heartbeatCheck, deactivate, activeWindowSec,
   count, expiryAt, MAX_EXPIRY, createPolicy, getPolicy, listPolicies, deletePolicy, keyKind, keyStatus, parseFeatures, setFeatures, setMaxConcurrent,
   usersPerDay, startTrial, findKeyBy, setBilling, setExpires, firstTimeEvent, forgetEvent, rememberPeriodEnd, periodEndOf,
