@@ -1,0 +1,53 @@
+name: JUCE example
+
+# Building JUCE takes a few minutes, so this only runs when the example or the C++ SDK changes.
+on:
+  push:
+    branches: [main]
+    paths: ['examples/juce/**', 'sdk/cpp/**', '.github/workflows/juce-example.yml']
+  pull_request:
+    paths: ['examples/juce/**', 'sdk/cpp/**', '.github/workflows/juce-example.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plugin:
+    name: Plugin (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, pluginval: Linux, sha256: c01c49d8063965c4c2dea8324468336768f5c9139e0b1caebde14c2400b55352, run: xvfb-run -a ./pluginval }
+          - { os: macos-latest, pluginval: macOS, sha256: 3c4c533bda0c5059eea3ddaea752d757ee2025041f0f47e6bcb0e87f6082b29f, run: ./pluginval.app/Contents/MacOS/pluginval }
+          - { os: windows-latest, pluginval: Windows, sha256: c08e61ce3b96db41636f8ec7e76f4c7e2c13ebdac7fa1b5a1f52b4f32ec715ab, run: ./pluginval.exe }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libfontconfig1-dev libfreetype-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev xvfb
+      - run: npm ci
+      - run: cmake -S examples/juce -B build -DCMAKE_BUILD_TYPE=Release -DKEYSTAMP_EXAMPLE_TESTS=ON
+      - run: cmake --build build --config Release --parallel 4
+      - run: node examples/juce/test/run.js build
+      - name: Check the plugin with pluginval
+        env:
+          ZIP: https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_${{ matrix.pluginval }}.zip
+        run: |
+          curl -fsSL -o pluginval.zip "$ZIP"
+          node -e "if (require('crypto').createHash('sha256').update(require('fs').readFileSync('pluginval.zip')).digest('hex') !== '${{ matrix.sha256 }}') process.exit(1)"
+          unzip -q pluginval.zip
+          ${{ matrix.run }} --strictness-level 10 --validate "build/KeystampExample_artefacts/Release/VST3/Keystamp Example.vst3"

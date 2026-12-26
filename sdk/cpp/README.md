@@ -25,6 +25,9 @@ if (ks.revoked()) { showMessage(ks.revokedReason().userMessage()); quit(); }
 ks.close();
 ```
 
+**Audio plugins:** don't quit when a license is refused, because that closes the customer's host. Start from
+the [JUCE example](../../examples/juce), which shows a license screen and stays silent.
+
 Network calls block: call `check()`/`activate()` from a worker thread if your UI can't wait up to
 10 seconds. Background re-checks run on their own thread; `onRevoked`/`onChange` callbacks run on
 that thread too, so polling `revoked()` from your main loop is usually simpler.

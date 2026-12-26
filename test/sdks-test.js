@@ -214,11 +214,8 @@ async function main() {
 
   {
     // C++: build the header-only SDK's self-check if a compiler, libcurl and OpenSSL are present.
-    const exe = path.join(tmpCache('cpp'), 'selftest');
-    const src = path.join(__dirname, '..', 'sdk', 'cpp', 'selftest', 'selftest.cpp');
-    const cxx = ['c++', 'g++', 'clang++'].find((c) => has(c, ['--version']));
-    const built = cxx && spawnSync(cxx, ['-std=c++17', '-O1', '-o', exe, src, '-lcurl', '-lcrypto', '-lpthread'], { encoding: 'utf8' }).status === 0;
-    if (built) {
+    const exe = require('./_cpp')(tmpCache('cpp'));
+    if (exe) {
       const key = db.mintKey({ product: 'sdkapp', policy: 'pro' }).key;
       const key2 = db.mintKey({ product: 'sdkapp', policy: 'pro' }).key;
       const r = await run(exe, [base, 'sdkapp', pub, key, 'CPP-MACHINE', key2, tmpCache('cppc'), flakyBase]);

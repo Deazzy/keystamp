@@ -82,6 +82,7 @@ src/addon.js         loads the Keystamp Pro add-on when it is installed
 bin/                 admin CLI, web admin
 sdk/                 client SDKs (js, python, go, csharp, cpp) and `npm run snippet`
 examples/unity/      drop-in Unity license screen
+examples/juce/       audio plugin with a license screen
 scripts/             npm run demo and its helpers
 docs/                quickstart, protocol spec, billing
 test/                npm test (throwaway database and keys)
