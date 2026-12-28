@@ -65,6 +65,7 @@ async function reading() {
   check('CSV: a space before a quote is not part of the key', readFile(`email, key\nx, "${k}"`)[0].key === k);
   check('CSV: a disabled column counts', readFile(`key,disabled\n${k},true`)[0].disabled === 'true');
   check('a file with one page of several is refused', /has 1 of 250 keys/.test(problem(() => readFile(JSON.stringify({ meta: { page: { total: 250 } }, data: [a] })))));
+  check('two columns that could both be the end date or the key are refused, not guessed', ['key,limit,expires,expires_at\nx,1,,2026-01-01', 'license,license_key\nBasic,x', 'key,Key\nx,y'].every((t) => /more than one column/.test(problem(() => readFile(t)))));
   check('CSV without a key column is refused', /header line/.test(problem(() => readFile('a,b\n1,2'))));
   check('a CSV cut off inside a quote is refused', /cut off/.test(problem(() => readFile('key,email\nx,"abc'))));
   check('broken JSON is refused', /not valid JSON/.test(problem(() => readFile('{"data":['))));
@@ -115,6 +116,11 @@ async function importing() {
   ops.perform('lifetime', kDated, {}, { via: 'test' });
   check('nor puts an end date on a key made lifetime here', load(items, { update: true }).changed === 0 && db.getKey(kDated).expires === null);
 
+  const forgiven = lemon({ disabled: 1, status: 'disabled' }), kForgiven = forgiven.attributes.key;
+  load([forgiven]);
+  ops.perform('unban', kForgiven, {}, { via: 'test' });
+  r = load([forgiven], { update: true });
+  check('nor bans a key again that you unbanned here, but names it', r.changed === 0 && r.banned === 0 && r.unbanned.join() === kForgiven.slice(-4) && why(kForgiven) !== 'banned');
 
   const sold = lemon({ expires_at: next, activation_limit: 2 }), kSold = sold.attributes.key;
   load([sold]);
@@ -153,6 +159,13 @@ async function importing() {
   const mix = [lemon(), lemon({ product_id: 11 }), lemon({ product_id: 11 })];
   check('keys for several products are listed, not mixed', /10 {2}1 keys\n {2}11 {2}2 keys/.test(problem(() => load(mix))));
   check('--from-product picks one', load(mix, { fromProduct: '11', dryRun: true }).added === 2 && /No keys for product 99/.test(problem(() => load(mix, { fromProduct: '99' }))));
+  const rowsOf = (...rows) => readFile(['key,limit,expires,product_id', ...rows].join('\n')), left = count();
+  const cut = rowsOf(`${crypto.randomUUID()},1,,10`, `${crypto.randomUUID()},1,,11`, `${crypto.randomUUID()},1,10`);
+  check('a broken row is refused, with its own number, when --from-product picks too', /^key 3 has a different number of cells/.test(problem(() => importKeys(p, cut, { fromProduct: '10' }))) && count() === left);
+  check('a broken row does not look like a second product', /^key 2 has a different number of cells/.test(problem(() => importKeys(p, [cut[0], cut[2]]))));
+  const some = importKeys(p, rowsOf(`${crypto.randomUUID()},1,,10`, `${crypto.randomUUID()},1,,11`, `${crypto.randomUUID()},1,,`), { fromProduct: '10', dryRun: true });
+  check('keys that --from-product leaves out are counted', some.added === 1 && some.skipped === 2);
+  check('keys that will never expire are counted', some.endless === 1);
   const day = importKeys(p, readFile(`key,status,activation_limit,expires\n${crypto.randomUUID()},active,,2027-03-31`), { seats: 4, dryRun: true });
   check('--seats fills an empty limit', day.unlimited === 0 && day.dated === 1);
   const dayKey = crypto.randomUUID();

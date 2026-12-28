@@ -40,6 +40,9 @@ const SCRIPT = {
     return n === 2 ? {} : null;
   },
   callback: (t) => (t === 'heartbeat' ? { status: 'fail', reason: 'banned' } : {}), // C++ only: the second login is slow
+  // C++ only. Odd beats bring a new plan, which causes a full login; even beats are refused.
+  shared: (t, n) => (t === 'heartbeat' && n % 2 === 0 ? { status: 'fail', reason: 'banned' } : { plan: t === 'heartbeat' || (t === 'license' && (n === 3 || n === 5)) ? 'max' : 'pro' }),
+  folder: () => ({}), // C++ only: the other SDKs' languages have Unicode paths built in
   kid: (t, n) => ({ kid: sha(n === 1 ? 'K' : 'OTHER') }),
   atomic: () => ({}),
 };
@@ -66,13 +69,14 @@ const server = http.createServer((req, res) => {
 });
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-native-'));
-const works = (cmd, args, opts) => spawnSync(cmd, args, { encoding: 'utf8', ...opts });
-const run = (cmd, args) => new Promise((resolve) => {
-  const ch = spawn(cmd, args, { env: process.env });
+const works = (cmd, args, opts) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 180_000, killSignal: 'SIGKILL', ...opts });
+const run = (cmd, args, env) => new Promise((resolve) => {
+  const ch = spawn(cmd, args, { env: { ...process.env, ...env }, timeout: 60_000, killSignal: 'SIGKILL' });
   let out = '';
   ch.stdout.on('data', (d) => { out += d; });
   ch.stderr.on('data', (d) => { out += d; });
-  ch.on('close', (code) => resolve({ code, out }));
+  ch.on('error', (e) => { out += e; });
+  ch.on('close', (code, signal) => resolve({ code, out: signal ? `${out}\nstopped by ${signal} (the limit is 60 seconds)` : out }));
 });
 
 // Each returns [command, first arguments], or null without the toolchain. A selftest that doesn't build fails.
@@ -105,6 +109,8 @@ const TITLES = {
   late: 'a login still waiting at stop() is dropped, and its floating seat given back',
   badsession: "bad_session is tried again and keeps the offline cache; a ban doesn't",
   callback: 'quitting while onRevoked waits on a new login does not crash the app',
+  shared: 'a running copy leaves the saved key alone after another copy switched keys or signed out',
+  folder: 'the key is saved in the right folder when the user and app names are not in the local alphabet',
   kid: "a heartbeat matches a key with stray spaces, and not another license's reply",
   atomic: 'another copy of the app never sees the saved key missing during a save',
 };
@@ -115,16 +121,19 @@ const TITLES = {
   for (const [lang, build] of Object.entries(BUILD)) {
     const cmd = build();
     if (!cmd) { console.log(`  skip  ${lang} SDK sessions (toolchain not installed)`); continue; }
-    await Promise.all(Object.keys(TITLES).filter((name) => name !== 'callback' || lang === 'C++').map(async (name) => {
+    await Promise.all(Object.keys(TITLES).filter((name) => !['callback', 'shared', 'folder'].includes(name) || lang === 'C++').map(async (name) => {
       const id = `${encodeURIComponent(lang)}-${name}`;
       const cache = path.join(tmp, id);
-      const r = await run(cmd[0], [...cmd[1], 'session', name, `${base}/${id}`, pub, cache]);
+      const home = path.join(tmp, 'Имя 名');
+      const r = await run(cmd[0], [...cmd[1], 'session', name, `${base}/${id}`, pub, cache],
+        name === 'folder' ? { HOME: home, XDG_CONFIG_HOME: home, LOCALAPPDATA: home } : {});
       const c = states[id]?.count || {};
       let ok = r.code === 0 && r.out.includes('ALL OK');
       if (name === 'renew') ok &&= c.license >= 2 && states[id].lost > 0;
       if (name === 'differs') ok &&= c.license === 2 && c.heartbeat >= 4;
       if (name === 'upgrade') ok &&= fs.readFileSync(path.join(cache, 'keystamp-p.json'), 'utf8').includes('max');
       if (name === 'grace0') ok &&= c.license === 1 && c.heartbeat === 8;
+      if (name === 'folder') ok &&= fs.existsSync(path.join(home, process.platform === 'darwin' ? 'Library/Application Support' : '', 'Ключ', 'keystamp-p.json'));
       if (name === 'late') ok &&= c.deactivate === 1;
       if (name === 'atomic') ok &&= fs.readdirSync(cache).join() === 'keystamp-p.json' && (process.platform === 'win32' || (fs.statSync(path.join(cache, 'keystamp-p.json')).mode & 0o777) === 0o600);
       if (!ok) console.log(r.out, c);

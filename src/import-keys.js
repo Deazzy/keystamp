@@ -7,7 +7,7 @@
 //
 // It is all or nothing: one bad row means no key is imported. A key that is already here is left
 // alone unless `update` is set, and even then nothing is taken from the customer except by a ban, and
-// a ban is never lifted.
+// neither a ban nor an unban made here is undone.
 const db = require('./db');
 
 const API = 'https://api.lemonsqueezy.com/v1/license-keys';
@@ -83,6 +83,10 @@ function readFile(text) {
   const [head, ...rows] = parseCsv(text);
   const names = (head || []).map((h) => h.trim().toLowerCase().replaceAll(/[\s-]+/g, '_'));
   const at = Object.fromEntries(Object.entries(COLUMNS).map(([field, known]) => [field, names.findIndex((n) => known.includes(n))]));
+  for (const known of Object.values(COLUMNS)) {
+    const same = names.filter((n) => known.includes(n)); // guessing which one counts could lose an end date or a ban
+    if (same.length > 1) throw new Error(`This file has more than one column for the same thing (${same.join(', ')}). Keep the right one.`);
+  }
   if (at.key < 0) throw new Error('This file needs a header line with a "key" or "license_key" column.');
   return rows.map((cells) => {
     if (cells.length !== names.length) return { broken: true };
@@ -151,12 +155,13 @@ function clean(r, { seats, lifetime, at }) {
 }
 
 // Only the seller knows which of their products a key is for, so a mix is never imported by accident.
+// A broken row can't say which product it is for, so it stays in and is refused.
 function pickSource(records, fromProduct) {
   const n = new Map();
-  for (const r of records) n.set(String(r.from ?? ''), (n.get(String(r.from ?? '')) || 0) + 1);
+  for (const r of records) if (!r.broken) n.set(String(r.from ?? ''), (n.get(String(r.from ?? '')) || 0) + 1);
   if (fromProduct != null) {
     if (!n.has(String(fromProduct))) throw new Error(`No keys for product ${fromProduct} were found.`);
-    return records.filter((r) => String(r.from ?? '') === String(fromProduct));
+    return records.filter((r) => r.broken || String(r.from ?? '') === String(fromProduct));
   }
   if (n.size > 1) throw new Error('These keys are for more than one product. Import one at a time with --from-product:\n' + [...n].map(([id, c]) => `  ${id || '(none)'}  ${c} keys`).join('\n'));
   return records;
@@ -166,38 +171,40 @@ function pickSource(records, fromProduct) {
 
 function importKeys(product, records, { policy = null, seats = null, lifetime = false, fromProduct = null, update = false, dryRun = false, via = 'unknown' } = {}) {
   if (!records.length) throw new Error('No keys were found.');
-  records = pickSource(records, fromProduct);
+  const all = records.length;
+  records = pickSource(records.map((r, i) => ({ ...r, n: i + 1 })), fromProduct);
   if (policy && !db.getPolicy(product.id, policy)) throw new Error(`no policy "${policy}" on product ${product.id}`);
   return db.transaction(() => {
     const at = db.now(), problems = [], rows = [], spelled = new Set();
-    records.forEach((r, i) => {
+    records.forEach((r) => {
       // Only the end of the key, as Lemon Squeezy shows it: this text ends up in terminals and tickets.
       const tail = /[!-~]{8}([!-~]{4})$/.exec(r.key ?? '');
-      const bad = (why) => problems.push(`key ${i + 1}${tail ? ` (ends in ${tail[1]})` : ''} ${why}`);
+      const bad = (why) => problems.push(`key ${r.n}${tail ? ` (ends in ${tail[1]})` : ''} ${why}`);
       const c = clean(r, { seats, lifetime, at });
       if (typeof c === 'string') return bad(c);
       if (spelled.has(c.key.toLowerCase())) return bad('is in the list twice');
       spelled.add(c.key.toLowerCase());
       const here = db.getKey(c.key);
       if (here ? here.product !== product.id : db.keyTaken(c.key)) return bad(here ? 'already belongs to another product here' : 'differs only in capitals from a key that is already here');
-      rows.push({ ...c, here });
+      rows.push({ ...c, here, unbanned: !!here && c.banned && !here.banned && db.everUnbanned(c.key) });
     });
     if (problems.length) throw new ImportError(problems);
 
-    const sum = { found: rows.length, added: 0, unchanged: 0, changed: 0, banned: 0, expired: 0, unlimited: 0, dated: 0, active: 0, lower: [] };
+    const sum = { found: rows.length, added: 0, unchanged: 0, changed: 0, banned: 0, expired: 0, unlimited: 0, dated: 0, endless: 0, active: 0, skipped: all - rows.length, lower: [], unbanned: [] };
     for (const r of rows) {
       const diff = r.here && changes(r, at);
       if (!r.here) sum.added++; else if (diff.length) sum.changed++; else sum.unchanged++;
       if (r.here && lower(r, at)) sum.lower.push(r.key.slice(-4));
-      if (r.banned) sum.banned++;
+      if (r.unbanned) sum.unbanned.push(r.key.slice(-4));
+      else if (r.banned) sum.banned++;
       else if (r.expires != null && r.expires < at) sum.expired++;
-      else { if (r.expires != null) sum.dated++; if (r.used) sum.active++; }
+      else { if (r.expires == null) sum.endless++; else sum.dated++; if (r.used) sum.active++; }
       if (r.seats === 0) sum.unlimited++;
       if (dryRun || (r.here && !(update && diff.length))) continue;
       if (!r.here) db.mintKey({ product: product.id, policy, key: r.key, maxMachines: r.seats, email: r.email, note: r.note, kind: r.expires == null ? 'perpetual' : 'subscription' });
       if (!r.here || diff.includes('expiry')) db.setExpires(r.key, r.expires);
       if (diff && diff.includes('seats')) db.setMaxMachines(r.key, r.seats);
-      if (r.banned && !(r.here && r.here.banned)) db.setBanned(r.key, true, 'admin');
+      if (!r.here ? r.banned : diff.includes('ban')) db.setBanned(r.key, true, 'admin');
       // One line per key in the log, but no outgoing webhooks: nobody bought anything just now.
       db.log('admin_import', { key: r.key, product: product.id, detail: `via=${via} ${diff ? 'updated ' + diff.join(',') : 'added'}` });
     }
@@ -207,14 +214,14 @@ function importKeys(product, records, { policy = null, seats = null, lifetime = 
 
 // What the other service gives this customer that this server doesn't yet, and `lower`: whether it gives
 // them less. Less is only reported, because you may have extended the key or added computers here. A
-// ban here stays, whoever made it. Two dates that are both over mean the same.
+// ban here stays, whoever made it, and a key you unbanned here is only reported too. Two dates that are both over mean the same.
 const never = (e) => e ?? Infinity, unlimited = (n) => n || Infinity;
 const bothOver = ({ here, expires }, at) => never(expires) < at && never(here.expires) < at;
 
 function changes(r, at) {
-  const { here, seats, expires, banned } = r;
+  const { here, seats, expires, banned, unbanned } = r;
   return [unlimited(seats) > unlimited(db.seatLimit(here)) && 'seats', never(expires) > never(here.expires) && !bothOver(r, at) && 'expiry',
-          banned && !here.banned && 'ban'].filter(Boolean);
+          banned && !here.banned && !unbanned && 'ban'].filter(Boolean);
 }
 function lower(r, at) {
   const { here, seats, expires } = r;

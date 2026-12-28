@@ -43,7 +43,10 @@ async function main() {
     let out = '';
     ch.stdout.on('data', (d) => { out += d; });
     ch.stderr.on('data', (d) => { out += d; });
-    ch.on('close', (code) => resolve({ code, out }));
+    // Not spawn's own timeout: `go run` and `dotnet run` start a program that would keep 'close' from firing.
+    const late = setTimeout(() => { ch.kill('SIGKILL'); resolve({ code: null, out: `${out}\nstopped: still running after 3 minutes` }); }, 180_000);
+    ch.on('error', (e) => { clearTimeout(late); resolve({ code: null, out: String(e) }); });
+    ch.on('close', (code) => { clearTimeout(late); resolve({ code, out }); });
   });
 
   // ---- JavaScript high-level API: saved key, offline grace, refusal handling, friendly errors ----
