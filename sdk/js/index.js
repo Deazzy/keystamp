@@ -533,10 +533,11 @@ class Keystamp extends require('node:events').EventEmitter {
 
   // Every later start: re-check the saved key. If the server can't be reached, the last signed
   // reply on disk is accepted for up to `offlineGraceDays` after it was issued.
-  async check(key = this.savedKey) {
-    key = String(key || '').trim();
+  async check(key) {
+    const entered = key !== undefined;
+    key = String((entered ? key : this.savedKey) || '').trim();
     if (!key) throw new LicenseError('no_key');
-    return this._login(this._begin(key), true);
+    return this._login(this._begin(key, entered), true);
   }
 
   // Start (or resume) this machine's free trial, then activate it like a normal key.
@@ -596,8 +597,10 @@ class Keystamp extends require('node:events').EventEmitter {
   // Bumping _gen makes a background check still waiting on the server drop its result.
   _cancelTimer() { this._gen += 1; if (this._timer) clearTimeout(this._timer); this._timer = null; }
 
-  _begin(key) {
-    const call = { key, dropped: false, signedOut: false };
+  // `entered`: a key the user just typed, or a new trial. A re-check must not undo what another copy
+  // of the app did meanwhile: switch to a new key, or sign out.
+  _begin(key, entered = true) {
+    const call = { key, entered, dropped: false, signedOut: false };
     this._pending.add(call);
     return call;
   }
@@ -617,7 +620,7 @@ class Keystamp extends require('node:events').EventEmitter {
       return this._use(this._fromCache(key)); // throws grace_expired / clock / ... if unusable
     }
     if (this._settle(call)) { await this._giveBack(call, lic); throw new LicenseError('not_activated'); }
-    this._saveLogin(key, lic);
+    this._saveLogin(call, lic);
     return this._use(this._wrap(key, lic, false));
   }
 
@@ -644,18 +647,18 @@ class Keystamp extends require('node:events').EventEmitter {
 
   // A full login in the background. Null if it no longer matters when the answer comes.
   async _relogin(key, gen) {
-    const call = this._begin(key);
+    const call = this._begin(key, false);
     let lic;
     try { lic = await this.client.activate(key, this.machineId); } catch (e) { this._pending.delete(call); throw e; }
     if (this._settle(call)) { await this._giveBack(call, lic); return null; }
     if (gen !== this._gen) return null;
-    this._saveLogin(key, lic);
+    this._saveLogin(call, lic);
     return this._wrap(key, lic, false);
   }
 
-  _saveLogin(key, lic) {
+  _saveLogin({ key, entered }, lic) {
     this._lastFull = Math.floor(Date.now() / 1000);
-    this._cached = this._save({ key, envelope: lic._env }) && this.graceSec > 0;
+    this._cached = (entered || this.savedKey === key) && this._save({ key, envelope: lic._env }) && this.graceSec > 0;
   }
 
   _use(lic) {
@@ -714,7 +717,7 @@ class Keystamp extends require('node:events').EventEmitter {
     } catch (e) {
       if (gen !== this._gen) return; // signed out or restarted while we were waiting
       if (e instanceof LicenseError && e.isRefusal) {
-        this._save({ key: cur.key }); // no offline grace for a refused key
+        if (this.savedKey === cur.key) this._save({ key: cur.key }); // no offline grace for a refused key
         this.license = this._inUse = null;
         return this.emit('revoked', e);
       }
