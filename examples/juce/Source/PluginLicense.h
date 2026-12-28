@@ -29,7 +29,7 @@ struct LicenseSettings
     bool freeTrial = false;
 
     // Moving from another service? Return the key your older versions saved, or an empty string. It is
-    // only asked for when Keystamp has no key yet, and it runs on a background thread.
+    // only asked for when Keystamp never had a key here, and it runs on a background thread.
     std::function<juce::String()> oldSavedKey;
 
     juce::String cacheDir, machineId;           // leave empty, except in tests

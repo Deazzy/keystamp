@@ -65,6 +65,7 @@ async function main() {
   ]);
   await scene('saved');
   await scene('release');
+  await scene('released', { KS_OLD_KEY: key });
   check('the seat is free again', seats() === 0);
   for (const s of [server, hang, drip]) { s.closeAllConnections(); s.close(); }
   done();

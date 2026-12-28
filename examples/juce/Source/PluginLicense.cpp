@@ -1,5 +1,6 @@
 #include "PluginLicense.h"
 
+#include <thread>
 #include <vector>
 
 // Keystamp uses JUCE for its network calls and libsodium for signatures.
@@ -22,9 +23,9 @@ public:
     {
         juce::WebInputStream stream (juce::URL (juce::String (address)).withPOSTData (juce::String::fromUTF8 (body.c_str())), true);
         stream.withExtraHeaders ("Content-Type: application/json").withConnectionTimeout (timeoutMs).withNumRedirectsToFollow (0);
-        const Running running (*this, stream);
+        Running running (*this, stream);
+        running.watchdog = std::thread ([&running] { running.stopIfSlow(); });
         keystamp::HttpResponse none, answer;
-        const auto started = juce::Time::getMillisecondCounter();
 
         if (cancelled || ! stream.connect (nullptr))
             return none;
@@ -35,7 +36,7 @@ public:
             const auto n = stream.read (part, (int) sizeof (part));
             if (n > 0)
                 answer.body.append (part, (size_t) n);
-            if (cancelled || n < 0 || answer.body.size() > maxBytes || juce::Time::getMillisecondCounter() - started > 2 * timeoutMs)
+            if (cancelled || running.tooSlow || n < 0 || answer.body.size() > maxBytes)
                 return none;
             if (n == 0 || stream.isExhausted())
                 break;
@@ -63,12 +64,34 @@ private:
         }
         ~Running()
         {
+            finished.signal();
+            if (watchdog.joinable())
+                watchdog.join();
             const juce::ScopedLock sl (network.lock);
+            forget();
+        }
+        // connect() and read() can both wait for as long as a slow server likes, so the limit is kept here.
+        void stopIfSlow()
+        {
+            if (finished.wait (2 * timeoutMs))
+                return;
+            const juce::ScopedLock sl (network.lock);
+            if (network.cancelled)
+                return;
+            forget(); // so cancelAll() doesn't cancel it a second time
+            tooSlow = true;
+            stream.cancel();
+        }
+        void forget()
+        {
             auto& all = network.streams;
             all.erase (std::remove (all.begin(), all.end(), &stream), all.end());
         }
         Network& network;
         juce::WebInputStream& stream;
+        juce::WaitableEvent finished;
+        std::atomic<bool> tooSlow { false };
+        std::thread watchdog;
         JUCE_DECLARE_NON_COPYABLE (Running)
     };
 
@@ -138,7 +161,8 @@ struct PluginLicense::Client
 
     void firstCheck (keystamp::Keystamp& k)
     {
-        if (k.savedKey().empty() && settings.oldSavedKey != nullptr)
+        // Releasing the computer leaves the file without a key. The old key must not take the seat again.
+        if (k.savedKey().empty() && settings.oldSavedKey != nullptr && ! std::ifstream (k.cacheFile()).good())
             if (const auto old = settings.oldSavedKey().trim(); old.isNotEmpty())
                 return accepted (k.activate (old.toStdString()));
 

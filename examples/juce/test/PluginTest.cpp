@@ -98,6 +98,10 @@ int main (int argc, char** argv)
         ExampleProcessor other;
         other.setStateInformation (saved.getData(), (int) saved.getSize());
         check ("a locked plugin still saves the settings", other.parameters.getParameter ("drive")->getValue() > 0.99f);
+        juce::MemoryBlock foreign;
+        juce::AudioProcessor::copyXmlToBinary (juce::XmlElement ("something-else"), foreign);
+        other.setStateInformation (foreign.getData(), (int) foreign.getSize());
+        check ("settings of another plugin change nothing", other.parameters.state.hasType ("state") && other.parameters.getParameter ("drive")->getValue() > 0.99f);
         check ("a locked plugin shows only the license screen", controls (*p) == 0);
         picture (*p, "no-key");
     }
@@ -156,7 +160,12 @@ int main (int argc, char** argv)
         p.reset();
         const auto ms = juce::Time::getMillisecondCounterHiRes() - start;
         std::cout << "removed in " << ms << " ms" << std::endl;
-        check ("removing the plugin does not wait for the server", ms < 500);
+       #if JUCE_LINUX
+        const auto limit = 1500; // JUCE's libcurl code can sleep for a second before it sees the cancel
+       #else
+        const auto limit = 500;
+       #endif
+        check ("removing the plugin does not wait for the server", ms < limit);
     }
     else if (scene == "oldkey")
     {
@@ -183,6 +192,10 @@ int main (int argc, char** argv)
         waitFor (settled);
         license->releaseThisComputer();
         check ("releasing this computer", waitFor ([&] { return says ("another one"); }) && license->isLocked() && ! license->hasSavedKey());
+    }
+    else if (scene == "released")
+    {
+        check ("a released computer does not take the seat again", waitFor (settled) && license->isLocked() && says ("Enter your license key"));
     }
     else if (scene == "nosetup")
     {

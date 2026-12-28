@@ -36,7 +36,7 @@ void ExampleProcessor::getStateInformation (juce::MemoryBlock& data)
 
 void ExampleProcessor::setStateInformation (const void* data, int size)
 {
-    if (const auto xml = getXmlFromBinary (data, size))
+    if (const auto xml = getXmlFromBinary (data, size); xml != nullptr && xml->hasTagName (parameters.state.getType()))
         parameters.replaceState (juce::ValueTree::fromXml (*xml));
 }
 
