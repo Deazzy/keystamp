@@ -162,7 +162,7 @@ struct PluginLicense::Client
     void firstCheck (keystamp::Keystamp& k)
     {
         // Releasing the computer leaves the file without a key. The old key must not take the seat again.
-        if (k.savedKey().empty() && settings.oldSavedKey != nullptr && ! std::ifstream (k.cacheFile()).good())
+        if (k.savedKey().empty() && settings.oldSavedKey != nullptr && ! juce::File (text (k.cacheFile())).existsAsFile())
             if (const auto old = settings.oldSavedKey().trim(); old.isNotEmpty())
                 return accepted (k.activate (old.toStdString()));
 
