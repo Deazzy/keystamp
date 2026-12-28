@@ -132,8 +132,10 @@ async function importing() {
   sold.attributes.status = 'expired'; sold.attributes.expires_at = '2026-01-01T00:00:00Z';
   check('not even when it has ended there', load([sold], { update: true }).lower.length === 1 && why(kSold) !== 'expired');
   sold.attributes.activation_limit = 0; sold.attributes.expires_at = null; sold.attributes.status = 'active';
-  load([sold], { update: true });
-  check('no limit and no end date count as more', db.seatLimit(db.getKey(kSold)) === 0 && db.getKey(kSold).expires === null);
+  r = load([sold], { update: true });
+  check('no limit counts as more, but a missing end date does not remove yours: the key is named', r.changed === 1 && r.undated.join() === kSold.slice(-4) && !r.lower.length
+    && db.seatLimit(db.getKey(kSold)) === 0 && db.getKey(kSold).expires === longer);
+  check('... until you say so with --lifetime', load([sold], { update: true, lifetime: true }).undated.length === 0 && db.getKey(kSold).expires === null);
 
   console.log('refusing');
   const before = count(), good = lemon();

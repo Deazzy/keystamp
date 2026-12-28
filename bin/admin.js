@@ -358,6 +358,7 @@ const commands = {
     line(r.changed, a.update ? 'already here, updated' : 'already here but different now, left alone (add --update to copy the changes)');
     line(r.lower.length, `with fewer computers or an earlier end date there. Left as they are here: ${ends(r.lower)}`);
     line(r.unbanned.length, `disabled there, but you unbanned them here. Left as they are here: ${ends(r.unbanned)}`);
+    line(r.undated.length, `without an end date there. Yours is kept: ${ends(r.undated)}. If these keys never expire, add --lifetime`);
     line(r.skipped, 'left out: for another product, or without a product number');
     if (r.banned + r.expired + r.dated + r.endless + r.unlimited + r.active) console.log('Of all of them:');
     line(r.banned, 'disabled, so banned here');

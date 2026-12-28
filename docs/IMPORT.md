@@ -31,8 +31,7 @@ the keys it leaves out.
 **Subscriptions:** Lemon Squeezy ends these keys when the subscription ends, and its API may give no expiry date until
 then. Such a key would never expire in Keystamp, and a later import won't shorten it. The dry run counts the keys without
 an end date. If some belong to subscriptions, import those [from a file](#from-a-file-or-another-service) with the end of
-the paid period as `expires_at`, and keep using the file for that product in step 3 as well: `--lemon-squeezy --update`
-would read the missing date as "never" and remove yours.
+the paid period as `expires_at`, and use the file for renewals in step 3 as well.
 
 To give every imported key features or offline files as well, add `--policy <name>`. The limit and the
 end date still come from Lemon Squeezy. A policy only applies to keys that are new here.
@@ -70,11 +69,13 @@ sales, and once more after your last one:
 npm run admin -- import --lemon-squeezy --product myapp --update
 ```
 
-`--update` also copies later end dates, higher limits and keys you disabled there. It never lifts a ban you made
-in Keystamp, and never shortens a key: if Lemon Squeezy has an earlier end date or a lower limit, the command
-lists the key and you decide. A key you unbanned in Keystamp is listed too, not banned again. A key you deleted in
-Keystamp comes back with the next import, so ban it instead. Without `--update`, keys that are
-already here are left alone and only counted. When you are done, delete the API key in Lemon Squeezy.
+`--update` also copies later end dates, higher limits and keys you disabled there. It never lifts a ban you made in
+Keystamp, and never shortens a key: if Lemon Squeezy has an earlier end date or a lower limit, the command lists the
+key and you decide. If Lemon Squeezy has no end date but Keystamp does, yours is kept and the key is listed. To make
+such keys never expire, add `--lifetime`, or change a single key in the panel. A key you unbanned in Keystamp is
+listed too, not banned again. A key you deleted in Keystamp comes back with the next import, so ban it instead.
+Without `--update`, keys that are already here are left alone and only counted. When you are done, delete the API key
+in Lemon Squeezy.
 
 ## Before you switch off the old checkout
 
