@@ -218,6 +218,24 @@ async function main() {
       && (process.platform === 'win32' || (fs.statSync(ks.cacheFile).mode & 0o777) === 0o600));
   }
 
+  { // two copies of the app share the saved key, and the other one switches keys or signs out
+    for (const next of [mint(), null]) {
+      const what = next ? 'switched keys' : 'signed out';
+      const { ks, net } = app({ cacheDir: path.join(tmp, `two-${what}`) }), other = app({ cacheDir: ks.cacheDir }).ks, key = mint('float');
+      const away = async () => { await ks.activate(key); if (next) await other.activate(next); else await other.deactivate(); };
+      await away();
+      ks._lastFull = 0; await ks._tick(ks._gen);
+      check(`a background login leaves the saved key alone after another copy ${what}`, ks.savedKey === next && ks.license.key === key);
+      await ks.activate(key);
+      const g = net.hold('license'), p = reasonOf(ks.check());
+      await g.reached; if (next) await other.activate(next); else await other.deactivate(); g.go();
+      check(`... and so does a check() that was waiting`, await p === 'ok' && ks.savedKey === next);
+      await away();
+      db.setBanned(key, true); await ks._tick(ks._gen);
+      check(`... and a refusal`, ks.savedKey === next && !ks.license);
+    }
+  }
+
   { // two copies of the app share the saved key
     const dir = path.join(tmp, 'shared'), opts = { server: 'http://127.0.0.1:1', product: 'app', publicKey: Buffer.alloc(32).toString('base64'), cacheDir: dir };
     const ks = new Keystamp(opts), over = path.join(tmp, 'over');

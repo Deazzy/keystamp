@@ -464,7 +464,7 @@ namespace Keystamp
                     return Use(FromCache(l.Key));
                 }
             }
-            if (!await Finish(l, lic, () => { SaveLogin(lic); Use(lic); }).ConfigureAwait(false)) throw new LicenseException("not_activated");
+            if (!await Finish(l, lic, () => { SaveLogin(lic, !offlineOk); Use(lic); }).ConfigureAwait(false)) throw new LicenseException("not_activated");
             return lic;
         }
 
@@ -490,10 +490,12 @@ namespace Keystamp
             return false;
         }
 
-        void SaveLogin(License lic)
+        // `entered`: a key the user just typed, or a new trial. A re-check must not undo what another copy
+        // of the app did meanwhile: switch to a new key, or sign out.
+        void SaveLogin(License lic, bool entered)
         {
             _lastFull = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            _cached = Save(lic.Key, lic.EnvData, lic.EnvSig) && _graceSec > 0;
+            _cached = (entered || SavedKey == lic.Key) && Save(lic.Key, lic.EnvData, lic.EnvSig) && _graceSec > 0;
         }
 
         // Needs the lock held.
@@ -571,7 +573,7 @@ namespace Keystamp
                     try
                     {
                         var lic = await Client.ActivateAsync(cur.Key, MachineId).ConfigureAwait(false);
-                        if (!await Finish(l, lic, () => { if (gen == _gen) SaveLogin(lic); }).ConfigureAwait(false)) return;
+                        if (!await Finish(l, lic, () => { if (gen == _gen) SaveLogin(lic, false); }).ConfigureAwait(false)) return;
                         next = lic;
                     }
                     catch (LicenseException e) when (next != null && !e.IsRefusal) { loginMissed = true; }
@@ -594,7 +596,10 @@ namespace Keystamp
                 }
                 else
                 {
-                    if (fail.IsRefusal) Save(cur.Key, null, null);
+                    if (fail.IsRefusal)
+                    {
+                        if (SavedKey == cur.Key) Save(cur.Key, null, null);
+                    }
                     else
                     {
                         // With no up-to-date approval on disk (grace off, unwritable folder, terms just

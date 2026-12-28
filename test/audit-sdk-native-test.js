@@ -40,7 +40,7 @@ const SCRIPT = {
     return n === 2 ? {} : null;
   },
   callback: (t) => (t === 'heartbeat' ? { status: 'fail', reason: 'banned' } : {}), // C++ only: the second login is slow
-  // C++ only. Odd beats bring a new plan, which causes a full login; even beats are refused.
+  // Odd beats bring a new plan, which causes a full login; even beats are refused.
   shared: (t, n) => (t === 'heartbeat' && n % 2 === 0 ? { status: 'fail', reason: 'banned' } : { plan: t === 'heartbeat' || (t === 'license' && (n === 3 || n === 5)) ? 'max' : 'pro' }),
   folder: () => ({}), // C++ only: the other SDKs' languages have Unicode paths built in
   kid: (t, n) => ({ kid: sha(n === 1 ? 'K' : 'OTHER') }),
@@ -121,7 +121,7 @@ const TITLES = {
   for (const [lang, build] of Object.entries(BUILD)) {
     const cmd = build();
     if (!cmd) { console.log(`  skip  ${lang} SDK sessions (toolchain not installed)`); continue; }
-    await Promise.all(Object.keys(TITLES).filter((name) => !['callback', 'shared', 'folder'].includes(name) || lang === 'C++').map(async (name) => {
+    await Promise.all(Object.keys(TITLES).filter((name) => !['callback', 'folder'].includes(name) || lang === 'C++').map(async (name) => {
       const id = `${encodeURIComponent(lang)}-${name}`;
       const cache = path.join(tmp, id);
       const home = path.join(tmp, 'Имя 名');

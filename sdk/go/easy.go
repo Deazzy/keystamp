@@ -260,7 +260,7 @@ func (k *Keystamp) login(l *login, offlineOK bool) (*License, error) {
 	lic, err := k.Client.Activate(l.key, k.MachineID)
 	if err == nil {
 		lic.Key = l.key
-		if !k.finish(l, lic, func() { k.saveLoginLocked(lic); k.useLocked(lic) }) {
+		if !k.finish(l, lic, func() { k.saveLoginLocked(lic, !offlineOK); k.useLocked(lic) }) {
 			return nil, lerr("not_activated", "")
 		}
 		return lic, nil
@@ -323,10 +323,11 @@ func (k *Keystamp) finish(l *login, lic *License, use func()) bool {
 	return false
 }
 
-// saveLoginLocked needs k.mu held.
-func (k *Keystamp) saveLoginLocked(lic *License) {
+// saveLoginLocked needs k.mu held. entered: a key the user just typed, or a new trial. A re-check must
+// not undo what another copy of the app did meanwhile: switch to a new key, or sign out.
+func (k *Keystamp) saveLoginLocked(lic *License, entered bool) {
 	k.lastFull = time.Now().Unix()
-	k.cached = k.save(cacheFile{Key: lic.Key, Envelope: lic.envelope}) && k.graceSec > 0
+	k.cached = (entered || k.SavedKey() == lic.Key) && k.save(cacheFile{Key: lic.Key, Envelope: lic.envelope}) && k.graceSec > 0
 }
 
 // useLocked needs k.mu held.
@@ -399,7 +400,7 @@ func (k *Keystamp) tick(gen uint64) {
 			k.finish(l, lic, func() {
 				if ok = gen == k.gen; ok { // else signed out or restarted while we waited on the server
 					next = lic
-					k.saveLoginLocked(lic)
+					k.saveLoginLocked(lic, false)
 					adopt()
 				}
 			})
@@ -433,7 +434,9 @@ func (k *Keystamp) tick(gen uint64) {
 		return
 	}
 	if isRefusal(err) {
-		k.save(cacheFile{Key: cur.Key}) // no offline grace for a refused key
+		if k.SavedKey() == cur.Key {
+			k.save(cacheFile{Key: cur.Key}) // no offline grace for a refused key
+		}
 	} else {
 		// With no up-to-date approval on disk (grace off, unwritable folder, terms just changed), a
 		// brief outage is still tolerated.

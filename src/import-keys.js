@@ -186,19 +186,22 @@ function importKeys(product, records, { policy = null, seats = null, lifetime = 
       spelled.add(c.key.toLowerCase());
       const here = db.getKey(c.key);
       if (here ? here.product !== product.id : db.keyTaken(c.key)) return bad(here ? 'already belongs to another product here' : 'differs only in capitals from a key that is already here');
-      rows.push({ ...c, here, unbanned: !!here && c.banned && !here.banned && db.everUnbanned(c.key) });
+      // A subscription that is still running can have no end date there, so "none" removes yours only if you say so.
+      const undated = !!here && c.expires === null && here.expires !== null && !lifetime;
+      rows.push({ ...c, here, undated, unbanned: !!here && c.banned && !here.banned && db.everUnbanned(c.key) });
     });
     if (problems.length) throw new ImportError(problems);
 
-    const sum = { found: rows.length, added: 0, unchanged: 0, changed: 0, banned: 0, expired: 0, unlimited: 0, dated: 0, endless: 0, active: 0, skipped: all - rows.length, lower: [], unbanned: [] };
+    const sum = { found: rows.length, added: 0, unchanged: 0, changed: 0, banned: 0, expired: 0, unlimited: 0, dated: 0, endless: 0, active: 0, skipped: all - rows.length, lower: [], unbanned: [], undated: [] };
     for (const r of rows) {
       const diff = r.here && changes(r, at);
       if (!r.here) sum.added++; else if (diff.length) sum.changed++; else sum.unchanged++;
       if (r.here && lower(r, at)) sum.lower.push(r.key.slice(-4));
+      if (r.undated && !r.banned && !r.here.banned) sum.undated.push(r.key.slice(-4));
       if (r.unbanned) sum.unbanned.push(r.key.slice(-4));
       else if (r.banned) sum.banned++;
       else if (r.expires != null && r.expires < at) sum.expired++;
-      else { if (r.expires == null) sum.endless++; else sum.dated++; if (r.used) sum.active++; }
+      else { if (r.expires != null) sum.dated++; else if (!r.undated) sum.endless++; if (r.used) sum.active++; }
       if (r.seats === 0) sum.unlimited++;
       if (dryRun || (r.here && !(update && diff.length))) continue;
       if (!r.here) db.mintKey({ product: product.id, policy, key: r.key, maxMachines: r.seats, email: r.email, note: r.note, kind: r.expires == null ? 'perpetual' : 'subscription' });
@@ -219,8 +222,8 @@ const never = (e) => e ?? Infinity, unlimited = (n) => n || Infinity;
 const bothOver = ({ here, expires }, at) => never(expires) < at && never(here.expires) < at;
 
 function changes(r, at) {
-  const { here, seats, expires, banned, unbanned } = r;
-  return [unlimited(seats) > unlimited(db.seatLimit(here)) && 'seats', never(expires) > never(here.expires) && !bothOver(r, at) && 'expiry',
+  const { here, seats, expires, banned, unbanned, undated } = r;
+  return [unlimited(seats) > unlimited(db.seatLimit(here)) && 'seats', never(expires) > never(here.expires) && !undated && !bothOver(r, at) && 'expiry',
           banned && !here.banned && !unbanned && 'ban'].filter(Boolean);
 }
 function lower(r, at) {

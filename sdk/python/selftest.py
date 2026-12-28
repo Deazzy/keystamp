@@ -122,6 +122,33 @@ def session_checks():
     ks._check(ks._gen)
     assert ks.license.plan == "p2" and not ks._cached and not ks.license.offline
 
+    # Another copy of the app switches to a new key or signs out: this one, still on K, leaves that alone.
+    for new in ("K2", None):
+        def away():
+            if new:
+                other.activate(new)
+            else:
+                other.deactivate()
+        ks, other = app(), app()
+        other.cache_file = ks.cache_file
+        ks.activate("K")
+        away()
+        ks._last_full = 0
+        ks._check(ks._gen)
+        assert ks.saved_key == new and ks.license.key == "K", "background login"
+        ks.activate("K")
+        login = ks.client.activate
+        ks.client.activate = lambda k, m: (away(), login(k, m))[1]
+        ks.check()
+        assert ks.saved_key == new, "waiting check"
+        ks.client.activate = login
+        ks.activate("K")
+        away()
+        ks.fail = "banned"
+        ks._check(ks._gen)
+        assert ks.saved_key == new and ks.license is None, "refusal"
+        ks.stop()
+
     # A full disk keeps the saved key, but can't keep the approval of a refused one.
     ks = app()
     ks.activate("K")
