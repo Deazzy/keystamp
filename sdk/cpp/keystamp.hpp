@@ -47,7 +47,6 @@
 
 #ifdef _WIN32
 #include <windows.h>
-#include <direct.h>
 #include <filesystem>
 #pragma comment(lib, "advapi32.lib")
 #else
@@ -337,25 +336,43 @@ inline std::string randomB64(size_t n) {
 
 inline long long now() { return (long long)std::time(nullptr); }
 
+#ifdef _WIN32
+// Paths are UTF-8 on every system. One that isn't valid UTF-8 comes from an app that uses Windows' own code page.
+inline std::filesystem::path filePath(const std::string& s) {
+    std::wstring w(s.size(), L'\0');
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), (int)s.size(), &w[0], (int)w.size());
+    if (n <= 0) n = MultiByteToWideChar(CP_ACP, 0, s.data(), (int)s.size(), &w[0], (int)w.size());
+    w.resize(n > 0 ? n : 0);
+    return w;
+}
+inline std::string toUtf8(const std::wstring& w) {
+    std::string s(w.size() * 3, '\0');
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), &s[0], (int)s.size(), nullptr, nullptr);
+    s.resize(n > 0 ? n : 0);
+    return s;
+}
+#else
+inline const std::string& filePath(const std::string& s) { return s; }
+#endif
+
 inline std::string readFile(const std::string& p) {
-    std::ifstream f(p, std::ios::binary);
+    std::ifstream f(filePath(p), std::ios::binary);
     if (!f) return "";
     std::stringstream ss; ss << f.rdbuf();
     return ss.str();
 }
 
 inline void mkdirs(const std::string& path) {
+#ifdef _WIN32
+    std::error_code ignored;
+    std::filesystem::create_directories(filePath(path), ignored);
+#else
     std::string cur;
     for (size_t i = 0; i < path.size(); i++) {
         cur += path[i];
-        if ((path[i] == '/' || path[i] == '\\' || i + 1 == path.size()) && cur.size() > 1) {
-#ifdef _WIN32
-            _mkdir(cur.c_str());
-#else
-            mkdir(cur.c_str(), 0700);
-#endif
-        }
+        if ((path[i] == '/' || i + 1 == path.size()) && cur.size() > 1) mkdir(cur.c_str(), 0700);
     }
+#endif
 }
 
 // Makes `data` the whole content of file `p`, by writing a new file and renaming it over the old one: a
@@ -363,9 +380,9 @@ inline void mkdirs(const std::string& path) {
 // a file. Off Windows the file is owner-only (0600) from the start, because it holds the license key.
 // If the old file can't be replaced (held open, or a read-only folder) it is overwritten in place;
 // `force` does that after any failure, so removing an approval also works when the disk is full.
-inline bool writeFile(const std::string& dir, const std::string& p, const std::string& data, bool force = false) {
+inline bool writeFile(const std::string& dir, const std::string& file, const std::string& data, bool force = false) {
     mkdirs(dir);
-    const std::string tmp = p + ".tmp" + sha256hex(randomB64(16)).substr(0, 12);
+    const auto p = filePath(file), tmp = filePath(file + ".tmp" + sha256hex(randomB64(16)).substr(0, 12));
 #ifdef _WIN32
     std::error_code ec, ignored;
     {
@@ -427,7 +444,16 @@ inline std::string trim(std::string s) {
     return s.substr(i);
 }
 
-inline std::string env(const char* k) { const char* v = std::getenv(k); return v ? v : ""; }
+inline std::string env(const char* k) {
+#ifdef _WIN32
+    std::wstring v(32768, L'\0');  // the longest Windows allows
+    v.resize(GetEnvironmentVariableW(std::wstring(k, k + strlen(k)).c_str(), &v[0], (DWORD)v.size()));
+    return toUtf8(v);
+#else
+    const char* v = std::getenv(k);
+    return v ? v : "";
+#endif
+}
 
 inline std::string join(const std::string& a, const std::string& b) {
 #ifdef _WIN32
@@ -473,7 +499,7 @@ inline std::string defaultCacheDir(const std::string& app) {
 #ifdef _WIN32
     auto b = detail::env("LOCALAPPDATA");
     if (b.empty()) b = detail::env("USERPROFILE") + "\\AppData\\Local";
-    return b + "\\" + app;
+    return b + "\\" + detail::toUtf8(detail::filePath(app).wstring());
 #elif defined(__APPLE__)
     return detail::env("HOME") + "/Library/Application Support/" + app;
 #else
@@ -863,7 +889,7 @@ private:
             if (!offlineOk) throw;
             return use(fromCache(l.key));
         }
-        if (!finish(l, lic, [&] { saveLogin(lic); use(lic); })) throw LicenseError("not_activated");
+        if (!finish(l, lic, [&] { saveLogin(lic, !offlineOk); use(lic); })) throw LicenseError("not_activated");
         return lic;
     }
 
@@ -888,9 +914,11 @@ private:
         return false;
     }
 
-    void saveLogin(const License& l) {
+    // `entered`: a key the user just typed, or a new trial. A re-check must not undo what another copy of
+    // the app did meanwhile: switch to a new key, or sign out.
+    void saveLogin(const License& l, bool entered) {
         lastFull_ = detail::now();
-        cached_ = save(l.key, l.envData, l.envSig) && graceSec_ > 0;
+        cached_ = (entered || savedKey() == l.key) && save(l.key, l.envData, l.envSig) && graceSec_ > 0;
     }
 
     License use(const License& l) {
@@ -964,7 +992,7 @@ private:
                 try { lic = client.activate(cur.key, mid_); }
                 catch (const LicenseError& e) { if (!beat || e.isRefusal()) throw; loginMissed = true; }
                 if (!loginMissed) {
-                    if (!finish(l, lic, [&] { if (gen == gen_) saveLogin(lic); })) return;
+                    if (!finish(l, lic, [&] { if (gen == gen_) saveLogin(lic, false); })) return;
                     next = lic;
                 }
             }
@@ -980,7 +1008,7 @@ private:
                 missed_ = 0;
                 reLogin_ = reLogin;
             } else if (err.isRefusal()) {
-                save(cur.key, "", "");
+                if (savedKey() == cur.key) save(cur.key, "", "");
                 gone = true;
             } else if (cur.offline || cached_ || ++missed_ > kMaxMissed) {
                 // Otherwise there is no up-to-date approval on disk (grace off, unwritable folder, terms
@@ -1028,7 +1056,7 @@ private:
             } catch (...) {}
 #ifdef _WIN32
             // Windows locks the file for a moment while another copy of the app replaces it.
-            if (tries < 4 && GetFileAttributesA(file_.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            if (tries < 4 && GetFileAttributesW(detail::filePath(file_).c_str()) != INVALID_FILE_ATTRIBUTES) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 continue;
             }

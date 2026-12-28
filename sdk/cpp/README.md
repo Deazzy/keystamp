@@ -25,6 +25,9 @@ if (ks.revoked()) { showMessage(ks.revokedReason().userMessage()); quit(); }
 ks.close();
 ```
 
+**Audio plugins:** don't quit when a license is refused, because that closes the customer's host. Start from
+the [JUCE example](../../examples/juce), which shows a license screen and stays silent.
+
 Network calls block: call `check()`/`activate()` from a worker thread if your UI can't wait up to
 10 seconds. Background re-checks run on their own thread; `onRevoked`/`onChange` callbacks run on
 that thread too, so polling `revoked()` from your main loop is usually simpler.
@@ -35,6 +38,9 @@ that thread too, so polling `revoked()` from your main loop is usually simpler.
 cmake -B build && cmake --build build            # builds quickstart + selftest
 ./build/keystamp_quickstart                     # asks for the key (or set KEYSTAMP_LICENSE_KEY)
 ```
+
+On Windows, add `-DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake` to the first command; the
+programs end up in `build\Debug\`. `cacheDir` and `appName` are UTF-8 on every system.
 
 Getting the dependencies: Windows `vcpkg install curl openssl`; macOS `brew install curl openssl`;
 Debian/Ubuntu `sudo apt install libcurl4-openssl-dev libssl-dev`. In CMake, link the `keystamp`
