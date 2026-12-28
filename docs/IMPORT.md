@@ -6,8 +6,9 @@ needs an update so that it asks your server instead of Lemon Squeezy.
 
 ## 1. Import the keys
 
-[Back up `keys/` and `data/`](../DEPLOY.md) first. Then create an API key in Lemon Squeezy (Settings, API)
-and run this on your server. `read -rs` keeps the key off the screen and out of your shell's history.
+[Back up `keys/` and `data/`](../DEPLOY.md) first. Then create an API key in Lemon Squeezy (Settings, API;
+with test mode off, because a test mode key only sees test keys) and run this on your server. `read -rs`
+keeps the key off the screen and out of your shell's history.
 
 ```bash
 read -rs LEMONSQUEEZY_API_KEY && export LEMONSQUEEZY_API_KEY
@@ -16,7 +17,8 @@ npm run admin -- import --lemon-squeezy --product myapp             # imports
 ```
 
 If your store sells several products, the command lists their numbers and stops. Add
-`--from-product <number>` and import them one at a time, each into its own Keystamp product.
+`--from-product <number>` and import them one at a time, each into its own Keystamp product. The command counts
+the keys it leaves out.
 
 | At Lemon Squeezy | In Keystamp |
 |---|---|
@@ -26,8 +28,14 @@ If your store sells several products, the command lists their numbers and stops.
 | Expired | Expired |
 | Activated computers | Not copied: Lemon Squeezy doesn't know Keystamp's machine IDs. Each computer takes a seat again the first time your updated app runs there. |
 
+**Subscriptions:** Lemon Squeezy ends these keys when the subscription ends, and its API may give no expiry date until
+then. Such a key would never expire in Keystamp, and a later import won't shorten it. The dry run counts the keys without
+an end date. If some belong to subscriptions, import those [from a file](#from-a-file-or-another-service) with the end of
+the paid period as `expires_at`, and keep using the file for that product in step 3 as well: `--lemon-squeezy --update`
+would read the missing date as "never" and remove yours.
+
 To give every imported key features or offline files as well, add `--policy <name>`. The limit and the
-end date still come from Lemon Squeezy.
+end date still come from Lemon Squeezy. A policy only applies to keys that are new here.
 
 It is all or nothing. If one key can't be read safely, the command says which and why, and imports none.
 No emails or webhooks are sent.
@@ -51,7 +59,7 @@ async function getLicense() {
 This start needs the internet once. Afterwards the app works offline for 7 days at a time, or longer if you
 change `offlineGraceDays`.
 
-Customers may type their key in capitals or small letters. Both work.
+Customers may type their key in your app in capitals or small letters. Both work.
 
 ## 3. Repeat until everyone has moved
 
@@ -64,21 +72,22 @@ npm run admin -- import --lemon-squeezy --product myapp --update
 
 `--update` also copies later end dates, higher limits and keys you disabled there. It never lifts a ban you made
 in Keystamp, and never shortens a key: if Lemon Squeezy has an earlier end date or a lower limit, the command
-lists the key and you decide. Without it, keys that are already here are left alone and only counted. When you are done, delete the
-API key in Lemon Squeezy.
+lists the key and you decide. A key you unbanned in Keystamp is listed too, not banned again. A key you deleted in
+Keystamp comes back with the next import, so ban it instead. Without `--update`, keys that are
+already here are left alone and only counted. When you are done, delete the API key in Lemon Squeezy.
 
 ## Before you switch off the old checkout
 
 - **Old copies of your app** keep asking Lemon Squeezy until the customer updates. Payments stop there on
   March 31, 2027, so ship the update well before that, and find out now what the old version does when it gets no answer.
-- **Subscriptions** end on the date that was imported. While Lemon Squeezy still renews them, `--update` moves
-  the date. After that, a customer who subscribes again through Stripe or Polar gets a new key, or you can extend the old one in the panel.
+- **Subscriptions** end on the date that was imported, if there was one (see step 1). While Lemon Squeezy still renews
+  them, `--update` moves the date. After that, a customer who subscribes again through Stripe or Polar gets a new key, or you can extend the old one in the panel.
 
 ## From a file, or another service
 
 `import <file>` reads the same data as JSON (the replies of Lemon Squeezy's
 [license key API](https://docs.lemonsqueezy.com/api/license-keys/list-all-license-keys)) or as a CSV file with a
-header line:
+header line. Two columns for the same thing, such as `expires` and `expires_at`, are refused:
 
 ```csv
 key,status,activation_limit,expires_at,email

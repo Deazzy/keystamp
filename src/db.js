@@ -809,6 +809,9 @@ function moneyBan(row) {
     AND id > (SELECT COALESCE(MAX(id), 0) FROM logs WHERE key = @key AND event = 'admin_unban') LIMIT 1`).get({ key: row.key });
 }
 
+// Did someone lift a ban on this key here, at any time?
+function everUnbanned(key) { return !!q("SELECT 1 FROM logs WHERE key = ? AND event = 'admin_unban' LIMIT 1").get(key); }
+
 // Runs fn inside one database transaction: either every write in it lands, or none do.
 // Immediate = take the write lock first. The license server and the web admin share this file, and a
 // transaction that reads before it writes fails at once if the other one wrote in between.
@@ -1147,7 +1150,7 @@ module.exports = {
   blockAdd, blockRemove, listBlocks, blocked, ipKey, startKeyClock, dropTimedOut, evaluateKey, heartbeatCheck, deactivate, activeWindowSec,
   count, expiryAt, MAX_EXPIRY, createPolicy, getPolicy, listPolicies, deletePolicy, keyKind, keyStatus, parseFeatures, setFeatures, setMaxConcurrent,
   usersPerDay, startTrial, findKeyBy, setBilling, setExpires, firstTimeEvent, forgetEvent, rememberPeriodEnd, periodEndOf,
-  mintKey, setBanned, moneyBan, transaction, resetHwid, releaseMachine, setMaxMachines, deleteKey, listKeys, recentLogs, log,
+  mintKey, setBanned, moneyBan, everUnbanned, transaction, resetHwid, releaseMachine, setMaxMachines, deleteKey, listKeys, recentLogs, log,
   extendExpiry, makeLifetime, setPlan, setNote, loginsPerDay, requestsPerDay, topFailingKeys, checksByHourOfWeek,
   getSetting, setSetting, runtime, runtimeAll, setRuntime, registerRuntime, runtimeSpec, recordSale, replaceRefund,
   renameProduct, backupTo, isLockedDown, onlineKeys, onlineWindowSec, keyStats,

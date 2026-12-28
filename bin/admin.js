@@ -351,15 +351,19 @@ const commands = {
     const r = importer.importKeys(p, records, { policy: str(a.policy), seats: num(a, 'seats'), lifetime: !!a.lifetime, fromProduct: str(a['from-product']),
                                                 update: !!a.update, dryRun: !!a['dry-run'], via: 'cli' });
     const line = (n, what) => { if (n) console.log(`  ${String(n).padStart(6)}  ${what}`); };
+    const ends = (tails) => `${tails.slice(0, 20).map((k) => '...' + k).join(' ')}${tails.length > 20 ? ' ...' : ''}`;
     console.log(`${r.found} keys for "${p.id}"`);
     line(r.added, 'new');
     line(r.unchanged, 'already here, nothing to change');
     line(r.changed, a.update ? 'already here, updated' : 'already here but different now, left alone (add --update to copy the changes)');
-    line(r.lower.length, `with fewer computers or an earlier end date there. Left as they are here: ${r.lower.slice(0, 20).map((k) => '...' + k).join(' ')}${r.lower.length > 20 ? ' ...' : ''}`);
-    if (r.banned + r.expired + r.dated + r.unlimited + r.active) console.log('Of all of them:');
+    line(r.lower.length, `with fewer computers or an earlier end date there. Left as they are here: ${ends(r.lower)}`);
+    line(r.unbanned.length, `disabled there, but you unbanned them here. Left as they are here: ${ends(r.unbanned)}`);
+    line(r.skipped, 'left out: for another product, or without a product number');
+    if (r.banned + r.expired + r.dated + r.endless + r.unlimited + r.active) console.log('Of all of them:');
     line(r.banned, 'disabled, so banned here');
     line(r.expired, 'expired');
     line(r.dated, 'with an end date ahead. A renewal somewhere else does not move it: see docs/IMPORT.md');
+    line(r.endless, 'without an end date, so they never expire. Were they sold as subscriptions? See docs/IMPORT.md first');
     line(r.unlimited, 'without a limit on computers');
     line(r.active, 'in use now. Their computers activate again by themselves once your updated app sends the key');
     console.log(a['dry-run'] ? 'Only a check: nothing was changed. Run it again without --dry-run to import.' : 'Done.');
