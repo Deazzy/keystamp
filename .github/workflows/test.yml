@@ -98,6 +98,13 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      # These tests also run C# where .NET is installed. .NET 11, already on the Mac image, can fail its first
+      # build without an error. A folder of its own, because the newest version in a shared one wins.
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 8.0.x
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
       - run: npm ci
       # As sdk/cpp/README.md tells Windows developers to build it. On a Mac the tests build it themselves.
       - name: Build with Visual C++
