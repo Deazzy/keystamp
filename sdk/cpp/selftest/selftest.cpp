@@ -77,6 +77,26 @@ static int session(const std::string& name, const std::string& server, const std
         if (got != "banned") return fail("then: " + got);
         got = reason([&] { ks.check(); });  // no connection
         if (got != "offline") return fail("after the ban: " + got);
+    } else if (name == "shared") {
+        // Another copy of the app switches to a new key, then signs out, while this one runs on K.
+        keystamp::Keystamp ks(O(true)), other(O(false));
+        for (std::string want : {"K2", ""}) {
+            gone = false;
+            ks.activate("K");
+            if (want.empty()) other.deactivate(); else other.activate(want);
+            for (int i = 0; i < 250 && ks.license().plan != "max"; i++) sleep(20);
+            if (ks.license().plan != "max") return fail("no new login");
+            if (ks.savedKey() != want) return fail("a background login saved " + ks.savedKey() + " over '" + want + "'");
+            for (int i = 0; i < 100 && !gone; i++) sleep(50);
+            if (!gone) return fail("not revoked");
+            if (ks.savedKey() != want) return fail("a refusal saved " + ks.savedKey() + " over '" + want + "'");
+        }
+    } else if (name == "folder") {
+        auto o = O(false);
+        o.cacheDir = ""; o.appName = "\xD0\x9A\xD0\xBB\xD1\x8E\xD1\x87";  // UTF-8
+        keystamp::Keystamp ks(o);
+        ks.activate("K");
+        if (ks.savedKey() != "K") return fail("not saved in " + ks.cacheFile());
     } else if (name == "kid") {
         keystamp::LicenseClient c(server, "p", pub);
         c.heartbeat(" K\n", "M");
