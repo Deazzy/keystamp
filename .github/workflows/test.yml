@@ -102,11 +102,15 @@ jobs:
       # As sdk/cpp/README.md tells Windows developers to build it. On a Mac the tests build it themselves.
       - name: Build with Visual C++
         if: runner.os == 'Windows'
+        timeout-minutes: 25
         run: |
           "$VCPKG_INSTALLATION_ROOT/vcpkg" install curl openssl --triplet x64-windows
           cmake -S sdk/cpp -B build-cpp -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
           cmake --build build-cpp --config Release
-          echo "KEYSTAMP_CPP_SELFTEST=build-cpp/Release/keystamp_selftest.exe" >> "$GITHUB_ENV"
+          echo "SDK_CPP_SELFTEST=build-cpp/Release/keystamp_selftest.exe" >> "$GITHUB_ENV"
+      # A hung step then fails under its own name instead of the whole job being cancelled.
       - run: node test/sdks-test.js | tee "$RUNNER_TEMP/test.log"
+        timeout-minutes: 10
       - run: node test/audit-sdk-native-test.js | tee -a "$RUNNER_TEMP/test.log"
+        timeout-minutes: 10
       - run: "! grep -E '^ +skip +C\\+\\+ SDK' \"$RUNNER_TEMP/test.log\""
