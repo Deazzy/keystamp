@@ -9,7 +9,8 @@ saves the customer's settings. To offer a free trial, set `freeTrial` in `Source
 ## Try it
 
 You need CMake 3.22+, a C++17 compiler and [a Keystamp server](../../README.md). The first build
-downloads JUCE and libsodium, and takes a few minutes.
+downloads JUCE and libsodium, and takes a few minutes. On Linux, first install
+[the packages JUCE needs](https://github.com/juce-framework/JUCE/blob/master/docs/Linux%20Dependencies.md).
 
 ```bash
 npm run admin -- product create myplugin           # on the server; `product pubkey myplugin` prints the public key
@@ -27,7 +28,8 @@ Already have JUCE 8 or 9? Add `-DKEYSTAMP_JUCE_PATH=/path/to/JUCE`.
 
 1. Copy `Source/PluginLicense.h`, `Source/PluginLicense.cpp` and [`sdk/cpp/keystamp.hpp`](../../sdk/cpp/keystamp.hpp).
 2. Copy the libsodium part of `CMakeLists.txt`, and link `sodium`. It is built into your plugin, so
-   customers install nothing extra. libcurl and OpenSSL aren't needed: JUCE makes the network calls.
+   customers install nothing extra. JUCE makes the network calls. On Linux it needs the system's libcurl
+   for HTTPS, so set `NEEDS_CURL TRUE` in `juce_add_plugin` and don't set `JUCE_USE_CURL=0`.
 3. Write your own `getLicenseSettings()`, as in `Source/LicenseSettings.cpp`.
 4. In your processor, add `juce::SharedResourcePointer<PluginLicense> license;` and ask `license->isLocked()`
    in `processBlock`. It is one atomic read, safe on the audio thread. `Source/LicenseGate.h`
@@ -46,10 +48,10 @@ Keystamp first.
 |---|---|
 | No license, or a trial that is over | The license screen, and silence |
 | The project opens and is exported at once | Full sound while the first check is running, for up to a minute |
-| Fifty copies in one session | One check for all of them |
+| Fifty copies in one session | One check for all of them (one per process, in a host that runs plugins separately) |
 | No internet | A computer that was checked before keeps working for 30 days (`offlineDays`) |
 | The license ends while the host is open | A message. The sound stays complete until the plugin is loaded again |
-| The server doesn't answer when the plugin is removed | The call is cancelled, so the host doesn't wait |
+| The server doesn't answer when the plugin is removed | The call is cancelled, so the host doesn't wait. On Linux that can take a second |
 | A mistyped second key | A message. The working license stays |
 
 A determined person can still remove the check from a plugin on their own computer. Keystamp stops
@@ -65,7 +67,7 @@ cmake --build build --config Release --target KeystampExampleTest
 node examples/juce/test/run.js build
 ```
 
-GitHub also runs them on Windows and macOS, and checks the VST3 with
+GitHub also runs them on Windows, macOS and Linux, and checks the VST3 with
 [pluginval](https://github.com/Tracktion/pluginval) at its strictest level. Before you sell a plugin, try it
 in the hosts your customers use as well.
 

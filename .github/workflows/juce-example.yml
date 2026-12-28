@@ -38,7 +38,7 @@ jobs:
           node-version: 24
           cache: npm
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libfontconfig1-dev libfreetype-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev xvfb
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libcurl4-openssl-dev libfontconfig1-dev libfreetype-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxi-dev libxinerama-dev libxrandr-dev libxrender-dev xvfb
       - run: npm ci
       - run: cmake -S examples/juce -B build -DCMAKE_BUILD_TYPE=Release -DKEYSTAMP_EXAMPLE_TESTS=ON
       - run: cmake --build build --config Release --parallel 4
@@ -49,5 +49,5 @@ jobs:
         run: |
           curl -fsSL -o pluginval.zip "$ZIP"
           node -e "if (require('crypto').createHash('sha256').update(require('fs').readFileSync('pluginval.zip')).digest('hex') !== '${{ matrix.sha256 }}') process.exit(1)"
-          unzip -q pluginval.zip
+          cmake -E tar xf pluginval.zip   # Windows has no unzip here
           ${{ matrix.run }} --strictness-level 10 --validate "build/KeystampExample_artefacts/Release/VST3/Keystamp Example.vst3"

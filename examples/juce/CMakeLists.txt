@@ -65,12 +65,12 @@ juce_add_plugin(KeystampExample
     PLUGIN_MANUFACTURER_CODE Yrco
     PLUGIN_CODE Ksex
     FORMATS VST3 AU Standalone
-    NEEDS_CURL FALSE
+    NEEDS_CURL TRUE     # only matters on Linux, where JUCE has no HTTPS without libcurl
     NEEDS_WEB_BROWSER FALSE)
 use_plugin_license(KeystampExample)
 target_sources(KeystampExample PRIVATE Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/LicenseSettings.cpp)
 target_compile_definitions(KeystampExample
-    PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0
+    PUBLIC JUCE_WEB_BROWSER=0 JUCE_VST3_CAN_REPLACE_VST2=0
     PRIVATE "KEYSTAMP_SERVER=\"${KEYSTAMP_SERVER}\"" "KEYSTAMP_PRODUCT=\"${KEYSTAMP_PRODUCT}\"" "KEYSTAMP_PUBLIC_KEY=\"${KEYSTAMP_PUBLIC_KEY}\"")
 target_link_libraries(KeystampExample
     PRIVATE juce::juce_audio_utils
@@ -80,10 +80,10 @@ if(NOT KEYSTAMP_PUBLIC_KEY)
 endif()
 
 if(KEYSTAMP_EXAMPLE_TESTS)
-    juce_add_console_app(KeystampExampleTest PRODUCT_NAME "KeystampExampleTest" NEEDS_CURL FALSE NEEDS_WEB_BROWSER FALSE)
+    juce_add_console_app(KeystampExampleTest PRODUCT_NAME "KeystampExampleTest" NEEDS_CURL TRUE NEEDS_WEB_BROWSER FALSE)
     use_plugin_license(KeystampExampleTest)
     target_sources(KeystampExampleTest PRIVATE test/PluginTest.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp)
-    target_compile_definitions(KeystampExampleTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1 "JucePlugin_Name=\"Keystamp Example\"")
+    target_compile_definitions(KeystampExampleTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_MODAL_LOOPS_PERMITTED=1 "JucePlugin_Name=\"Keystamp Example\"")
     target_link_libraries(KeystampExampleTest PRIVATE juce::juce_audio_utils
         PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 endif()
