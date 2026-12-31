@@ -2,7 +2,9 @@
 // Lemon Squeezy data on this server: old activations, the ids their replies need, and the
 // per-product switch. An activation is a row in `machines` with hwid "ls:<instance id>", so it counts
 // against the same seat limit as every other computer.
+const crypto = require('node:crypto');
 const db = require('./db');
+const rules = require('./licensing');
 const { q } = db;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -51,8 +53,10 @@ function keyNumber(key) {
 // Call these inside db.transaction().
 
 // [{ id, name, created, used }]. used = this computer has reached Keystamp itself.
+// A signed computer may call itself "ls:something", so only real instance ids count.
 function activations(key) {
   return q("SELECT hwid, ls_name, ls_created, last_seen FROM machines WHERE key = ? AND hwid LIKE 'ls:%' ORDER BY first_seen, hwid").all(key)
+    .filter((m) => m.hwid === 'ls:' + instanceId(m.hwid.slice(3)))
     .map((m) => ({ id: m.hwid.slice(3), name: m.ls_name, created: m.ls_created, used: m.last_seen != null }));
 }
 const isGone = (key, id) => !!q('SELECT 1 FROM ls_gone WHERE key = ? AND id = ?').get(key, id);
@@ -67,10 +71,54 @@ function keepAlive(key, id) { q('UPDATE machines SET first_seen = ? WHERE key = 
 
 // ---- activations: what the addresses need ------------------------------------------
 
-const notBuilt = () => { throw new Error('not built yet'); };
+// Gathers the facts, lets licensing.js decide, then runs `write(activation, time)`. One transaction.
+function decide(action, product, key, id, ip, write) {
+  return db.transaction(() => {
+    const at = db.now();
+    const row = db.getKey(key);
+    if (row) db.dropTimedOut(row, at);
+    // Only a real instance id is looked up, so an app can never name a signed computer.
+    const real = instanceId(id);
+    const m = real && q('SELECT hwid, ls_name, ls_created, first_seen FROM machines WHERE key = ? AND hwid = ?').get(key, 'ls:' + real);
+    const d = rules.decideLs({ action, row, productId: product.id, found: id == null ? null : !!m,
+                               seatsUsed: row ? db.machinesOf(key).length : 0, at });
+    if (!d.ok) return d;
+    if (action !== 'deactivate') {
+      const ipFail = db.trackIp(row, ip, at);
+      if (ipFail) return ipFail;
+      db.startKeyClock(row);
+      q('UPDATE keys SET last_seen = ? WHERE key = ?').run(at, key);
+    }
+    return { ok: true, ...write(m, at) };
+  });
+}
+const cleanName = (name) => Array.from(String(name ?? '').replaceAll(/\p{Cc}/gu, '')).slice(0, 255).join('');
+const markUsed = (key, hwid, at) => q('UPDATE machines SET last_seen = ? WHERE key = ? AND hwid = ?').run(at, key, hwid);
+
+function activate(product, key, name, ip) {
+  return decide('activate', product, key, null, ip, (_, at) => {
+    const instance = { id: crypto.randomUUID(), name: cleanName(name), created: at };
+    addActivation(key, instance);
+    markUsed(key, 'ls:' + instance.id, at);
+    q('UPDATE keys SET uses = uses + 1 WHERE key = ?').run(key);
+    return { instance };
+  });
+}
+// id = null asks about the key alone and takes no seat.
+function validate(product, key, id, ip) {
+  return decide('validate', product, key, id, ip, (m, at) => {
+    if (!m) return { instance: null };
+    markUsed(key, m.hwid, at);
+    return { instance: { id: m.hwid.slice(3), name: m.ls_name ?? '', created: m.ls_created ?? m.first_seen } };
+  });
+}
+// As at Lemon Squeezy, this has no monthly limit: it can only end old activations, never a signed computer.
+function deactivate(product, key, id) {
+  return decide('deactivate', product, key, id ?? '', null, (m) => { db.releaseMachine(key, m.hwid); });
+}
 
 module.exports = {
   instanceId, metaOf, settings, setProduct, touch, saveProductMeta, saveKey, keyNumber,
   activations, isGone, addActivation, dropUnused, keepAlive,
-  activate: notBuilt, validate: notBuilt, deactivate: notBuilt,
+  activate, validate, deactivate,
 };

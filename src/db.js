@@ -1169,7 +1169,7 @@ module.exports = {
   getProduct, listProducts, defaultProduct, setDefaultProduct, createProduct, productEpoch, bumpEpoch, setProductLocked,
   createSession, consumeSession, sweepSessions, forgetOldIps, forgetOldHeartbeats,
   getKey, storedKey, keyTaken, seatLimit, machinesOf, setMaxIps, setMetadata, metaOf, parseMetadata, purgeExpiredKeys,
-  blockAdd, blockRemove, listBlocks, blocked, ipKey, startKeyClock, dropTimedOut, evaluateKey, heartbeatCheck, deactivate, activeWindowSec,
+  blockAdd, blockRemove, listBlocks, blocked, ipKey, startKeyClock, dropTimedOut, trackIp, evaluateKey, heartbeatCheck, deactivate, activeWindowSec,
   count, expiryAt, MAX_EXPIRY, createPolicy, getPolicy, listPolicies, deletePolicy, keyKind, keyStatus, parseFeatures, setFeatures,
   usersPerDay, startTrial, findKeyBy, setBilling, setExpires, firstTimeEvent, forgetEvent, rememberPeriodEnd, periodEndOf,
   mintKey, setBanned, moneyBan, everUnbanned, transaction, resetHwid, releaseMachine, setMaxMachines, deleteKey, listKeys, recentLogs, log,
