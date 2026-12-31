@@ -22,6 +22,19 @@ Options: `OfflineGraceDays` (default 7, 0 = off), `Heartbeat` (default true), `C
 `MachineId`, `Timeout`. Other calls: `StartTrialAsync()`, `DeactivateAsync()`, `SavedKey`,
 `License`, and the `Changed` event.
 
+**Moving from Lemon Squeezy:** on the first start after the update, pass the key and the instance id your
+old version saved. This computer then takes over its old seat instead of needing a second one. Keep
+the old saved data until the call succeeds, so a failed try can be repeated on the next start.
+
+```csharp
+// oldKey, oldInstanceId and DeleteOldLicenseData() are your old version's own storage.
+if (ks.SavedKey == null && oldKey != null)
+{
+    lic = await ks.ActivateReplacingAsync(oldKey, oldInstanceId); // throws LicenseException: keep the old data
+    DeleteOldLicenseData();
+}
+```
+
 **Unity:** use [examples/unity/LicenseGate.cs](../../examples/unity/LicenseGate.cs) (`npm run snippet
 -- --lang unity`). Events arrive on the main thread. WebGL is not supported: the
 SDK needs threads. `ks.Client.Transport` can be replaced with your own HTTP stack, but it is called
