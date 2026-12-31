@@ -69,7 +69,7 @@ async function clientApi(base) {
   }
   cfg.rateMax = max;
 
-  const big = await call(`${base}/v1/products/cov/heartbeat`, { body: { key, hwid: 'PC', nonce: 'n', pad: 'x'.repeat(1 << 20) } });
+  const big = await call(`${base}/v1/products/cov/heartbeat`, { body: { key, hwid: 'PC', nonce: 'n', pad: 'x'.repeat(1 << 20) }, headers: { connection: 'close' } }); // the server hangs up, so no later request may reuse this one
   check(`license server: a 1 MB body is refused (${big.status})`, big.status !== 200);
   check('...and the server still answers', (await call(`${base}/healthz`, { method: 'GET' })).status === 200);
 }
