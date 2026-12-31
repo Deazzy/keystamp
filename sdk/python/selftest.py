@@ -37,7 +37,7 @@ def session_checks():
                       cache_dir=tempfile.mkdtemp(prefix="ks-py-"), **kw)
         ks.released, ks.fail, ks.concurrent = [], None, 0
 
-        def activate(key, _mid, _replaces=None):
+        def activate(key, _mid):
             if ks.fail:
                 raise LicenseError(ks.fail)
             return {"plan": "p", "expires": None, "concurrent": ks.concurrent, "_envelope": {"data": "{}", "sig": ""}}
@@ -63,7 +63,7 @@ def session_checks():
     def late(ks, action):
         normal, inside, go, got = ks.client.activate, threading.Event(), threading.Event(), []
 
-        def slow(key, mid, _replaces=None):
+        def slow(key, mid):
             if key == "SLOW":
                 inside.set()
                 go.wait(5)
@@ -142,7 +142,7 @@ def session_checks():
         assert ks.saved_key == new and ks.license.key == "K", "background login"
         ks.activate("K")
         login = ks.client.activate
-        ks.client.activate = lambda k, m, _r=None: (away(), login(k, m))[1]
+        ks.client.activate = lambda k, m: (away(), login(k, m))[1]
         ks.check()
         assert ks.saved_key == new, "waiting check"
         ks.client.activate = login

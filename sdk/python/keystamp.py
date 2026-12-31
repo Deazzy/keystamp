@@ -686,7 +686,9 @@ class Keystamp:
     def _login(self, call, offline_ok=False, replaces=None):
         key = call.key
         try:
-            d = self.client.activate(key, self.machine_id, replaces)
+            # Only when set: an app may have put its own two-argument activate() on the client.
+            extra = {"replaces": replaces} if replaces else {}
+            d = self.client.activate(key, self.machine_id, **extra)
         except LicenseError as e:
             with self._lock:
                 self._end(call)
