@@ -11,6 +11,7 @@ const releases = require('../src/releases');
 const webhooks = require('../src/webhooks');
 const team = require('../src/team');
 const importer = require('../src/import-keys');
+const ls = require('../src/ls-store');
 
 webhooks.queueOnly();
 
@@ -28,11 +29,12 @@ const ACCEPTS = {
   'release publish': [1, 'product branch'], 'release unpublish': [1, 'product branch'], 'release delete': [1, 'product branch'], release: [2],
   mint: [0, `product policy plan days key seats concurrent features offline-days note email no-hwid-lock ${LIMITS}`],
   import: [1, 'product lemon-squeezy from-product policy seats lifetime update dry-run'],
+  'ls-api': [2, 'hide-buyer show-buyer'],
   list: [0, 'product plan'], logs: [0, 'n product'], offline: [2, 'days out'], features: [2], seats: [2],
   ban: [1], unban: [1], 'reset-hwid': [1], machines: [1], delete: [1],
   genkeys: [0, 'id name force'], seal: [0, 'product text in'], measure: [1, 'product file custom-client off'], 'rotate-secret': [0, 'product'],
 };
-const SWITCHES = new Set(['first-use', 'no-hwid-lock', 'publish', 'read', 'force', 'custom-client', 'off', 'lemon-squeezy', 'lifetime', 'update', 'dry-run']); // flags without a value
+const SWITCHES = new Set(['first-use', 'no-hwid-lock', 'publish', 'read', 'force', 'custom-client', 'off', 'lemon-squeezy', 'lifetime', 'update', 'dry-run', 'hide-buyer', 'show-buyer']); // flags without a value
 const MAY_BE_EMPTY = new Set(['features', 'note', 'notes', 'email', 'meta', 'name']); // elsewhere an empty value is an unset shell variable
 
 // --flag value / --flag=value / --switch / plain arguments. Messages never repeat a value: it may be a secret.
@@ -346,7 +348,7 @@ const commands = {
     if (lemon) {
       const apiKey = (process.env.LEMONSQUEEZY_API_KEY || '').trim(); // never a flag: those are kept in the shell's history
       if (!apiKey) throw new Error('put your Lemon Squeezy API key in LEMONSQUEEZY_API_KEY first (see docs/IMPORT.md)');
-      records = await importer.fetchLemonSqueezy(apiKey, { onPage: (n, of) => console.error(`Reading page ${n} of ${of} ...`) });
+      records = await importer.fetchLemonSqueezy(apiKey, { onPage: (n, of, what) => console.error(`Reading ${what}: page ${n} of ${of} ...`) });
     } else records = importer.readFile(fs.readFileSync(file, 'utf8'));
     const r = importer.importKeys(p, records, { policy: str(a.policy), seats: num(a, 'seats'), lifetime: !!a.lifetime, fromProduct: str(a['from-product']),
                                                 update: !!a.update, dryRun: !!a['dry-run'], via: 'cli' });
@@ -359,6 +361,9 @@ const commands = {
     line(r.lower.length, `with fewer computers or an earlier end date there. Left as they are here: ${ends(r.lower)}`);
     line(r.unbanned.length, `disabled there, but you unbanned them here. Left as they are here: ${ends(r.unbanned)}`);
     line(r.undated.length, `without an end date there. Yours is kept: ${ends(r.undated)}. If these keys never expire, add --lifetime`);
+    line(r.activationsAdded, 'activated computers, carried over. Each one holds a seat. Your old app can go on using them through this server (see: ls-api)');
+    line(r.activationsRemoved, 'activated computers removed: no longer active there, and never seen by this server');
+    line(r.activationsEnded, 'activated computers left out: still active there, but they were freed here');
     line(r.skipped, 'left out: for another product, or without a product number');
     if (r.banned + r.expired + r.dated + r.endless + r.unlimited + r.active) console.log('Of all of them:');
     line(r.banned, 'disabled, so banned here');
@@ -366,8 +371,27 @@ const commands = {
     line(r.dated, 'with an end date ahead. A renewal somewhere else does not move it: see docs/IMPORT.md');
     line(r.endless, 'without an end date, so they never expire. Were they sold as subscriptions? See docs/IMPORT.md first');
     line(r.unlimited, 'without a limit on computers');
-    line(r.active, 'in use now. Their computers activate again by themselves once your updated app sends the key');
+    line(r.active, 'in use now, but the list does not say on which computers. They activate again by themselves once your updated app sends the key');
     console.log(a['dry-run'] ? 'Only a check: nothing was changed. Run it again without --dry-run to import.' : 'Done.');
+  },
+
+  // Lemon Squeezy-style addresses for apps that still speak its license API (src/ls-api.js).
+  'ls-api'(a) {
+    const [id, state] = a._, hide = a['hide-buyer'], show = a['show-buyer'];
+    const print = (p, s) => console.log(`${p.id.padEnd(16)} ${s.on ? 'on ' : 'off'}  /ls/${p.id}  buyer's name and email ${s.hideBuyer ? 'hidden' : 'shown'}  last used ${s.lastUsed ? new Date(s.lastUsed * 1000).toISOString() : 'never'}`);
+    if (id === undefined && !hide && !show) {
+      const rows = db.listProducts();
+      if (!rows.length) return console.log('(no products)');
+      for (const p of rows) print(p, ls.settings(p));
+    } else {
+      if (!['on', 'off'].includes(state) || (hide && show)) throw new Error('usage: ls-api   or   ls-api <product> on|off [--hide-buyer | --show-buyer]');
+      const p = pickProduct({ product: id }), s = ls.setProduct(p.id, { on: state === 'on', hideBuyer: hide ? true : show ? false : null });
+      db.log('admin_ls_api', { product: p.id, detail: `via=cli ${state}, buyer ${s.hideBuyer ? 'hidden' : 'shown'}` });
+      print(p, s);
+      if (!s.on) return;
+      console.log(`In your old app, replace https://api.lemonsqueezy.com with https://<your license server>/ls/${p.id}`);
+    }
+    console.log('These replies are not signed, just like at Lemon Squeezy, so someone can fake them. Move your app to a Keystamp SDK when you can.');
   },
 
   features(a) {
@@ -515,7 +539,8 @@ Keys (mint and list take --product <id>; mint uses the default product without i
   mint [--plan p] [--days N] [--seats N] [--concurrent N] [--features a,b] [--key K] [--note "..."]
                                     (--seats 0 = unlimited machines)
   import <file.json|file.csv>       bring keys from another service, unchanged (docs/IMPORT.md)
-  import --lemon-squeezy            the same, straight from Lemon Squeezy (LEMONSQUEEZY_API_KEY)
+  import --lemon-squeezy            the same, straight from Lemon Squeezy, with the activated
+                                    computers (LEMONSQUEEZY_API_KEY)
          [--dry-run] [--update] [--from-product ID] [--policy p] [--seats N] [--lifetime]
   features <key> a,b,c              change a key's feature flags
   offline <key> <hwid> [--days N]   write a signed offline license file
@@ -526,6 +551,10 @@ Keys (mint and list take --product <id>; mint uses the default product without i
   reset-hwid <key>                  free every seat
   seats <key> <N>                   change how many machines a key allows
   delete <key>                      remove a key
+
+Lemon Squeezy-style addresses (for apps that still use its license API; replies are not signed):
+  ls-api                            each product: on or off, buyer details, last used
+  ls-api <product> on|off [--hide-buyer | --show-buyer]   (the buyer's name and email in replies)
 
 Releases (update checks and downloads for activated keys):
   release add <version> --file <path> [--branch b] [--notes "..."] [--feature f] [--publish] [--product id]
