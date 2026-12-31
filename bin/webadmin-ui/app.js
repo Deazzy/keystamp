@@ -145,6 +145,8 @@
     admin_product_lock: ['accent', t('ev.admin_product_lock')], admin_token_rotate: ['accent', t('ev.admin_token_rotate')],
     admin_password_set: ['accent', t('ev.admin_password_set')], admin_2fa_on: ['accent', t('ev.admin_2fa_on')], admin_2fa_off: ['accent', t('ev.admin_2fa_off')],
     admin_signout_others: ['accent', t('ev.admin_signout_others')],
+    ls_activate_ok: ['green', t('ev.ls_activate_ok')], ls_activate_fail: ['red', t('ev.ls_activate_fail')], ls_validate_ok: ['', t('ev.ls_validate_ok')], ls_validate_fail: ['red', t('ev.ls_validate_fail')],
+    ls_deactivate_ok: ['', t('ev.ls_deactivate_ok')], ls_deactivate_fail: ['red', t('ev.ls_deactivate_fail')], admin_ls_api: ['accent', t('ev.admin_ls_api')], machine_swapped: ['green', t('ev.machine_swapped')],
   };
   function evLabel(ev) {
     if (EVENTS[ev]) return EVENTS[ev];
@@ -154,7 +156,8 @@
   }
   const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']); // the server won't block these: behind a tunnel they are every visitor
   const REASONS = { ip_limit: t('reason.ip_limit'), hwid_mismatch: t('reason.hwid_mismatch'), seat_limit: t('reason.seat_limit'), blocked: t('reason.blocked'), banned: t('keys.banned'), expired: t('reason.expired'), invalid_key: t('reason.invalid_key'),
-    concurrent_limit: t('reason.concurrent_limit'), not_activated: t('reason.not_activated'), locked: t('reason.locked'), bad_request: t('reason.bad_request'), tampered: t('reason.tampered') };
+    concurrent_limit: t('reason.concurrent_limit'), not_activated: t('reason.not_activated'), locked: t('reason.locked'), bad_request: t('reason.bad_request'), tampered: t('reason.tampered'),
+    floating: t('reason.floating'), no_instance: t('reason.no_instance') };
   const reasonText = (r) => REASONS[r] || r || '';
   const detailText = (e) => (/_fail$/.test(e.event) ? reasonText(e.detail) : e.detail || '');
   const evName = (ev) => { const [c, l] = evLabel(ev); return '<span class="dot ' + c + '"></span><span>' + esc(l) + '</span>'; };
@@ -1137,7 +1140,7 @@
       [t('common.expires'), esc(ex.text) + (s.expires != null ? ' <span class="faint">' + esc(fmtFull(s.expires)) + '</span>' : '')],
       [t('keys.k.machineTimeout'), s.machine_timeout_days ? esc(t('keys.seatFreed', { days: pl(s.machine_timeout_days, 'n.idleDay') })) : '<span class="faint">' + tx('common.off') + '</span>'],
       [t('keys.k.machinesSeen'), s.distinctHwids.length + shared],
-      [t('keys.k.bound'), s.bound_hwid ? '<span class="mono">' + esc(s.bound_hwid) + '</span>' : '<span class="faint">' + tx('keys.notBound') + '</span>'],
+      [t('keys.k.bound'), s.bound_hwid ? '<span class="mono">' + esc(machineName(s.machines[0])) + '</span>' : '<span class="faint">' + tx('keys.notBound') + '</span>'],
       [t('keys.k.ips'), s.distinctIps.length ? s.distinctIps.map((ip) => '<span class="mono">' + esc(ip) + '</span>' + (LOOPBACK.has(ip) ? '' : ' <button class="btn ghost sm" data-action="block" data-kind="ip" data-value="' + esc(ip) + '">' + tx('common.block') + '</button>')).join('<br>') : '<span class="faint">' + tx('common.none') + '</span>'],
       [t('keys.metadata'), Object.keys(s.metadata || {}).length ? '<span class="mono">' + esc(JSON.stringify(s.metadata)) + '</span>' : '<span class="faint">' + tx('common.none') + '</span>'],
       [t('keys.k.created'), esc(fmtFull(s.created))],
@@ -1153,7 +1156,7 @@
     const had = box.contains(document.activeElement) && document.activeElement.dataset.action;
     setHTML(box, '<div>' +
       (owner ? act('extend', 'keys.add30', forever ? t('drawer.neverExpires') : plus30, { off: forever }) + act('lifetime', 'keys.lifetime', t(forever ? 'drawer.lifetimeOn' : 'drawer.lifetimeHint'), { off: forever }) : '') +
-      act('reset', 'keys.resetMachine', s.bound_hwid || t('keys.notBound'), { off: !s.bound_hwid }) +
+      act('reset', 'keys.resetMachine', s.bound_hwid ? machineName(s.machines[0]) : t('keys.notBound'), { off: !s.bound_hwid }) +
       (owner ? act('key-ips', 'keys.ipLimit', s.max_ips ? t('keys.ipsUsed', { n: s.distinctIps.length, m: s.max_ips }) : t('common.noLimit')) + act('key-metadata', 'keys.editMeta', meta.length ? meta.join(', ') : t('common.none')) : '') +
       '</div><div>' +
       (s.banned ? act('unban', 'keys.unban', t('drawer.unbanHint')) : act('ban', 'keys.ban', t('drawer.banHint'), { cls: ' danger' })) +
@@ -1161,7 +1164,7 @@
     // The rows are redrawn when a value changes: keep keyboard focus on the same one (ban and unban share a row).
     if (had && !box.contains(document.activeElement)) ($('[data-action$="' + had.replace(/^un/, '') + '"]:enabled', box) || $('.act:enabled', box)).focus();
     setHTML($('#dMachines'), s.machines.length
-      ? '<h3>' + tx('drawer.machines') + '</h3><div class="machines">' + s.machines.map((m) => '<div class="machine"><span class="m-ico" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="8" rx="1.5"/><path d="M5.5 13.5h5"/></svg></span><span class="mono">' + esc(m.hwid) + '</span><span class="spacer"></span><button class="btn ghost sm" data-action="release" ' + K + ' data-hwid="' + esc(m.hwid) + '">' + tx('drawer.freeSeat') + '</button><button class="btn ghost sm danger" data-action="block" data-kind="hwid" data-value="' + esc(m.hwid) + '">' + tx('common.block') + '</button></div>').join('') + '</div>'
+      ? '<h3>' + tx('drawer.machines') + '</h3><div class="machines">' + s.machines.map((m) => '<div class="machine"><span class="m-ico" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="8" rx="1.5"/><path d="M5.5 13.5h5"/></svg></span><span class="mono" title="' + esc(m.hwid) + '">' + esc(machineName(m)) + (isLs(m) ? ' <span class="tag">Lemon Squeezy</span>' : '') + '</span><span class="spacer"></span><button class="btn ghost sm" data-action="release" ' + K + ' data-hwid="' + esc(m.hwid) + '">' + tx('drawer.freeSeat') + '</button><button class="btn ghost sm danger" data-action="block" data-kind="hwid" data-value="' + esc(m.hwid) + '">' + tx('common.block') + '</button></div>').join('') + '</div>'
       : '');
     // Only refresh the editable fields when the user is not typing in them.
     if (!fresh) {
@@ -1328,7 +1331,7 @@
     if (!S.built.logs) return;
     const q = S.logQ.trim().toLowerCase();
     let ls = S.logs;
-    if (S.logFilter === 'license') ls = ls.filter((l) => /^(license|heartbeat)/.test(l.event));
+    if (S.logFilter === 'license') ls = ls.filter((l) => /^(license|heartbeat|ls_)/.test(l.event));
     if (S.logFilter === 'fail') ls = ls.filter((l) => /fail|refus/.test(l.event));
     if (S.logFilter === 'admin') ls = ls.filter((l) => l.event.startsWith('admin'));
     if (q) ls = ls.filter((l) => [l.key, l.ip, l.detail, l.event].some((v) => v && String(v).toLowerCase().includes(q)));
@@ -1602,6 +1605,10 @@
     return d;
   }
 
+  // An activation from Lemon Squeezy has no machine id, only "ls:<its id>" and the name the old app gave it.
+  const isLs = (m) => m.hwid.startsWith('ls:');
+  const machineName = (m) => (isLs(m) ? m.ls_name || m.hwid.slice(3) : m.hwid);
+
   // ---- apps and plans --------------------------------------------------------------------------
   async function loadApps() {
     S.cat = await api('/admin/api/catalog');
@@ -1619,7 +1626,25 @@
           '<td>' + esc(x.max_machines === 0 ? t('common.unlimited') : x.max_machines) + '</td><td>' + (x.max_concurrent ? x.max_concurrent : '<span class="faint">' + tx('common.noLimit') + '</span>') + '</td>' +
           '<td>' + (x.features.length ? x.features.map((f) => '<span class="tag">' + esc(f) + '</span>').join(' ') : '<span class="faint">–</span>') + '</td><td>' + (x.offline_days ? pl(x.offline_days, 'n.day') : '<span class="faint">' + tx('common.off') + '</span>') + '</td>' +
           '<td class="num"><button class="btn ghost sm" data-action="plan-edit" data-product="' + esc(p.id) + '" data-plan="' + esc(x.name) + '">' + tx('common.edit') + '</button><button class="btn ghost sm danger" data-action="plan-delete" data-product="' + esc(p.id) + '" data-plan="' + esc(x.name) + '">' + tx('common.delete') + '</button></td></tr>').join('') +
-        '</tbody></table></div>' : '<div class="empty">' + tx('apps.noPlans') + '</div>') + '</div>').join(''));
+        '</tbody></table></div>' : '<div class="empty">' + tx('apps.noPlans') + '</div>') + lsHtml(p) + '</div>').join(''));
+  }
+  // The Lemon Squeezy style addresses of one app, under its plans.
+  function lsHtml(p) {
+    const sw = (name, label, on) => '<button class="switch' + (on ? ' on' : '') + '" data-action="ls-set" data-product="' + esc(p.id) + '" data-name="' + name + '" aria-pressed="' + on + '" aria-label="' + esc(p.name + ': ' + label) + '"></button>';
+    const row = (label, text, ctl) => '<div class="setting"><div class="set-txt"><div class="t">' + esc(label) + '</div>' + text + '</div>' + ctl + '</div>';
+    const s = (html) => '<div class="s">' + html + '</div>', path = '/ls/' + p.id;
+    return '<div class="ls-api">' + row(t('ls.title'), s(tx('ls.sub')) + s(tx('ls.warning')), sw('on', t('ls.title'), p.ls.on)) + (p.ls.on
+      ? row(t('ls.address'), s('<span class="mono">https://&lt;' + tx('ls.yourServer') + '&gt;' + esc(path) + '</span>') + s(tx('ls.lastUsed', { when: ago(p.ls.lastUsed) })),
+        '<button class="btn sm" data-action="copy" data-text="' + esc(path) + '">' + tx('ls.copyPath') + '</button>') + row(t('ls.buyer'), s(tx('ls.buyerSub')), sw('buyer', t('ls.buyer'), !p.ls.hideBuyer)) : '') + '</div>';
+  }
+  async function setLs(btn) {
+    const { product, name } = btn.dataset, on = btn.getAttribute('aria-pressed') !== 'true';
+    try {
+      await busy(btn, () => post('/admin/api/product-ls', { product, ...(name === 'on' ? { on } : { hideBuyer: !on }) }));
+      await loadApps();
+      const again = $('.switch[data-product="' + product + '"][data-name="' + name + '"]'); // the list was redrawn: keep the keyboard where it was
+      if (again) again.focus();
+    } catch (e) { fail(e); }
   }
   // ---- releases ----------------------------------------------------------------------------------
   const fmtSize = (n) => n == null ? '' : n >= 1_048_576 ? (n / 1_048_576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
@@ -1808,6 +1833,7 @@
         return;
       }
       if (act === 'app-new') return appDialog();
+      if (act === 'ls-set') return setLs(a);
       if (act.startsWith('rel-')) return releaseAction(a, act.slice(4));
       if (act === 'app-rename') {
         const p = S.cat.products.find((x) => x.id === a.dataset.product);

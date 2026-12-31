@@ -8,6 +8,7 @@ process.env.KEYSTAMP_ADMIN_TOKEN = 'test-admin-token-xyz';
 const crypto = require('node:crypto');
 const db = require('../src/db');
 const pro = require('../src/pro');
+const team = require('../src/team');
 const { server, csv, cleanup } = require('../bin/webadmin');
 
 const PW = 'correct horse battery staple';
@@ -43,6 +44,28 @@ async function main() {
   check('edit a plan', db.getPolicy('photoflow', 'pro').days === 30 && db.getPolicy('photoflow', 'pro').max_machines === 3);
   await req('/admin/api/policy-save', { method: 'POST', body: { product: 'photoflow', name: 'old', kind: 'perpetual', maxMachines: 1 } });
   check('delete a plan', (await req('/admin/api/policy-delete', { method: 'POST', body: { product: 'photoflow', name: 'old' } })).status === 200 && !db.getPolicy('photoflow', 'old'));
+
+  // ---- Lemon Squeezy style addresses --------------------------------------------------
+  const ls = (body) => req('/admin/api/product-ls', { method: 'POST', body });
+  const inCatalog = async (id) => (await req('/admin/api/catalog')).data.products.find((p) => p.id === id).ls;
+  check('the addresses start off', JSON.stringify(await inCatalog('photoflow')) === '{"on":false,"hideBuyer":false,"lastUsed":null}');
+  const lsOn = await ls({ product: 'photoflow', on: true });
+  check('turn them on for one app only', lsOn.status === 200 && lsOn.data.ok && lsOn.data.ls.on === true && (await inCatalog('photoflow')).on && !(await inCatalog('app')).on);
+  const lsHide = await ls({ product: 'photoflow', hideBuyer: true });
+  check('hiding the buyer leaves them on', lsHide.data.ls.on === true && lsHide.data.ls.hideBuyer === true);
+  check('the change is logged', db.recentLogs(5).some((l) => l.event === 'admin_ls_api' && l.product === 'photoflow' && /^on, buyer details hidden/.test(l.detail)));
+  const lsBad = [];
+  for (const b of [{}, { on: 'false' }, { on: 1 }, { on: null }, { on: false, hideBuyer: 'yes' }]) if ((await ls({ product: 'photoflow', ...b })).status !== 400) lsBad.push(JSON.stringify(b));
+  for (const product of ['nope', undefined, ['photoflow'], '']) if ((await ls({ product, on: false })).status !== 404) lsBad.push(String(product));
+  check('only true or false, and only an app that exists' + (lsBad.length ? ': ' + lsBad.join(' ') : ''), lsBad.length === 0 && (await inCatalog('photoflow')).on);
+  const noCsrf = await fetch(base + '/admin/api/product-ls', { method: 'POST', headers: { cookie, 'content-type': 'application/json', origin: base }, body: '{"product":"photoflow","on":false}' });
+  const crossSite = await fetch(base + '/admin/api/product-ls', { method: 'POST', headers: { cookie, 'x-csrf-token': csrf, 'content-type': 'application/json', origin: 'https://evil.example' }, body: '{"product":"photoflow","on":false}' });
+  check('it needs the CSRF token and our own page', noCsrf.status === 403 && crossSite.status === 403 && (await inCatalog('photoflow')).on);
+  // sign support in for real: the route must be closed to a signed-in support user
+  await team.addUser('helper', 'support', PW + ' too');
+  const helper = await fetch(base + '/admin/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json', origin: base }, body: JSON.stringify({ user: 'helper', password: PW + ' too' }) });
+  const asHelper = await fetch(base + '/admin/api/product-ls', { method: 'POST', headers: { cookie: helper.headers.get('set-cookie').split(';')[0], 'x-csrf-token': (await helper.json()).csrf, 'content-type': 'application/json', origin: base }, body: '{"product":"photoflow","on":false}' });
+  check('support cannot change it', helper.status === 200 && asHelper.status === 403 && (await inCatalog('photoflow')).on);
 
   // ---- new keys -------------------------------------------------------------------
   const custom = await req('/admin/api/mint', { method: 'POST', body: { product: 'photoflow', plan: 'vip', email: 'buyer@example.com' } });

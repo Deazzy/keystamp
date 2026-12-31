@@ -214,6 +214,26 @@ async function team() {
   check('disabling one does not ask', sent().length === 2 && sent()[1].b.on === true);
 }
 
+async function lemonSqueezy() {
+  const ls = { on: false, hideBuyer: false, lastUsed: null }, evil = '<img src=x>', id = '3f1c0f0e-0000-4000-8000-000000000001';
+  const machines = [{ hwid: 'ls:' + id, first_seen: NOW, last_seen: null, ls_name: evil }, { hwid: 'ls:' + id, first_seen: NOW, last_seen: null }, { hwid: 'REAL-PC', first_seen: NOW, last_seen: NOW }];
+  const p = page(server({ 'GET /admin/api/catalog': () => ok({ products: [{ id: 'app', name: evil, policies: [], ls }] }),
+    'POST /admin/api/product-ls': ({ product: _p, ...set }) => ok({ ok: true, ls: Object.assign(ls, set) }),
+    'GET /admin/api/key': () => ok({ ...row('K-1'), machines, bound_hwid: machines[0].hwid, max_machines: 3, distinctHwids: [], distinctIps: [], events: [], now: NOW }) }), { hash: '#/apps' });
+  await p.boot();
+  const html = () => p.$('#appList').innerHTML;
+  check('an app with the addresses off shows the warning and no address', /not signed/.test(html()) && !html().includes('/ls/app') && !html().includes('<img'));
+  const flip = async (name, pressed) => { const b = new p.El('button'); Object.assign(b.dataset, { action: 'ls-set', product: 'app', name }); b.attrs['aria-pressed'] = pressed; b.closest = (s) => (s === '[data-action]' ? b : null); await p.fire('click', { target: b, preventDefault() {} }); };
+  await flip('on', 'false');
+  check('turning them on shows the address to copy', posts(p, '/admin/api/product-ls')[0].b.on === true && html().includes('data-text="/ls/app"') && html().includes('Last used: never'));
+  await flip('buyer', 'true');
+  check('switching the buyer details off hides them', JSON.stringify(posts(p, '/admin/api/product-ls')[1].b) === '{"product":"app","hideBuyer":true}' && /data-name="buyer" aria-pressed="false"/.test(html()));
+  await p.go('#/keys/K-1');
+  const list = p.$('#dMachines').innerHTML.split('class="machine"').slice(1);
+  check('an old activation is listed by its name, with a tag', list.length === 3 && list[0].includes('>&lt;img src=x&gt; <span class="tag">Lemon Squeezy') && list[0].includes(`data-hwid="ls:${id}"`));
+  check('without a name it shows its id, and a real computer looks as before', list[1].includes(`>${id} <span class="tag">`) && list[2].includes('>REAL-PC</span>') && !list[2].includes('class="tag"'));
+}
+
 // The glass sampler in backdrop.js: how soon it looks at the picture again.
 function sampler({ hidden, opaque }) {
   const delays = []; let next = null;
@@ -229,7 +249,7 @@ function sampler({ hidden, opaque }) {
 }
 
 async function main() {
-  await forms(); await lists(); await bulk(); await polling(); await signOut(); await team();
+  await forms(); await lists(); await bulk(); await polling(); await signOut(); await team(); await lemonSqueezy();
   check('a hidden tab is sampled slowly', sampler({ hidden: true, opaque: true }).every((ms) => ms === 2000));
   const blank = sampler({ hidden: false, opaque: false });
   check('a picture that never shows is tried quickly, then slowly', blank[0] === 150 && blank.at(-1) === 2000);
