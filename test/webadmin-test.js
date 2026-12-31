@@ -14,7 +14,7 @@ async function main() {
   db.createProduct({ id: 'app', name: 'App' });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
-  const req = async (p, { method = 'GET', body, cookie, csrf, origin, ip } = {}) => {
+  const req = async (p, { method = 'GET', body, cookie, csrf, origin } = {}) => {
     const headers = {};
     if (body !== undefined) headers['content-type'] = 'application/json';
     if (cookie) headers.cookie = cookie;

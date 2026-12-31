@@ -11,8 +11,7 @@
 // When a Pro license expires, Pro turns off after a 14-day grace period: the Stripe webhook and
 // portal answer 402 and the Pro pages lock. Nothing is deleted.
 //
-// Issue files with scripts/pro-issue.js, which signs through src/pro-sign.js. Make the signing key
-// with scripts/pro-keygen.js.
+// The tools that make and sign these files are the seller's, in the private Pro repo.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const db = require('./db');

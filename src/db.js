@@ -790,7 +790,6 @@ function mintKey({ product = null, policy = null, plan = null, days, key = null,
 }
 
 function setFeatures(key, features) { return q('UPDATE keys SET features = ? WHERE key = ?').run(JSON.stringify(parseFeatures(features)), key).changes; }
-function setMaxConcurrent(key, n) { return q('UPDATE keys SET max_concurrent = ? WHERE key = ?').run(count(n), key).changes; }
 
 // `source` records who banned the key, so billing can lift only the bans billing made:
 // 'admin' (the default: CLI, web panel, admin API), 'refund' or 'dispute' (the Stripe webhook).
@@ -1148,7 +1147,7 @@ module.exports = {
   createSession, consumeSession, sweepSessions, forgetOldIps, forgetOldHeartbeats,
   getKey, storedKey, keyTaken, seatLimit, machinesOf, setMaxIps, setMetadata, metaOf, parseMetadata, purgeExpiredKeys,
   blockAdd, blockRemove, listBlocks, blocked, ipKey, startKeyClock, dropTimedOut, evaluateKey, heartbeatCheck, deactivate, activeWindowSec,
-  count, expiryAt, MAX_EXPIRY, createPolicy, getPolicy, listPolicies, deletePolicy, keyKind, keyStatus, parseFeatures, setFeatures, setMaxConcurrent,
+  count, expiryAt, MAX_EXPIRY, createPolicy, getPolicy, listPolicies, deletePolicy, keyKind, keyStatus, parseFeatures, setFeatures,
   usersPerDay, startTrial, findKeyBy, setBilling, setExpires, firstTimeEvent, forgetEvent, rememberPeriodEnd, periodEndOf,
   mintKey, setBanned, moneyBan, everUnbanned, transaction, resetHwid, releaseMachine, setMaxMachines, deleteKey, listKeys, recentLogs, log,
   extendExpiry, makeLifetime, setPlan, setNote, loginsPerDay, requestsPerDay, topFailingKeys, checksByHourOfWeek,

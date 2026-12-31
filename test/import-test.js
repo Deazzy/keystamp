@@ -33,7 +33,7 @@ async function reading() {
   const all = Array.from({ length: 5 }, () => lemon()), asked = [], slept = [];
   let busy = 2;
   const send = async (url, o) => {
-    asked.push([url, o.headers.authorization, o.redirect]);
+    asked.push([url, o.headers.authorization, o.redirect, o.headers['content-type']]);
     const page = Number(/number\]=(\d+)/.exec(url)[1]);
     if (page === 2 && busy-- > 0) return reply({}, 429);
     // Page 2 repeats a key, as happens when a sale moves the list while it is read. `next` is a trap.
@@ -43,12 +43,24 @@ async function reading() {
   check('every page is read, and a key seen twice counts once', got.length === 5 && got.every((r, i) => r.key === all[i].attributes.key));
   check('too many requests: it waits and tries again', slept.join() === '1,5' && asked.length === 5);
   check('the API key only ever goes to Lemon Squeezy', asked.every(([u, auth, redirect]) => u.startsWith('https://api.lemonsqueezy.com/v1/license-keys?') && auth === 'Bearer SECRET' && redirect === 'error'));
+  check('it sends the content type Lemon Squeezy asks for', asked.every((a) => a[3] === 'application/vnd.api+json'));
   const refused = await failure(fetchLemonSqueezy('SECRET', { send: async () => reply({}, 401) }));
   check('a refused API key is explained, without repeating it', /refused the API key/.test(refused) && !refused.includes('SECRET'));
   check('it gives up after a while', /\(500\)/.test(await failure(fetchLemonSqueezy('x', { send: async () => reply({}, 500), sleep: async () => {} }))));
   check('no connection, or a reply that is cut off: it tries again, then says so', /could not be reached/.test(await failure(fetchLemonSqueezy('x', { send: async () => { throw new TypeError('fetch failed'); }, sleep: async () => {} })))
     && (await fetchLemonSqueezy('x', { sleep: async () => {}, send: ((n) => async () => (n++ ? reply({ meta: { page: { lastPage: 1, total: 1 } }, data: [all[0]] }) : { ok: true, status: 200, json: async () => JSON.parse('{"data":[') }))(0) })).length === 1);
   check('a list that is shorter than its total is refused', /has 6 keys but sent 5/.test(await failure(fetchLemonSqueezy('x', { send: async () => reply({ meta: { page: { lastPage: 1, total: 6 } }, data: all }) }))));
+  // The list changes after page 1 is read: `then` is what page 2 sees.
+  const moving = (then) => { const lists = [all, then]; return failure(fetchLemonSqueezy('x', { send: async (url) => {
+    const n = Number(/number\]=(\d+)/.exec(url)[1]), list = lists[n - 1];
+    return reply({ meta: { page: { lastPage: 2, total: list.length } }, data: list.slice((n - 1) * 3, n * 3) });
+  } })); };
+  check('a sale while reading does not stop the import', await moving([lemon(), ...all]) === '');
+  check('a key removed while reading hides another one, so the list is refused', /has 5 keys but sent 4/.test(await moving(all.slice(1))));
+  let sent = 0;
+  const odd = await failure(fetchLemonSqueezy('SECRET\u2026KEY', { send: async () => { sent++; return reply({}); } }));
+  check('an API key with an impossible character is refused before anything is sent, without repeating it', /Copy it again/.test(odd) && !odd.includes('SECRET') && sent === 0);
+  check('an answer that is never readable is not called a lost connection', /could not be read/.test(await failure(fetchLemonSqueezy('x', { send: async () => ({ ok: true, status: 200, json: async () => JSON.parse('<html>') }), sleep: async () => {} }))));
   for (const [name, body] of [['no page count', { data: [] }], ['no list', { meta: { page: { lastPage: 1 } } }], ['null', null]]) {
     check(`an unknown answer is refused: ${name}`, /does not understand/.test(await failure(fetchLemonSqueezy('x', { send: async () => reply(body) }))));
   }

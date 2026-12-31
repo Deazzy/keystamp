@@ -74,6 +74,8 @@ src/server.js        HTTP API: /v1/products/<id>/..., legacy /api/..., /v1/admin
 src/licensing.js     the license rules (valid, expired, seats), without touching the database
 src/admin-ops.js     key actions shared by the panel, the CLI and the HTTP admin API
 src/team.js          extra panel logins, roles and API keys
+src/actor.js         who is acting, for the audit log
+src/client-ip.js     the real address behind a tunnel or proxy
 src/webhooks.js      outgoing webhooks: queue, signing, retries
 src/releases.js      release files, update checks, downloads
 src/admin-token.js   the admin token for the HTTP admin API (and first-time web admin setup)
@@ -81,6 +83,7 @@ src/webadmin-auth.js web admin sign-in: scrypt password, sessions, CSRF, lockout
 src/offline.js       signed offline license files
 src/import-keys.js   bringing keys from another service
 src/addon.js         loads the Keystamp Pro add-on when it is installed
+src/pro.js           checks the Keystamp Pro license file
 bin/                 admin CLI, web admin
 sdk/                 client SDKs (js, python, go, csharp, cpp) and `npm run snippet`
 examples/unity/      drop-in Unity license screen
