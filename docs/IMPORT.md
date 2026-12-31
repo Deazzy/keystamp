@@ -145,8 +145,9 @@ are done, delete the API key in Lemon Squeezy.
 A [Keystamp SDK](QUICKSTART.md) checks a signature on every reply, so nobody can fake one, and your app keeps working
 offline for 7 days at a time (`offlineGraceDays`). You can do this in a later update, or skip step 3 and do it at once.
 
-The SDK uses its own machine id, so to Keystamp it is a new computer, while the old activation still holds a seat. Give
-that one back first. This needs the addresses from step 2:
+The SDK uses its own machine id, so to Keystamp it is a new computer, while the old activation still holds a seat. Pass
+the old `instance_id` as `replaces`, and the computer takes over that seat, even on a key that is full. On its first
+start, the new version should send what the old version saved, so customers don't have to look for their key:
 
 ```js
 async function getLicense() {
@@ -154,23 +155,31 @@ async function getLicense() {
   catch (e) {
     const old = e.reason === 'no_key' && readOldSaved(); // your own code: { key, instanceId }, or null
     if (!old) throw e;                                // show e.userMessage and ask for a key: ks.activate(typedKey)
-    // Free the old seat first. If that fails, stop here: the next start tries again.
-    const r = await fetch('https://your-server/ls/myapp/v1/licenses/deactivate', {
-      method: 'POST', body: new URLSearchParams({ license_key: old.key, instance_id: old.instanceId }),
-    });
-    const { error } = await r.json();
-    if (error && error !== 'instance_id not found.') throw new Error(error); // "not found" here: freed by an earlier try
-    return ks.activate(old.key);
+    const lic = await ks.activate(old.key, { replaces: old.instanceId });
+    deleteOldSaved();                                 // only now: until here the next start may need it
+    return lic;
   }
 }
 ```
 
-**First raise the limit of keys that have more computers than they allow.** Otherwise such a computer gives up its old seat and
-doesn't get a new one, and no import brings the old one back. `npm run admin -- list` shows the computers and the limit of
-each key, and `npm run admin -- seats <key> <N>` changes it.
+| SDK | The call |
+|---|---|
+| JavaScript | `await ks.activate(key, { replaces: instanceId })` |
+| Python | `ks.activate(key, replaces=instance_id)` |
+| Go | `ks.ActivateReplacing(key, instanceID)` |
+| C# | `await ks.ActivateReplacingAsync(key, instanceId)` |
+| C++ | `ks.activateReplacing(key, instanceId)` |
 
-Keep the old saved data until `activate` has succeeded and `ks.savedKey` isn't empty. If it fails halfway, the next start tries
-again. This start needs the internet once. Customers may type their key in capitals or small letters. Both work.
+- **Keep the old saved data until the call has succeeded.** The SDK doesn't save the `instance_id`.
+- **A retry is safe.** If the answer got lost on the way, the computer already has its seat, and the same call just succeeds.
+- **If the key is refused**, for example because it expired, the old activation stays as it was.
+- **If Keystamp doesn't have that activation**, the computer needs a free seat like any new one. Import with `--update`
+  (step 4) before you release this version too.
+- **Afterwards the old `instance_id` is gone for good**, and no import brings it back. An older version of your app on the same
+  computer gets "instance_id not found."
+
+This works with the addresses from step 2 on or off. The first start needs the internet once. Customers may type their key
+in capitals or small letters. Both work.
 
 `ls-api` shows when each product's addresses were last used. Leave them on while older versions still need them.
 
