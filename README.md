@@ -81,7 +81,7 @@ if (lic.has('export')) enableExport();
 ks.on('revoked', (e) => { showMessage(e.userMessage); quit(); });
 ```
 
-The same setup, recorded start to finish ([MP4](.github/media/setup-walkthrough.mp4)):
+The same setup, recorded start to finish:
 
 ![Terminal recording of the setup, from git clone to the first license check](.github/media/setup-walkthrough.gif)
 

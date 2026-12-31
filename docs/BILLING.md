@@ -63,7 +63,7 @@ recognised by event id, so a retried event never creates a second key.
 ## Try it without a Stripe account
 
 `npm run demo`, then in another terminal `npm run demo:buy`. It sends a correctly signed fake
-`checkout.session.completed` to the demo server and prints the "thanks for buying" page.
+`checkout.session.completed` to the demo server and prints the link to the "thanks for buying" page.
 
 ## Selling with Polar instead (Keystamp Pro)
 

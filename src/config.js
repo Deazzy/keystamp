@@ -4,13 +4,11 @@ const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
 
-// The product's name in one place. "Keystamp" is a working name: change it here (and in
-// package.json) when you pick the final brand.
+// The product's name in one place.
 const BRAND = 'Keystamp';
 
 // Every setting can be overridden by an environment variable. New installs use KEYSTAMP_*.
-// The old UNITY_* names are still read as a fallback, so an existing deployment (the Pi's
-// systemd units) keeps working without edits.
+// The old UNITY_* names are still read as a fallback, so an existing deployment keeps working without edits.
 function env(name, def) {
   const v = process.env['KEYSTAMP_' + name];
   if (v != null && v !== '') return v;
@@ -88,7 +86,7 @@ module.exports = {
   proUrl: process.env.KEYSTAMP_PRO_URL || 'https://keystamp.dev/pricing',
 
   // Legacy secret epoch override for the original product. New products keep their epoch in
-  // the database and `product rotate-secret` bumps it for you.
+  // the database and `rotate-secret --product <id>` bumps it for you.
   epochOverride: env('EPOCH', null) == null ? null : intEnv('EPOCH', 1),
 
   // Web admin panel: bound to localhost ONLY (never the public Funnel). Token lives in
