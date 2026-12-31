@@ -29,13 +29,15 @@ class ImportError extends Error {
 // Pages are asked for by number: the links in a reply are never followed, so the API key can only
 // go to Lemon Squeezy. New keys arriving meanwhile move others to the next page, hence the Map.
 async function fetchLemonSqueezy(apiKey, { send = fetch, sleep = (s) => new Promise((r) => { setTimeout(r, s * 1000); }), onPage = () => {} } = {}) {
+  // A character no header can carry would otherwise look like a lost connection.
+  if (!/^[!-~]+$/.test(apiKey)) throw new Error('That Lemon Squeezy API key has a space or a character that keys never have. Copy it again.');
   const seen = new Map();
-  let total = 0;
+  let total = null; // from the first page: a sale while reading adds one we needn't have, a removal can hide one we must
   for (let page = 1, last = 1; page <= last; page++) {
     const body = await lemonPage(apiKey, page, send, sleep);
     last = body?.meta?.page?.lastPage;
     if (!Array.isArray(body?.data) || !Number.isInteger(last) || last > MAX_PAGES) throw new Error('Lemon Squeezy sent an answer this importer does not understand.');
-    total = Number(body.meta.page.total) || 0;
+    total ??= Number(body.meta.page.total) || 0;
     for (const item of body.data) seen.set(String(item.id), item);
     onPage(page, last);
   }
@@ -44,16 +46,16 @@ async function fetchLemonSqueezy(apiKey, { send = fetch, sleep = (s) => new Prom
 }
 async function lemonPage(apiKey, page, send, sleep) {
   for (let tries = 0; ; tries++) {
-    let r, body;
+    let r, body, cutOff = false;
     try {
       r = await send(`${API}?page[number]=${page}&page[size]=100`, {
-        headers: { accept: 'application/vnd.api+json', authorization: `Bearer ${apiKey}` }, redirect: 'error', signal: AbortSignal.timeout(30_000),
+        headers: { accept: 'application/vnd.api+json', 'content-type': 'application/vnd.api+json', authorization: `Bearer ${apiKey}` }, redirect: 'error', signal: AbortSignal.timeout(30_000),
       });
       if (r.ok) body = await r.json();
-    } catch { r = null; } // no connection, too slow, or an answer that was cut off
+    } catch { cutOff = !!r; r = null; } // no connection, too slow, or an answer that was cut off
     if (r?.ok) return body;
     if (r?.status === 401 || r?.status === 403) throw new Error('Lemon Squeezy refused the API key.');
-    if ((r && r.status !== 429 && r.status < 500) || tries === WAITS.length) throw new Error(r ? `Lemon Squeezy answered with an error (${r.status}). Nothing was imported.` : 'Lemon Squeezy could not be reached. Nothing was imported.');
+    if ((r && r.status !== 429 && r.status < 500) || tries === WAITS.length) throw new Error(r ? `Lemon Squeezy answered with an error (${r.status}). Nothing was imported.` : `Lemon Squeezy ${cutOff ? 'sent an answer that could not be read' : 'could not be reached'}. Nothing was imported.`);
     await sleep(WAITS[tries]);
   }
 }

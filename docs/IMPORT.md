@@ -77,12 +77,20 @@ listed too, not banned again. A key you deleted in Keystamp comes back with the 
 Without `--update`, keys that are already here are left alone and only counted. When you are done, delete the API key
 in Lemon Squeezy.
 
+**Refunds and disputes** at Lemon Squeezy after the import need a look from you:
+
+- **Refunded:** Lemon Squeezy ends the key, but the key still works in Keystamp. `--update` only lists it with the
+  keys that have an earlier end date there. Ban it in the panel.
+- **Disputed:** Lemon Squeezy disables the key, and `--update` bans it here. If you win, Lemon Squeezy turns the key back
+  on but Keystamp doesn't, and the command doesn't list it. Unban it in the panel.
+
 ## Before you switch off the old checkout
 
-- **Old copies of your app** keep asking Lemon Squeezy until the customer updates. Payments stop there on
-  March 31, 2027, so ship the update well before that, and find out now what the old version does when it gets no answer.
-- **Subscriptions** end on the date that was imported, if there was one (see step 1). While Lemon Squeezy still renews
-  them, `--update` moves the date. After that, a customer who subscribes again through Stripe or Polar gets a new key, or you can extend the old one in the panel.
+- **Old copies of your app** keep asking Lemon Squeezy until the customer updates. Lemon Squeezy shuts down on
+  March 31, 2027, its license API included, so do your last import and ship the update well before that, and find out now what the old version does when it gets no answer.
+- **Subscriptions** end on the date that was imported, if there was one (see step 1). A renewal at Lemon
+  Squeezy doesn't change its key, so there is no new date for `--update` to copy: import your file again with the new
+  dates and `--update`, or extend the key in the panel. Once Lemon Squeezy is gone, a customer who subscribes again through Stripe or Polar gets a new key, or you can extend the old one in the panel.
 
 ## From a file, or another service
 
