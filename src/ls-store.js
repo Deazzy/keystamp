@@ -13,6 +13,9 @@ function instanceId(v) {
   const id = String(v ?? '').trim().toLowerCase();
   return UUID_RE.test(id) ? id : null;
 }
+const HWID_RE = new RegExp(UUID_RE.source.replace('^', '^ls:'), 'i');
+// Does this machine id name an old activation? The signed side refuses these: a computer has its own id.
+const isActivation = (hwid) => HWID_RE.test(hwid);
 const parse = (text) => { try { return JSON.parse(text) || {}; } catch { return {}; } };
 const metaOf = (row) => parse(row?.ls_meta);
 
@@ -118,7 +121,7 @@ function deactivate(product, key, id) {
 }
 
 module.exports = {
-  instanceId, metaOf, settings, setProduct, touch, saveProductMeta, saveKey, keyNumber,
+  instanceId, isActivation, metaOf, settings, setProduct, touch, saveProductMeta, saveKey, keyNumber,
   activations, isGone, addActivation, dropUnused, keepAlive,
   activate, validate, deactivate,
 };

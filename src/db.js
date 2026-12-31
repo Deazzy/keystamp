@@ -530,8 +530,12 @@ function forgetOldIps(days = runtime('ipRetentionDays')) {
 // clean-up of a big log never holds up customers; the sweep runs every minute until it has caught up.
 function forgetOldHeartbeats(days = runtime('heartbeatRetentionDays'), limit = 5000) {
   if (!(days > 0)) return 0;
-  return q(`DELETE FROM logs WHERE id IN (SELECT id FROM logs WHERE event = 'heartbeat_ok' AND ts < ? ORDER BY ts LIMIT ?)`)
-    .run(now() - days * 86_400, limit).changes;
+  let gone = 0; // one kind at a time, so each delete can walk the (event, ts) index
+  for (const event of ['heartbeat_ok', 'ls_validate_ok']) {
+    gone += q(`DELETE FROM logs WHERE id IN (SELECT id FROM logs WHERE event = ? AND ts < ? ORDER BY ts LIMIT ?)`)
+      .run(event, now() - days * 86_400, limit - gone).changes;
+  }
+  return gone;
 }
 
 // ---- keys + seats ----------------------------------------------------------
@@ -840,7 +844,7 @@ function resetHwid(key) {
 // Notes the Lemon Squeezy activations about to be removed: one, or all of the key's.
 function rememberGone(key, hwid = null) {
   q(`INSERT OR IGNORE INTO ls_gone (key, id, at) SELECT key, substr(hwid, 4), ? FROM machines
-     WHERE key = ? AND hwid LIKE 'ls:%' AND hwid = COALESCE(?, hwid)`).run(now(), key, hwid);
+     WHERE key = ? AND hwid LIKE 'ls:________-____-____-____-____________' AND hwid = COALESCE(?, hwid)`).run(now(), key, hwid);
 }
 
 // Frees one seat (a user replaced one of their PCs).
