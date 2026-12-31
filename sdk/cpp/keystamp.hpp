@@ -626,10 +626,15 @@ public:
     }
 
     // Full login: init (one-time challenge) then license. Throws LicenseError if refused.
-    License activate(const std::string& key, const std::string& machineId) {
-        try { return login(key, machineId); }
+    License activate(const std::string& key, const std::string& machineId) { return activateReplacing(key, machineId, ""); }
+
+    // The same, and this machine takes over the seat of an old activation on the key. `replaces` is the
+    // instance id an app that used Lemon Squeezy saved. Empty: a normal activate().
+    // Not an overload: that would break std::thread(&LicenseClient::activate, ...) in existing apps.
+    License activateReplacing(const std::string& key, const std::string& machineId, const std::string& replaces) {
+        try { return login(key, machineId, replaces); }
         catch (const LicenseError& e) { if (e.reason() != "bad_session") throw; }
-        return login(key, machineId);  // that login was lost, not the key: one fresh try
+        return login(key, machineId, replaces);  // that login was lost, not the key: one fresh try
     }
 
     // One re-check while the app runs.
@@ -662,12 +667,14 @@ private:
     std::vector<unsigned char> pub_;
     std::string base_;
 
-    License login(const std::string& key, const std::string& machineId) {
+    License login(const std::string& key, const std::string& machineId, const std::string& replaces) {
         auto nonce = detail::randomB64(32);
         auto init = call("/init", {{"nonce", nonce}}, "init");
         if (init["nonce"].str() != nonce) throw LicenseError("replay", "init reply does not carry our nonce");
         auto challenge = init["challenge"].str();
-        auto lic = call("/license", {{"key", key}, {"hwid", machineId}, {"sessionid", init["sessionid"].str()}, {"challenge", challenge}}, "license");
+        std::vector<std::pair<std::string, std::string>> body = {{"key", key}, {"hwid", machineId}, {"sessionid", init["sessionid"].str()}, {"challenge", challenge}};
+        if (!replaces.empty()) body.emplace_back("replaces", replaces);
+        auto lic = call("/license", body, "license");
         bool ok = lic["status"].str() == "ok";
         if (lic["challenge"].str() != challenge || (ok && lic["nonce"].str() != nonce))
             throw LicenseError("replay", "license reply does not match this login");
@@ -760,11 +767,15 @@ public:
 
     // Check a key online and remember it (first run, or the user typed a new key).
     // If stop(), close() or deactivate() is called while it waits, it throws not_activated.
-    License activate(std::string key) {
+    License activate(std::string key) { return activateReplacing(std::move(key), ""); }
+
+    // The same, taking over the seat of an old Lemon Squeezy activation (see LicenseClient). `replaces`
+    // is sent by this call only: it isn't saved, and later checks don't send it.
+    License activateReplacing(std::string key, const std::string& replaces) {
         key = detail::trim(key);
         if (key.empty()) throw LicenseError("no_key");
         Login l(this, key);
-        return login(l, false);
+        return login(l, false, replaces);
     }
 
     // Re-check the saved key. Offline, the signed cache is accepted for offlineGraceDays.
@@ -876,9 +887,9 @@ private:
     // The functions from here to use() need mu_ held, except login() and finish().
     void end(Login* l) { pending_.erase(std::remove(pending_.begin(), pending_.end(), l), pending_.end()); }
 
-    License login(Login& l, bool offlineOk) {
+    License login(Login& l, bool offlineOk, const std::string& replaces = "") {
         License lic;
-        try { lic = client.activate(l.key, mid_); }
+        try { lic = client.activateReplacing(l.key, mid_, replaces); }
         catch (const LicenseError& e) {
             std::lock_guard<std::mutex> g(mu_);
             if (e.isRefusal()) {
