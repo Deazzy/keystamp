@@ -211,6 +211,7 @@ function oldModel({ id, seats, conc = 0, days = null, timeout = 0, imported = ['
       if (far && s.ips.length > 0 && !s.ips.includes(where)) return no('ip_limit');
       if (far) s.ips = [where];
       if (takes) { end(x); s.swaps.push(`${m}<${x}`); }
+      else if (verb === 'swap' && !has(m) && (x !== 'N1' || s.made > 0) && !s.gone.includes(x)) s.gone.push(x); // an import must not add it later
       if (s.expires == null && s.days != null) s.expires = s.t + s.days * DAY;
       const who = verb === 'old-activate' ? 'N' + ++s.made : m;
       if (who !== 'key') s.seen[who] = s.used[who] = s.t;
@@ -224,7 +225,7 @@ function oldModel({ id, seats, conc = 0, days = null, timeout = 0, imported = ['
   const add = (name, run) => { for (const w of far ? ['near', 'far'] : ['near']) actions.push({ name: `${name} ${w}`, run: (ctx, s) => run(IPS[w], s) }); };
   for (const m of ['A', 'B']) add(`login ${m}`, (ip) => { const r = db.evaluateKey(product, key, hwids[m], ip); return said(r, { used: r.seats_used }); });
   for (const m of ['A', 'B']) for (const w of far ? ['near', 'far'] : ['near']) for (const x of m === 'A' ? [...imported, 'N1', 'X'] : [imported[0]]) {
-    actions.push({ name: `swap ${m} ${w} ${x}`, run: () => { const r = db.evaluateKey(product, key, hwids[m], IPS[w], ids[x] || null); return said(r, { used: r.seats_used }); } });
+    actions.push({ name: `swap ${m} ${w} ${x}`, run: (ctx, s) => { const r = db.evaluateKey(product, key, hwids[m], IPS[w], x === 'N1' && !s.made ? null : ids[x]); return said(r, { used: r.seats_used }); } });
   }
   add('old-activate key', (ip, s) => {
     const r = ls.activate(product, key, 'PC', ip);
@@ -283,6 +284,8 @@ function oldModel({ id, seats, conc = 0, days = null, timeout = 0, imported = ['
         holds: (s, prev) => s.swaps.length === prev.swaps.length || timeout > 0 || usedBy(s) === usedBy(prev) },
       { name: 'a refused swap leaves the old activation where it is',
         holds: (s, prev, action, got) => !action.startsWith('swap') || got.ok || timeout > 0 || usedBy(s) === usedBy(prev) },
+      { name: 'a refused or repeated login records nothing as ended',
+        holds: (s, prev, action, got) => !/^(login|swap)/.test(action) || (got.ok && !Object.hasOwn(prev.seen, action.split(' ')[1])) || timeout > 0 || s.gone.length === prev.gone.length },
       { name: 'an old activation is swapped at most once',
         holds: (s) => new Set(s.swaps.map((x) => x.split('<')[1])).size === s.swaps.length },
     ],

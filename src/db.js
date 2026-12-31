@@ -590,6 +590,9 @@ function evaluateKey(product, key, hwid, ip = null, replaces = null) {
     if (swap) { // only now that nothing can refuse this login any more
       used -= releaseMachine(key, old);
       log('machine_swapped', { key, hwid, detail: old, product: product.id });
+    } else if (replaces && d.activate) {
+      // Not imported yet: note it, or the next import would give this computer a second seat.
+      q('INSERT OR IGNORE INTO ls_gone (key, id, at) VALUES (?,?,?)').run(key, replaces, t);
     }
     if (d.activate) {
       q('INSERT INTO machines (key, hwid, first_seen, last_seen) VALUES (?,?,?,?)').run(key, hwid, t, t);
