@@ -79,15 +79,16 @@ function checkKey(row, productId, at) {
 //   known      is this machine already one of the key's machines?
 //   seatsUsed  how many machines the key has
 //   running    how many OTHER machines are running right now
+//   swap       this machine takes over the seat of an old activation that is on the key
 // Returns a failure, or { ok: true, activate, limit, conc } where activate means
 // "add this machine to the key".
-function decideLogin({ row, productId, known, seatsUsed, running, at }) {
+function decideLogin({ row, productId, known, seatsUsed, running, at, swap = false }) {
   const bad = checkKey(row, productId, at);
   if (bad) return bad;
   const conc = concurrencyLimit(row);
   if (conc > 0 && running >= conc) return fail('concurrent_limit');
   const limit = seatLimit(row);
-  if (!known && limit !== 0 && seatsUsed >= limit) return fail(noSeatReason(limit));
+  if (!known && !swap && limit !== 0 && seatsUsed >= limit) return fail(noSeatReason(limit));
   return { ok: true, activate: !known, limit, conc };
 }
 
