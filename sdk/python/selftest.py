@@ -3,6 +3,7 @@
 """
 import base64
 import http.server
+import json
 import ntpath
 import os
 import sys
@@ -10,6 +11,9 @@ import tempfile
 import threading
 import time
 from unittest import mock
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import keystamp  # noqa: E402
@@ -33,7 +37,7 @@ def session_checks():
                       cache_dir=tempfile.mkdtemp(prefix="ks-py-"), **kw)
         ks.released, ks.fail, ks.concurrent = [], None, 0
 
-        def activate(key, _mid):
+        def activate(key, _mid, _replaces=None):
             if ks.fail:
                 raise LicenseError(ks.fail)
             return {"plan": "p", "expires": None, "concurrent": ks.concurrent, "_envelope": {"data": "{}", "sig": ""}}
@@ -59,7 +63,7 @@ def session_checks():
     def late(ks, action):
         normal, inside, go, got = ks.client.activate, threading.Event(), threading.Event(), []
 
-        def slow(key, mid):
+        def slow(key, mid, _replaces=None):
             if key == "SLOW":
                 inside.set()
                 go.wait(5)
@@ -138,7 +142,7 @@ def session_checks():
         assert ks.saved_key == new and ks.license.key == "K", "background login"
         ks.activate("K")
         login = ks.client.activate
-        ks.client.activate = lambda k, m: (away(), login(k, m))[1]
+        ks.client.activate = lambda k, m, _r=None: (away(), login(k, m))[1]
         ks.check()
         assert ks.saved_key == new, "waiting check"
         ks.client.activate = login
@@ -212,6 +216,69 @@ def session_checks():
     assert refused(lambda: c.heartbeat("K", "M")) == "offline" and time.monotonic() - began < 3
     srv.shutdown()
     print("sessions ok")
+
+
+def replaces_checks():
+    """`replaces` goes out with its own activate() call only. A stand-in server signs the replies."""
+    signer = Ed25519PrivateKey.generate()
+    pub = base64.b64encode(signer.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)).decode()
+    sent, lose = [], []  # the /license bodies as received; one entry in `lose` = one bad_session
+
+    class Signing(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers["content-length"]))
+            body = json.loads(raw)
+            if self.path.endswith("/init"):
+                msg = {"t": "init", "nonce": body["nonce"], "sessionid": "S", "challenge": body["nonce"]}
+            else:
+                sent.append(raw)
+                msg = {"t": "license", "status": "ok", "nonce": body["challenge"], "challenge": body["challenge"],
+                       "hwid": body["hwid"], "plan": "p", "expires": 0, "secret": "", "ts": int(time.time())}
+                if lose:
+                    lose.pop()
+                    msg.update(status="refused", reason="bad_session")
+            data = json.dumps(dict(msg, product="app"))
+            out = json.dumps({"data": data, "sig": base64.b64encode(signer.sign(data.encode())).decode()}).encode()
+            self.send_response(200)
+            self.send_header("content-length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *_a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Signing)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url, old = "http://127.0.0.1:%d" % srv.server_port, "f90ec370-fd83-46a5-8bbd-44a241e78665"
+
+    def expect(*ids):
+        """Compares the exact bytes: without an id nothing in the request may differ from before."""
+        want = []
+        for raw, i in zip(sent, ids):
+            tail = ', "replaces": "%s"}' % i if i else "}"
+            want.append(('{"key": "K", "hwid": "M", "sessionid": "S", "challenge": "%s"' % json.loads(raw)["challenge"] + tail).encode())
+        assert len(sent) == len(ids) and sent == want, sent
+        sent.clear()
+    c = LicenseClient(url, "app", pub)
+    for empty in ((), (None,), ("",), (7,)):
+        c.activate("K", "M", *empty)
+    expect(None, None, None, None)
+    lose.append(1)
+    c.activate("K", "M", replaces=old)
+    expect(old, old)
+
+    ks = Keystamp(url, "app", pub, machine_id="M", heartbeat=False, cache_dir=tempfile.mkdtemp(prefix="ks-py-"))
+    lose.append(1)
+    ks.activate("K", replaces=old)
+    expect(old, old)
+    with open(ks.cache_file) as fh:
+        assert old not in fh.read()
+    ks._last_full = 0
+    ks._check(ks._gen)  # the daily background login
+    ks.check()
+    ks.activate("K")
+    expect(None, None, None)
+    srv.shutdown()
+    print("replaces ok")
 
 
 def main():
@@ -304,6 +371,7 @@ def main():
     assert len(ran) == 1 and ntpath.isabs(ran[0]), ran
     print("reg.exe path ok")
     session_checks()
+    replaces_checks()
     print("ALL OK")
 
 
