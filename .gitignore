@@ -5,13 +5,11 @@ keys/
 *.tar.gz
 # generated client headers are built artifacts; regenerate with the admin CLI
 client/*_sealed.h
-security/.captured.json
 
-# TLS certificates / private keys (e.g. the Tailscale cert in security/) - never commit these
+# TLS certificates / private keys - never commit these
 *.pem
 *.key
 backups/
-tools/unity/
 demo-data/
 *.lic
 __pycache__/

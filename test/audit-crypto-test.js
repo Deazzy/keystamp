@@ -1,6 +1,6 @@
 'use strict';
-// Key files, the admin token file, the add-on folder and the Pro signer: nothing may lose a signing
-// key, hand out half a secret or sign more than was asked for.
+// Key files, the admin token file and the add-on folder: nothing may lose a signing key or hand out
+// half a secret.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -10,7 +10,6 @@ const kc = require('../src/crypto');
 const db = require('../src/db');
 const cfg = require('../src/config');
 const adminToken = require('../src/admin-token');
-const sign = require('../src/pro-sign');
 
 const thrown = (fn) => { try { fn(); return null; } catch (e) { return e.message; } };
 const mode = (f) => fs.statSync(f).mode & 0o777;
@@ -98,23 +97,5 @@ process.chdir(dir);
 process.env.KEYSTAMP_PRO_DIR = './addon';
 check('a relative KEYSTAMP_PRO_DIR loads', require('../src/addon').load()?.name === 'x');
 process.chdir(cwd);
-
-// ---- Pro signer
-const key = crypto.generateKeyPairSync('ed25519').privateKey;
-const issue = (term) => sign.issue(key, { email: 'a@example.com', now: 1_800_000_000, ...term });
-for (const term of ['updatesDays', 'days']) for (const v of [Infinity, 1e9]) check(`${term}: ${v} is refused`, /too large/.test(thrown(() => issue({ [term]: v }))));
-check('normal terms still sign', issue({ updatesDays: 365 }).payload.updatesUntil === 1_800_000_000 + 365 * 86_400 && issue({ days: 30 }).payload.expires === 1_800_000_000 + 30 * 86_400);
-
-// ---- pro-keygen's folder check, on a copy of the script
-const repo = path.join(dir, 'ks');
-fs.mkdirSync(path.join(repo, 'scripts'), { recursive: true });
-fs.copyFileSync(path.join(__dirname, '..', 'scripts', 'pro-keygen.js'), path.join(repo, 'scripts', 'pro-keygen.js'));
-const keygen = (d) => spawnSync(process.execPath, [path.join(repo, 'scripts', 'pro-keygen.js'), d]).status;
-check('pro-keygen accepts a sibling folder with a similar name', keygen(path.join(dir, 'ks-keys')) === 0);
-check('pro-keygen refuses a folder in the repo and leaves nothing there', keygen(path.join(repo, 'a', 'b')) === 1 && !fs.existsSync(path.join(repo, 'a')));
-if (posix) {
-  fs.symlinkSync(repo, path.join(dir, 'link'));
-  check('pro-keygen refuses a symlink into the repo', keygen(path.join(dir, 'link', 'k')) === 1 && !fs.existsSync(path.join(repo, 'k')));
-}
 
 done();

@@ -87,7 +87,8 @@ Request: `{ "key": "...", "hwid": "...", "nonce": "<fresh random>", "proof": "<o
 Signed data: `{ v:1, t:"heartbeat", product, status:"ok"|"fail", nonce, hwid, kid, plan, expires, secret, epoch, kind, features, meta, update, reason, ts }`
 
 On success the reply names what it approved: `hwid` is the machine id that was checked and `kid` is
-the first 32 hex characters of `SHA-256(license key)`, with the spaces around the key trimmed. A client must refuse the reply (`replay`) if
+the first 32 hex characters of `SHA-256(license key)`, with the key spelled as the client sent it and the spaces
+around it trimmed. (Capitals don't matter to the server, which finds the key either way.) A client must refuse the reply (`replay`) if
 either is present and differs from what it sent, so nobody can swap in another machine's approval
 while keeping the nonce. Servers before 2026-12 don't send them; their absence is allowed.
 

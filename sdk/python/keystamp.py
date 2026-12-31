@@ -598,10 +598,11 @@ class Keystamp:
 
     def check(self, key=None):
         """Re-check the saved key. Offline, the signed cache is accepted for offline_grace_days."""
+        entered = bool(key)
         key = (key or self.saved_key or "").strip()
         if not key:
             raise LicenseError("no_key")
-        return self._login(self._begin(key), offline_ok=True)
+        return self._login(self._begin(key, entered), offline_ok=True)
 
     def start_trial(self):
         call = self._begin(None)
@@ -668,8 +669,8 @@ class Keystamp:
                 self._timer.cancel()
             self._timer = None
 
-    def _begin(self, key):
-        call = _Call(key)
+    def _begin(self, key, entered=True):
+        call = _Call(key, entered)
         with self._lock:
             self._pending.append(call)
         return call
@@ -699,7 +700,7 @@ class Keystamp:
             raise
         with self._lock:  # one step, so a background check of the old key can't land in between
             if not self._settle(call):
-                self._save_login(key, d)
+                self._save_login(call, d)
                 return self._use(License(key, d))
         self._give_back(call, d)
         raise LicenseError("not_activated")
@@ -728,7 +729,7 @@ class Keystamp:
 
     def _relogin(self, key, gen):
         """A full login in the background. None if it no longer matters when the answer comes."""
-        call = self._begin(key)
+        call = self._begin(key, False)
         try:
             d = self.client.activate(key, self.machine_id)
         except BaseException:
@@ -739,14 +740,15 @@ class Keystamp:
             if not late:
                 if gen != self._gen:
                     return None
-                self._save_login(key, d)
+                self._save_login(call, d)
                 return License(key, d)
         self._give_back(call, d)
         return None
 
-    def _save_login(self, key, d):
+    def _save_login(self, call, d):
         self._last_full = time.time()
-        self._cached = self._save({"key": key, "envelope": d["_envelope"]}) and self.grace_sec > 0
+        keep = call.entered or self.saved_key == call.key
+        self._cached = keep and self._save({"key": call.key, "envelope": d["_envelope"]}) and self.grace_sec > 0
 
     def _use(self, lic):
         self.license = lic
@@ -826,7 +828,8 @@ class Keystamp:
                 if gen != self._gen:
                     return
                 if e.is_refusal:
-                    self._save({"key": cur.key})
+                    if self.saved_key == cur.key:
+                        self._save({"key": cur.key})
                     self.license = self._in_use = None
                     self._gen += 1
                     revoked = e
@@ -920,8 +923,11 @@ def _terms(lic):
 class _Call:
     """One activate(), check() or start_trial() that is waiting on the server."""
 
-    def __init__(self, key):
+    def __init__(self, key, entered):
         self.key = key
+        # A key the user just typed, or a new trial. A re-check must not undo what another copy of the
+        # app did meanwhile: switch to a new key, or sign out.
+        self.entered = entered
         self.dropped = False
         self.signed_out = False
 

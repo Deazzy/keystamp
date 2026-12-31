@@ -83,6 +83,24 @@ static class Program
             got = await Reason(() => ks.CheckAsync()); // no connection
             if (got != "offline") return Fail("after the ban: " + got);
         }
+        else if (name == "shared")
+        {
+            // Another copy of the app switches to a new key, then signs out, while this one runs on K.
+            var ks = Open(true);
+            var other = Open(false);
+            foreach (var want in new[] { "K2", null })
+            {
+                revoked = null;
+                await ks.ActivateAsync("K");
+                if (want == null) await other.DeactivateAsync(); else await other.ActivateAsync(want);
+                for (int i = 0; i < 250 && ks.License?.Plan != "max"; i++) await Task.Delay(20);
+                if (ks.License?.Plan != "max") return Fail("no new login");
+                if (ks.SavedKey != want) return Fail("a background login saved " + ks.SavedKey + " over '" + want + "'");
+                for (int i = 0; i < 100 && revoked == null; i++) await Task.Delay(50);
+                if (revoked != "banned") return Fail("revoked: " + revoked);
+                if (ks.SavedKey != want) return Fail("a refusal saved " + ks.SavedKey + " over '" + want + "'");
+            }
+        }
         else if (name == "kid")
         {
             var c = new LicenseClient(server, "p", pub);

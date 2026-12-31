@@ -223,6 +223,32 @@ func session(name, server, pub, cache string) {
 		expect("then", reason(err), "banned")
 		_, err = ks.Check() // no connection
 		expect("after the ban", reason(err), "offline")
+	case "shared": // another copy of the app switches to a new key, then signs out, while this one runs on K
+		ks, other := open(nil), open(quiet)
+		for _, want := range []string{"K2", ""} {
+			_, err := ks.Activate("K")
+			must(err)
+			if want == "" {
+				must(other.Deactivate())
+			} else {
+				_, err = other.Activate(want)
+				must(err)
+			}
+			for i := 0; i < 250 && (ks.License() == nil || ks.License().Plan != "max"); i++ {
+				time.Sleep(20 * time.Millisecond)
+			}
+			if l := ks.License(); l == nil || l.Plan != "max" {
+				fail("no new login")
+			}
+			expect("saved key after a background login", ks.SavedKey(), want)
+			select {
+			case r := <-revoked:
+				expect("revoked", r, "banned")
+			case <-time.After(5 * time.Second):
+				fail("never revoked")
+			}
+			expect("saved key after a refusal", ks.SavedKey(), want)
+		}
 	case "kid":
 		c, err := keystamp.New(server, "p", pub)
 		must(err)

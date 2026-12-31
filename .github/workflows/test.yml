@@ -81,5 +81,43 @@ jobs:
       - run: node test/sdks-test.js | tee "$RUNNER_TEMP/test.log"
       - run: node test/audit-sdk-native-test.js | tee -a "$RUNNER_TEMP/test.log"
       - run: node test/audit-sdk-js-py-test.js | tee -a "$RUNNER_TEMP/test.log"
-      # C++ is covered on Linux only.
+      # C++ has a job of its own below.
       - run: "! grep -E '^ +skip +(Python|Go|C#) SDK' \"$RUNNER_TEMP/test.log\""
+
+  sdk-cpp:
+    name: C++ SDK tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      # These tests also run C# where .NET is installed. .NET 11, already on the Mac image, can fail its first
+      # build without an error. A folder of its own, because the newest version in a shared one wins.
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 8.0.x
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+      - run: npm ci
+      # As sdk/cpp/README.md tells Windows developers to build it. On a Mac the tests build it themselves.
+      - name: Build with Visual C++
+        if: runner.os == 'Windows'
+        timeout-minutes: 25
+        run: |
+          "$VCPKG_INSTALLATION_ROOT/vcpkg" install curl openssl --triplet x64-windows
+          cmake -S sdk/cpp -B build-cpp -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
+          cmake --build build-cpp --config Release
+          echo "SDK_CPP_SELFTEST=build-cpp/Release/keystamp_selftest.exe" >> "$GITHUB_ENV"
+      # A hung step then fails under its own name instead of the whole job being cancelled.
+      - run: node test/sdks-test.js | tee "$RUNNER_TEMP/test.log"
+        timeout-minutes: 10
+      - run: node test/audit-sdk-native-test.js | tee -a "$RUNNER_TEMP/test.log"
+        timeout-minutes: 10
+      - run: "! grep -E '^ +skip +C\\+\\+ SDK' \"$RUNNER_TEMP/test.log\""

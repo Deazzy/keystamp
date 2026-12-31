@@ -7,7 +7,6 @@
   "scripts": {
     "start": "node src/server.js",
     "admin": "node bin/admin.js",
-    "selftest": "npm test",
     "web": "node bin/webadmin.js",
     "test": "node test/run.js",
     "test:model": "node test/model-check-test.js",

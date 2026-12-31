@@ -12,6 +12,7 @@ address and public key filled in.
 | C# (.NET 6+, .NET Framework 4.7.2+, Unity 2021.2+) | [csharp](csharp) | copy `Keystamp.cs` | `dotnet` is installed |
 | C++17 (native apps, Unreal, custom engines) | [cpp](cpp) | copy `keystamp.hpp`; link libcurl + OpenSSL | a C++ compiler with libcurl and OpenSSL headers is installed |
 | Unity drop-in | [../examples/unity](../examples/unity) | `LicenseGate.cs` + `Keystamp.cs` | (compiles against the C# SDK) |
+| JUCE audio plugin | [../examples/juce](../examples/juce) | two files + `keystamp.hpp`; libsodium is built in | (has [its own test](../examples/juce/test/run.js)) |
 
 All SDKs have the same two layers:
 

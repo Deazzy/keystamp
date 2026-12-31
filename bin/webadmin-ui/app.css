@@ -16,7 +16,7 @@
 html, body { margin: 0; height: 100%; }
 html { scrollbar-color: var(--border-strong) transparent; accent-color: var(--accent); }
 body { background: var(--bg); color: var(--text); font: 14px/1.5 var(--sans); -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
-td, .stat .v, .mini-stats b, .legend b, .seg .n, .kv dd, .ev .t, .num, #updated, #keyCount { font-variant-numeric: tabular-nums; }
+td, .stat .v, .mini-stats b, .seg .n, .kv dd, .ev .t, .num, #updated, #keyCount { font-variant-numeric: tabular-nums; }
 ::selection { background: color-mix(in oklab, var(--accent) 35%, transparent); color: var(--text); }
 input, textarea { caret-color: var(--accent); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
@@ -109,11 +109,7 @@ kbd { font: 11px var(--mono); color: var(--faint); border: 1px solid var(--borde
 .stat .l { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 7px; }
 .stat .v { font-size: 26px; font-weight: 500; letter-spacing: -.03em; margin-top: 4px; line-height: 1.15; }
 .stat .d { font-size: 12px; color: var(--faint); margin-top: 1px; }
-.grid2 { display: grid; grid-template-columns: 3fr 2fr; gap: 20px; }
-.grid2 > .panel { margin-bottom: 20px; }
 
-.legend { display: flex; gap: 18px; padding: 12px 16px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
-.legend b { color: var(--text); font-weight: 600; }
 
 /* ---- bulk selection ---- */
 th.selcol, td.selcol { width: 36px; padding-right: 0; }
@@ -156,10 +152,8 @@ textarea { height: auto; padding: 8px 10px; font: 12px/1.5 var(--mono); resize: 
 .uchart .axis text { fill: var(--faint); font: 11px var(--sans); stroke: none; font-variant-numeric: tabular-nums; }
 .uchart .line { fill: none; stroke: var(--chart); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .uchart .area { fill: var(--chart-fill); stroke: none; }
-#sChart .area, #cChart .area { fill: color-mix(in oklab, var(--chart) 4%, transparent); }
-#sChart .line, #cChart .line { stroke-width: 1.75; }
-#cChart svg { height: 180px; }
-#cChart { padding-top: 14px; }
+#sChart .area { fill: color-mix(in oklab, var(--chart) 4%, transparent); }
+#sChart .line { stroke-width: 1.75; }
 .uchart .cross { stroke: var(--border-strong); stroke-width: 1; }
 .uchart .dotm { fill: var(--chart); stroke: var(--surface); stroke-width: 2; }
 .uchart .hit { fill: transparent; stroke: none; cursor: crosshair; }
@@ -275,7 +269,7 @@ td.online { color: var(--cb-up); font-weight: 500; }
 @media (max-width: 640px) { input, select, textarea { font-size: 16px; } }
 
 @media (max-width: 900px) {
-  .stats, .stats.four { grid-template-columns: repeat(2, 1fr); } .grid2 { grid-template-columns: 1fr; }
+  .stats, .stats.four { grid-template-columns: repeat(2, 1fr); }
 }
 
 /* ---- loaders ---------------------------------------------------------------------------
@@ -385,7 +379,7 @@ html[data-theme] {
   --cb-c1: #10201f; --cb-c2: #7f9793;
   --cb-hatch: rgba(16,42,40,.3); --cb-hatch-bg: rgba(16,42,40,.05);
   --cb-heat-0: rgba(16,42,40,.07); --cb-heat-1: #b3c4c0; --cb-heat-2: #839b96; --cb-heat-3: #4c6663; --cb-heat-4: #10201f;
-  --cb-up: #115340; --cb-up-soft: rgba(23,95,73,.13); --cb-down: #98301b; --cb-down-soft: rgba(152,48,27,.11); --cb-warn: #5e3c02; --cb-warn-soft: rgba(109,71,4,.12);
+  --cb-up: #115340; --cb-up-soft: rgba(23,95,73,.13); --cb-down: #98301b; --cb-down-soft: rgba(152,48,27,.11); --cb-warn: #5e3c02;
   --cb-info: #1a5074;
   /* the old token names, re-pointed so every page (and the Pro add-on) follows */
   --bg: var(--ground-1); --surface: var(--cb-float); --surface-2: var(--cb-well); --hover: var(--cb-well);
@@ -418,7 +412,7 @@ html[data-theme="dark"] {
   --cb-hatch: rgba(255,255,255,.32); --cb-hatch-bg: rgba(255,255,255,.06);
   --cb-heat-0: rgba(255,255,255,.07); --cb-heat-1: #3c5250; --cb-heat-2: #64797a; --cb-heat-3: #9db0aa; --cb-heat-4: #f1f4ef;
   --cb-up: #86dcbc; --cb-up-soft: rgba(134,220,188,.15); --cb-down: #ffab96; --cb-down-soft: rgba(255,171,150,.15);
-  --cb-warn: #f3d08a; --cb-warn-soft: rgba(240,199,116,.15); --cb-info: #9ccbef;
+  --cb-warn: #f3d08a; --cb-info: #9ccbef;
   color-scheme: dark;
 }
 /* palettes: mono is the default above; these change the inks and the accent family only */
@@ -512,7 +506,6 @@ kbd { border-radius: 6px; }
 .toolbar { gap: 10px; margin-bottom: 14px; }
 .stats { border: 0; background: transparent; gap: 14px; margin-bottom: 18px; }
 .stat .v { font-size: 30px; font-weight: 600; letter-spacing: -.04em; }
-.grid2 { gap: 18px; }
 
 /* ---- tables: rows sit on a soft well, header in small caps ---- */
 .table-wrap { padding: 0 8px 8px; }
@@ -527,7 +520,7 @@ td { border-bottom: 1px solid var(--cb-line); height: 46px; }
 
 /* ---- charts: share the palette ---- */
 .uchart .line { stroke: var(--cb-c1); stroke-width: 2.5; }
-.uchart .area, #sChart .area, #cChart .area { fill: var(--cb-hatch-bg); }
+.uchart .area, #sChart .area { fill: var(--cb-hatch-bg); }
 .uchart .grid line { stroke: var(--cb-line); stroke-dasharray: 3 4; }
 .uchart .dotm { fill: var(--cb-c1); stroke: var(--cb-float); stroke-width: 2.5; }
 .uchart .cross { stroke: var(--cb-line-2); }
@@ -567,7 +560,7 @@ td { border-bottom: 1px solid var(--cb-line); height: 46px; }
    Overview dashboard
    ===================================================================================== */
 .dash { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 18px; margin-bottom: 18px; }
-.span-3 { grid-column: span 3; } .span-4 { grid-column: span 4; } .span-5 { grid-column: span 5; } .span-6 { grid-column: span 6; } .span-7 { grid-column: span 7; } .span-8 { grid-column: span 8; } .span-12 { grid-column: span 12; }
+.span-4 { grid-column: span 4; } .span-5 { grid-column: span 5; } .span-7 { grid-column: span 7; } .span-8 { grid-column: span 8; } .span-12 { grid-column: span 12; }
 .kpi .d { font-size: 12px; color: var(--cb-faint); margin-top: 6px; display: flex; align-items: center; gap: 6px; min-height: 20px; }
 .delta { display: inline-flex; align-items: center; gap: 2px; height: 20px; padding: 0 7px 0 5px; border-radius: 999px; background: var(--cb-up-soft); color: var(--cb-up); font-size: 11px; font-weight: 700; }
 .delta svg { width: 11px; height: 11px; stroke-width: 2.4; }
@@ -659,7 +652,7 @@ html[data-palette="stamp"] .k-active { stroke: var(--cb-text); background: var(-
 .users-head .big { font-size: 34px; font-weight: 650; letter-spacing: -.045em; }
 
 @media (max-width: 1100px) {
-  .span-3, .span-4, .span-5, .span-6, .span-7, .span-8 { grid-column: span 12; }
+  .span-4, .span-5, .span-7, .span-8 { grid-column: span 12; }
 }
 @media (max-width: 900px) {
   .donut { grid-template-columns: 130px 1fr; }
