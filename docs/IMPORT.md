@@ -174,7 +174,7 @@ async function getLicense() {
 - **A retry is safe.** If the answer got lost on the way, the computer already has its seat, and the same call just succeeds.
 - **If the key is refused**, for example because it expired, the old activation stays as it was.
 - **If Keystamp doesn't have that activation**, the computer needs a free seat like any new one. Import with `--update`
-  (step 4) before you release this version too.
+  (step 4) before you release this version too. An import after that won't add the old activation, so the computer never holds two seats.
 - **Afterwards the old `instance_id` is gone for good**, and no import brings it back. An older version of your app on the same
   computer gets "instance_id not found."
 
