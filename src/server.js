@@ -13,6 +13,7 @@ const pro = require('./pro');
 const addon = require('./addon');
 const releases = require('./releases');
 const webhooks = require('./webhooks');
+const lsApi = require('./ls-api');
 
 // Routes
 //   GET  /healthz                              liveness
@@ -32,6 +33,8 @@ const webhooks = require('./webhooks');
 //   POST /api/init | /api/license | /api/heartbeat
 //                                              the original routes; they serve the default product
 //                                              byte-for-byte as before, so already-shipped clients work
+//   POST /ls/<id>/v1/licenses/activate | /validate | /deactivate
+//                                              Lemon Squeezy-style, UNSIGNED (src/ls-api.js); off unless switched on per product
 //   /v1/admin/...                              key management for a developer's backend (off by default)
 
 // ---- helpers ---------------------------------------------------------------
@@ -487,6 +490,12 @@ const server = http.createServer(async (req, res) => {
       }
       if (req.method !== 'POST' || !CLIENT_ACTIONS[v1[2]]) return plainError(res, 405, 'method not allowed');
       return await CLIENT_ACTIONS[v1[2]]({ req, res, ip, product, legacy: false });
+    }
+
+    const ls = /^\/ls\/([a-z][a-z0-9_]{1,31})\/v1\/licenses\/(activate|validate|deactivate)$/.exec(p);
+    if (ls) {
+      const product = db.getProduct(ls[1]);
+      if (product && product.ls_on) return await lsApi.handle({ req, res, ip, product, action: ls[2], readBody, rateLimited });
     }
 
     if (p.startsWith('/v1/admin/')) {

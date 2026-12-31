@@ -269,6 +269,17 @@ function migrate() {
   addColumnIfMissing('policies', 'expiry_start', "TEXT NOT NULL DEFAULT 'created'"); // created | first_use
   addColumnIfMissing('keys', 'lifetime', 'INTEGER');     // 1 = the owner made it lifetime: a billing renewal or cancellation leaves its expiry alone
   addColumnIfMissing('keys', 'pending_days', 'INTEGER'); // first_use keys: days to grant at first activation (expires stays NULL until then)
+  // Lemon Squeezy: its old activations are machines with hwid "ls:<instance id>" (src/ls-store.js).
+  addColumnIfMissing('machines', 'ls_name', 'TEXT');        // the activation's name there
+  addColumnIfMissing('machines', 'ls_created', 'INTEGER');  // when it was activated there (first_seen is when it came here)
+  addColumnIfMissing('keys', 'ls_id', 'INTEGER');           // the key's number in Lemon Squeezy-style replies
+  addColumnIfMissing('keys', 'ls_meta', 'TEXT');            // JSON: the ids and names those replies carry
+  addColumnIfMissing('products', 'ls_on', 'INTEGER NOT NULL DEFAULT 0');         // 1 = /ls/<product>/v1/licenses/... answers
+  addColumnIfMissing('products', 'ls_hide_buyer', 'INTEGER NOT NULL DEFAULT 0'); // 1 = without the buyer's name and email
+  addColumnIfMissing('products', 'ls_last_used', 'INTEGER');
+  addColumnIfMissing('products', 'ls_meta', 'TEXT');        // JSON: store, product and variant for keys made here
+  // Activations that ended here. An import must never bring one back.
+  db.exec('CREATE TABLE IF NOT EXISTS ls_gone (key TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (key, id))');
   if (db.prepare('SELECT COUNT(*) c FROM releases').get().c === 0) {
     db.prepare(`INSERT INTO releases (key, ts) SELECT key, ts FROM logs
                 WHERE event = 'machine_released' AND key IS NOT NULL AND ts >= ?`).run(now() - 30 * 86_400);
@@ -820,13 +831,24 @@ function transaction(fn) {
 
 // Frees every seat: the key can be activated on fresh machines again.
 function resetHwid(key) {
-  q('DELETE FROM key_ips WHERE key = ?').run(key); // a full reset also frees the key's IP slots
-  return q('DELETE FROM machines WHERE key = ?').run(key).changes;
+  return transaction(() => {
+    q('DELETE FROM key_ips WHERE key = ?').run(key); // a full reset also frees the key's IP slots
+    rememberGone(key);
+    return q('DELETE FROM machines WHERE key = ?').run(key).changes;
+  });
+}
+// Notes the Lemon Squeezy activations about to be removed: one, or all of the key's.
+function rememberGone(key, hwid = null) {
+  q(`INSERT OR IGNORE INTO ls_gone (key, id, at) SELECT key, substr(hwid, 4), ? FROM machines
+     WHERE key = ? AND hwid LIKE 'ls:%' AND hwid = COALESCE(?, hwid)`).run(now(), key, hwid);
 }
 
 // Frees one seat (a user replaced one of their PCs).
 function releaseMachine(key, hwid) {
-  return q('DELETE FROM machines WHERE key = ? AND hwid = ?').run(key, hwid).changes;
+  return transaction(() => {
+    rememberGone(key, hwid);
+    return q('DELETE FROM machines WHERE key = ? AND hwid = ?').run(key, hwid).changes;
+  });
 }
 
 function setMaxMachines(key, n) {
@@ -924,6 +946,7 @@ function deleteKey(key) {
   q('DELETE FROM machines WHERE key = ?').run(key);
   q('DELETE FROM key_ips WHERE key = ?').run(key);
   q('DELETE FROM trials WHERE key = ?').run(key);
+  q('DELETE FROM ls_gone WHERE key = ?').run(key);
   return q('DELETE FROM keys WHERE key = ?').run(key).changes;
 }
 
