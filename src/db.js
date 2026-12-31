@@ -555,7 +555,7 @@ function storedKey(product, typed) {
 function keyTaken(key) { return !!q('SELECT 1 FROM keys WHERE key = ? COLLATE NOCASE').get(key); }
 
 function machinesOf(key) {
-  return q('SELECT hwid, first_seen, last_seen FROM machines WHERE key = ? ORDER BY first_seen').all(key);
+  return q('SELECT hwid, first_seen, last_seen, ls_name FROM machines WHERE key = ? ORDER BY first_seen').all(key);
 }
 
 // Other machines on this key that are running right now.
