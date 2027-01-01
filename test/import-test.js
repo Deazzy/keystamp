@@ -155,6 +155,8 @@ function activations() {
   check('they are new here, but keep their name and date', pc.first_seen >= now && pc.last_seen === null && pc.ls_name === 'Jo-PC' && pc.ls_created === Date.parse('2026-05-25T00:00:00Z') / 1000);
   check('the key keeps its number and details, and the product gets its own', row.ls_id === Number(k.id) && store.metaOf(row).customer_name === 'Jo Doe'
     && db.getProduct(p.id).ls_meta === JSON.stringify({ store_id: 1, product_id: 10, product_name: 'Lemonade', variant_id: 20, variant_name: 'Citrus' }));
+  db.q('UPDATE keys SET email = NULL WHERE key = ?').run(row.key); // first imported from a file without it
+  check('update fills in a missing email', still(load(all)) === false && load(all, { update: true }).changed === 1 && db.getKey(row.key).email === 'jo@example.com');
   n = writes();
   check('a second run changes nothing, with and without update', still(load(all)) && still(load(all, { update: true })) && writes() === n);
   check('a list without activations or order items changes nothing: they are unknown, not gone', still(load([k, other], { update: true })) && still(importKeys(db.getProduct('moved'), readFile(`key,limit,expires\n${row.key},1,`), { update: true })) && writes() === n);

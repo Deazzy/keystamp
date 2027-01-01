@@ -311,7 +311,7 @@
   "logs.showing": "Pokazano {n} z {m}",
   "ls.address": "Adres bazowy",
   "ls.buyer": "Imię i e-mail kupującego",
-  "ls.buyerSub": "Dołączane do odpowiedzi, tak jak w Lemon Squeezy.",
+  "ls.buyerSub": "Dołączaj je do odpowiedzi, tak jak Lemon Squeezy.",
   "ls.copyPath": "Kopiuj ścieżkę",
   "ls.lastUsed": "Ostatnio użyto: {when}",
   "ls.sub": "Aplikacja napisana dla Lemon Squeezy może korzystać z tego serwera po zmianie adresu bazowego.",

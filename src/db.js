@@ -1031,7 +1031,7 @@ const BLOCK_KINDS = new Set(['hwid', 'ip']);
 // The one stored form of a blocked value. An old activation's id is kept in small letters.
 function blockValue(kind, value) {
   if (kind === 'ip') return ipKey(value);
-  return /^ls:[0-9a-f-]{36}$/i.test(value) ? value.toLowerCase() : value;
+  return /^ls:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) ? value.toLowerCase() : value;
 }
 function blockAdd(kind, value, note = null) {
   if (!BLOCK_KINDS.has(kind)) throw new Error('block kind must be hwid or ip');

@@ -271,6 +271,7 @@ function importKeys(product, records, { policy = null, seats = null, lifetime = 
       if (diff && diff.includes('seats')) db.setMaxMachines(r.key, r.seats);
       if (!r.here ? r.banned : diff.includes('ban')) db.setBanned(r.key, true, 'admin');
       if (r.ls && (!r.here || diff.includes('details'))) store.saveKey(r.key, r.ls);
+      if (diff && diff.includes('details')) db.setBilling(r.key, { email: r.email });
       for (const x of add) store.addActivation(r.key, x); // over the limit too: they were all allowed there
       for (const x of drop) store.dropUnused(r.key, x.id);
       // One line per key in the log, but no outgoing webhooks: nobody bought anything just now.
@@ -309,10 +310,10 @@ const never = (e) => e ?? Infinity, unlimited = (n) => n || Infinity;
 const bothOver = ({ here, expires }, at) => never(expires) < at && never(here.expires) < at;
 
 function changes(r, at) {
-  const { here, ls, seats, expires, banned, unbanned, undated } = r;
+  const { here, ls, email, seats, expires, banned, unbanned, undated } = r;
   return [unlimited(seats) > unlimited(db.seatLimit(here)) && 'seats', never(expires) > never(here.expires) && !undated && !bothOver(r, at) && 'expiry',
           banned && !here.banned && !unbanned && 'ban',
-          ls && (here.ls_id !== ls.id || here.ls_meta !== JSON.stringify(ls.meta)) && 'details', r.moves.add.length + r.moves.drop.length > 0 && 'activations'].filter(Boolean);
+          ls && (here.ls_id !== ls.id || here.ls_meta !== JSON.stringify(ls.meta) || (email && email !== here.email)) && 'details', r.moves.add.length + r.moves.drop.length > 0 && 'activations'].filter(Boolean);
 }
 function lower(r, at) {
   const { here, seats, expires } = r;
