@@ -171,6 +171,32 @@ int main(int argc, char** argv) {
             k.client.transport = [](const std::string&, const std::string&) -> keystamp::HttpResponse { throw 1; };
             if (!k.check().offline) return fail("a transport may throw anything");
         }
+        {
+            // The old activation's id goes out on both tries of that one call, and never again.
+            const std::string old = "0b0e8f0c-1111-4222-8333-444455556666", field = ",\"replaces\":\"" + old + "\"}";
+            std::vector<std::string> sent;
+            keystamp::Keystamp k(O(server));
+            k.client.transport = [&, net = k.client.transport](const std::string& u, const std::string& b) {
+                bool login = u.find("/license") != std::string::npos;
+                if (login) sent.push_back(b);
+                auto r = net(u, b);
+                return login && sent.size() == 1 ? net(u, b) : r;  // the same login twice: bad_session
+            };
+            auto has = [&](size_t i) { return sent[i].size() > field.size() && sent[i].compare(sent[i].size() - field.size(), field.size(), field) == 0; };
+            k.activateReplacing(key2, old);
+            if (sent.size() != 2 || !has(0) || !has(1)) return fail("replaces is not in both tries");
+            k.check();
+            k.activate(key2);
+            k.activateReplacing(key2, "");
+            k.client.activateReplacing(key2, k.machineId(), old);
+            if (sent.size() != 6 || !has(5)) return fail("replaces is not sent by the client");
+            for (size_t i = 2; i < 5; i++) if (sent[i].find("replaces") != std::string::npos) return fail("replaces was sent again");
+            // Apps start activate() on a worker thread like this. An overload of either one wouldn't compile here.
+            std::thread(&keystamp::Keystamp::activate, &k, key2).join();
+            auto low = &keystamp::LicenseClient::activate;
+            (k.client.*low)(key2, k.machineId());
+            if (sent.size() != 8) return fail("activate through a member function pointer");
+        }
         keystamp::License past; past.features = {"export"}; past.expires = keystamp::detail::now() - 5;
         if (past.has("export")) return fail("a feature still counts after the license expired");
         std::cout << "unreadable replies ok" << std::endl;

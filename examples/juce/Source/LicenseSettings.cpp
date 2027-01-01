@@ -21,5 +21,7 @@ LicenseSettings getLicenseSettings()
     //       o.osxLibrarySubFolder = "Application Support";
     //       return juce::PropertiesFile (o).getValue ("licenseKey");
     //   };
+    //
+    // From Lemon Squeezy, also fill in s.oldInstanceId the same way, with the instance id you saved.
     return s;
 }

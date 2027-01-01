@@ -792,6 +792,10 @@ body:has(#v-keys:not(.hidden) .bulk:not(.hidden)) .toasts { bottom: 80px; }
 @media (min-width: 641px) { .toolbar .btn.sm, .set-head .btn.sm { height: 36px; } } /* as tall as the fields beside them */
 @media (min-width: 641px) and (max-width: 1400px) { #v-keys .toolbar .search { flex: 1 1 200px; } #v-keys .toolbar > .spacer { display: none; } }
 @media (min-width: 641px) and (max-width: 1340px) { #v-keys .toolbar .seg { order: 1; } }
+.ls-api { border-top: 1px solid var(--cb-line); }
+.ls-api .set-txt { flex: 1; min-width: 0; max-width: 78ch; overflow-wrap: anywhere; }
+.ls-api .setting > :last-child { margin-left: auto; }
+.ls-api .switch:focus-visible { outline: 2px solid var(--cb-text); outline-offset: 3px; }
 
 /* Pro-locked pages: a calm card with a hatched badge */
 .pro-lock .pro-lock-body { max-width: 560px; padding: 64px 28px 60px; gap: 14px; }

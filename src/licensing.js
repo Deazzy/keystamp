@@ -79,15 +79,16 @@ function checkKey(row, productId, at) {
 //   known      is this machine already one of the key's machines?
 //   seatsUsed  how many machines the key has
 //   running    how many OTHER machines are running right now
+//   swap       this machine takes over the seat of an old activation that is on the key
 // Returns a failure, or { ok: true, activate, limit, conc } where activate means
 // "add this machine to the key".
-function decideLogin({ row, productId, known, seatsUsed, running, at }) {
+function decideLogin({ row, productId, known, seatsUsed, running, at, swap = false }) {
   const bad = checkKey(row, productId, at);
   if (bad) return bad;
   const conc = concurrencyLimit(row);
   if (conc > 0 && running >= conc) return fail('concurrent_limit');
   const limit = seatLimit(row);
-  if (!known && limit !== 0 && seatsUsed >= limit) return fail(noSeatReason(limit));
+  if (!known && !swap && limit !== 0 && seatsUsed >= limit) return fail(noSeatReason(limit));
   return { ok: true, activate: !known, limit, conc };
 }
 
@@ -134,8 +135,22 @@ function decideDeactivate({ row, productId, known, releasesLast30d, offlineActiv
   return { ok: true, released: 'seat' };
 }
 
+// The Lemon Squeezy-style addresses (src/ls-store.js). An old activation uses a seat like any computer.
+//   action     activate, validate or deactivate
+//   found      is the activation that was asked about on this key? null = none was asked about
+function decideLs({ action, row, productId, found, seatsUsed, at }) {
+  const bad = checkKey(row, productId, at);
+  if (bad) return bad;
+  // Old apps never say that they closed, so a limit on running machines can't work for them.
+  if (concurrencyLimit(row) > 0) return fail('floating');
+  if (found === false) return fail('no_instance');
+  const limit = seatLimit(row);
+  if (action === 'activate' && limit !== 0 && seatsUsed >= limit) return fail('seat_limit');
+  return { ok: true };
+}
+
 module.exports = {
   now, setClock,
   parseFeatures, keyKind, keyStatus, seatLimit, concurrencyLimit, activeWindowSec, grantOf,
-  checkKey, decideLogin, decideHeartbeat, decideIp, decideDeactivate, SELF_RELEASES_PER_30D,
+  checkKey, decideLogin, decideHeartbeat, decideIp, decideDeactivate, decideLs, SELF_RELEASES_PER_30D,
 };

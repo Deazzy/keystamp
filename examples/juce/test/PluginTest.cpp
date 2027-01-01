@@ -15,6 +15,8 @@ LicenseSettings getLicenseSettings()
     s.freeTrial = env ("KS_TRIAL").isNotEmpty();
     if (env ("KS_OLD_KEY").isNotEmpty())
         s.oldSavedKey = [] { return env ("KS_OLD_KEY"); };
+    if (env ("KS_OLD_ID").isNotEmpty())
+        s.oldInstanceId = [] { return env ("KS_OLD_ID"); };
     return s;
 }
 

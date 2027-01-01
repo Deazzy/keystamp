@@ -39,6 +39,8 @@ const SCRIPT = {
     if (n === 7) return { status: 'fail', reason: 'banned' };
     return n === 2 ? {} : null;
   },
+  // Go only (the other SDKs check it in their own selftest). Lost once, then fine; the first beat brings a new plan.
+  replacing: (t, n) => (t === 'license' && n === 1 ? { status: 'fail', reason: 'bad_session' } : { plan: t === 'license' && n === 2 ? 'pro' : 'max' }),
   callback: (t) => (t === 'heartbeat' ? { status: 'fail', reason: 'banned' } : {}), // C++ only: the second login is slow
   // Odd beats bring a new plan, which causes a full login; even beats are refused.
   shared: (t, n) => (t === 'heartbeat' && n % 2 === 0 ? { status: 'fail', reason: 'banned' } : { plan: t === 'heartbeat' || (t === 'license' && (n === 3 || n === 5)) ? 'max' : 'pro' }),
@@ -56,6 +58,7 @@ const server = http.createServer((req, res) => {
     const s = (states[run] ||= { t0: now(), count: {}, nonce: {} });
     const n = (s.count[t] = (s.count[t] || 0) + 1);
     const b = JSON.parse(raw);
+    if ('replaces' in b) (s.replaces ||= []).push(`${t} ${n} ${b.replaces}`);
     if (t === 'init') s.nonce[`c${n}`] = b.nonce;
     const name = run.split('-')[1];
     const edit = SCRIPT[name](t, n, s);
@@ -108,6 +111,7 @@ const TITLES = {
   signout: 'a sign-out that leaves the seat taken keeps the key; a refused key is forgotten',
   late: 'a login still waiting at stop() is dropped, and its floating seat given back',
   badsession: "bad_session is tried again and keeps the offline cache; a ban doesn't",
+  replacing: 'an old activation id goes out with its own activate call only, on both tries',
   callback: 'quitting while onRevoked waits on a new login does not crash the app',
   shared: 'a running copy leaves the saved key alone after another copy switched keys or signed out',
   folder: 'the key is saved in the right folder when the user and app names are not in the local alphabet',
@@ -121,7 +125,7 @@ const TITLES = {
   for (const [lang, build] of Object.entries(BUILD)) {
     const cmd = build();
     if (!cmd) { console.log(`  skip  ${lang} SDK sessions (toolchain not installed)`); continue; }
-    await Promise.all(Object.keys(TITLES).filter((name) => !['callback', 'folder'].includes(name) || lang === 'C++').map(async (name) => {
+    await Promise.all(Object.keys(TITLES).filter((name) => !['callback', 'folder', 'replacing'].includes(name) || lang === (name === 'replacing' ? 'Go' : 'C++')).map(async (name) => {
       const id = `${encodeURIComponent(lang)}-${name}`;
       const cache = path.join(tmp, id);
       const home = path.join(tmp, 'Имя 名');
@@ -133,6 +137,7 @@ const TITLES = {
       if (name === 'differs') ok &&= c.license === 2 && c.heartbeat >= 4;
       if (name === 'upgrade') ok &&= fs.readFileSync(path.join(cache, 'keystamp-p.json'), 'utf8').includes('max');
       if (name === 'grace0') ok &&= c.license === 1 && c.heartbeat === 8;
+      if (name === 'replacing') ok &&= /^license 1 (OLD|f90ec370-fd83-46a5-8bbd-44a241e78665),license 2 \1$/.test(states[id].replaces?.join()) && c.license === 6;
       if (name === 'folder') ok &&= fs.existsSync(path.join(home, process.platform === 'darwin' ? 'Library/Application Support' : '', 'Ключ', 'keystamp-p.json'));
       if (name === 'late') ok &&= c.deactivate === 1;
       if (name === 'atomic') ok &&= fs.readdirSync(cache).join() === 'keystamp-p.json' && (process.platform === 'win32' || (fs.statSync(path.join(cache, 'keystamp-p.json')).mode & 0o777) === 0o600);

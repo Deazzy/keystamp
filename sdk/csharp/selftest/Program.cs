@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text;
 using System.Threading.Tasks;
 using Keystamp;
@@ -76,12 +77,23 @@ static class Program
         else if (name == "badsession")
         {
             var ks = Open(false);
-            await ks.ActivateAsync("K"); // the first try is answered bad_session
+            var net = ks.Client.Transport;
+            var logins = new List<string>();
+            ks.Client.Transport = (url, body) => { if (url.EndsWith("/license")) logins.Add(body); return net(url, body); };
+            await ks.ActivateReplacingAsync("K", "OLD"); // the first try is answered bad_session
             for (int i = 0; i < 2; i++) if (!(await ks.CheckAsync()).Offline) return Fail("not from the cache"); // always bad_session now
             var got = await Reason(() => ks.CheckAsync());
             if (got != "banned") return Fail("then: " + got);
             got = await Reason(() => ks.CheckAsync()); // no connection
             if (got != "offline") return Fail("after the ban: " + got);
+            await Reason(() => ks.ActivateReplacingAsync("K", ""));
+            // `replaces` goes with both tries of its own call, and never with a later login or when it is empty.
+            if (logins.Count != 9) return Fail("logins: " + logins.Count);
+            for (int i = 0; i < logins.Count; i++)
+            {
+                var want = "^{\"key\":\"K\",\"hwid\":\"M\",\"sessionid\":\"s[0-9]+\",\"challenge\":\"c[0-9]+\"" + (i < 2 ? ",\"replaces\":\"OLD\"" : "") + "}$";
+                if (!System.Text.RegularExpressions.Regex.IsMatch(logins[i], want)) return Fail("login " + (i + 1) + " sent " + logins[i]);
+            }
         }
         else if (name == "shared")
         {

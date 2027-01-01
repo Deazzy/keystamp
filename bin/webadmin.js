@@ -29,6 +29,7 @@ const pro = require('../src/pro');
 const webhooks = require('../src/webhooks');
 const os = require('node:os');
 const releases = require('../src/releases');
+const lsStore = require('../src/ls-store');
 
 // ---- CLI recovery flags ----------------------------------------------------
 const argv = new Set(process.argv.slice(2));
@@ -342,7 +343,7 @@ async function api(req, res, pathname, query, ip) {
     if (pathname === '/admin/api/catalog') {
       const def = db.defaultProduct();
       return json(res, 200, { products: db.listProducts().map((p) => ({ id: p.id, name: p.name, locked: !!p.locked,
-        isDefault: !!def && def.id === p.id, keys: db.listKeys({ product: p.id }).length, policies: db.listPolicies(p.id) })) });
+        isDefault: !!def && def.id === p.id, keys: db.listKeys({ product: p.id }).length, policies: db.listPolicies(p.id), ls: lsStore.settings(p) })) });
     }
     if (pathname === '/admin/api/key') {
       const s = db.keyStats(String(query.key || ''));
@@ -455,6 +456,15 @@ async function api(req, res, pathname, query, ip) {
         db.renameProduct(String(body.product), body.name);
         db.log('admin_product_rename', { product: String(body.product), ip, detail: String(body.name).slice(0, 80) });
         return json(res, 200, { ok: true });
+      // The unsigned Lemon Squeezy style addresses of one app. A field that is left out keeps its value.
+      case '/admin/api/product-ls': {
+        const { product, on, hideBuyer } = body, given = [on, hideBuyer].filter((v) => v !== undefined);
+        if (typeof product !== 'string' || !db.getProduct(product)) return json(res, 404, { error: 'No such app.' });
+        if (!given.length || given.some((v) => typeof v !== 'boolean')) return json(res, 400, { error: 'on and hideBuyer must be true or false.' });
+        const ls = lsStore.setProduct(product, { on, hideBuyer });
+        db.log('admin_ls_api', { product, ip, detail: (ls.on ? 'on' : 'off') + ', buyer details ' + (ls.hideBuyer ? 'hidden' : 'shown') });
+        return json(res, 200, { ok: true, ls });
+      }
       case '/admin/api/product-default':
         db.setDefaultProduct(String(body.product));
         db.log('admin_product_default', { product: String(body.product), ip, detail: 'web' });

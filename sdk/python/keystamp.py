@@ -312,21 +312,24 @@ class LicenseClient:
         return base64.b64encode(os.urandom(n)).decode()
 
     # ---- API -------------------------------------------------------------------
-    def activate(self, key, machine_id):
+    def activate(self, key, machine_id, replaces=None):
+        """`replaces`: the instance id this computer had at Lemon Squeezy. Its seat moves to `machine_id`."""
         try:
-            return self._login(key, machine_id)
+            return self._login(key, machine_id, replaces)
         except LicenseError as e:
             if e.reason != "bad_session":
                 raise
-        return self._login(key, machine_id)  # that login was lost, not the key: one fresh try
+        return self._login(key, machine_id, replaces)  # that login was lost, not the key: one fresh try
 
-    def _login(self, key, machine_id):
+    def _login(self, key, machine_id, replaces=None):
         nonce = self._nonce()
         init = self._call("/init", {"nonce": nonce}, "init")
         if init.get("nonce") != nonce:
             raise LicenseError("replay", "init reply does not carry our nonce")
-        lic = self._call("/license", {"key": key, "hwid": machine_id,
-                                      "sessionid": init["sessionid"], "challenge": init["challenge"]}, "license")
+        body = {"key": key, "hwid": machine_id, "sessionid": init["sessionid"], "challenge": init["challenge"]}
+        if isinstance(replaces, str) and replaces:
+            body["replaces"] = replaces
+        lic = self._call("/license", body, "license")
         if lic.get("challenge") != init["challenge"] or (lic.get("status") == "ok" and lic.get("nonce") != nonce):
             raise LicenseError("replay", "license reply does not match this login")
         if lic.get("status") != "ok":
@@ -589,12 +592,13 @@ class Keystamp:
     def saved_key(self):
         return self._load().get("key")
 
-    def activate(self, key):
-        """Check a key online and remember it. Raises LicenseError."""
+    def activate(self, key, replaces=None):
+        """Check a key online and remember it. Raises LicenseError. `replaces`: the instance id this
+        computer had at Lemon Squeezy, so it keeps its seat. Sent with this call only, never saved."""
         key = (key or "").strip()
         if not key:
             raise LicenseError("no_key")
-        return self._login(self._begin(key))
+        return self._login(self._begin(key), replaces=replaces)
 
     def check(self, key=None):
         """Re-check the saved key. Offline, the signed cache is accepted for offline_grace_days."""
@@ -679,10 +683,12 @@ class Keystamp:
         with self._lock:
             self._pending.remove(call)
 
-    def _login(self, call, offline_ok=False):
+    def _login(self, call, offline_ok=False, replaces=None):
         key = call.key
         try:
-            d = self.client.activate(key, self.machine_id)
+            # Only when set: an app may have put its own two-argument activate() on the client.
+            extra = {"replaces": replaces} if replaces else {}
+            d = self.client.activate(key, self.machine_id, **extra)
         except LicenseError as e:
             with self._lock:
                 self._end(call)

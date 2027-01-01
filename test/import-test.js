@@ -14,6 +14,7 @@ const kc = require('../src/crypto');
 const ops = require('../src/admin-ops');
 const webhooks = require('../src/webhooks');
 const { fetchLemonSqueezy, readFile, importKeys } = require('../src/import-keys');
+const store = require('../src/ls-store');
 const { Keystamp } = require('../sdk/js');
 
 const KEYS = 'SELECT COUNT(*) c FROM keys', count = () => db.q(KEYS).get().c;
@@ -26,6 +27,11 @@ const lemon = (attributes = {}) => ({ type: 'license-keys', id: String(nextId++)
   key_short: 'XXXX-0', activation_limit: 5, instances_count: 0, disabled: 0, status: 'inactive', status_formatted: 'Inactive', expires_at: null,
   created_at: '2026-05-24T14:15:07.000000Z', updated_at: '2026-05-24T14:15:07.000000Z', ...attributes } });
 const reply = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
+// An activation of `key`, and the order item every lemon() was bought as.
+const instance = (key, attributes = {}) => ({ type: 'license-key-instances', id: String(nextId++), attributes: { license_key_id: Number(key.id), identifier: crypto.randomUUID(), name: 'Jo-PC', created_at: '2026-05-25T00:00:00.000000Z', ...attributes } });
+const orderItem = (id = 3, attributes = {}) => ({ type: 'order-items', id: String(id), attributes: { order_id: 77, product_id: 10, variant_id: 20, product_name: 'Lemonade', variant_name: 'Citrus', ...attributes } });
+// The importer reads three lists. only() answers the two others with an empty page.
+const only = (send) => async (url, o) => (url.includes('/license-keys?') ? send(url, o) : reply({ meta: { page: { lastPage: 1, total: 0 } }, data: [] }));
 const json = (...items) => JSON.stringify({ meta: {}, data: items });
 
 async function reading() {
@@ -39,7 +45,7 @@ async function reading() {
     // Page 2 repeats a key, as happens when a sale moves the list while it is read. `next` is a trap.
     return reply({ meta: { page: { lastPage: 3 } }, links: { next: 'https://evil.example/' }, data: [all.slice(0, 2), all.slice(1, 4), all.slice(4)][page - 1] });
   };
-  const got = await fetchLemonSqueezy('SECRET', { send, sleep: async (s) => { slept.push(s); } });
+  const got = await fetchLemonSqueezy('SECRET', { send: only(send), sleep: async (s) => { slept.push(s); } });
   check('every page is read, and a key seen twice counts once', got.length === 5 && got.every((r, i) => r.key === all[i].attributes.key));
   check('too many requests: it waits and tries again', slept.join() === '1,5' && asked.length === 5);
   check('the API key only ever goes to Lemon Squeezy', asked.every(([u, auth, redirect]) => u.startsWith('https://api.lemonsqueezy.com/v1/license-keys?') && auth === 'Bearer SECRET' && redirect === 'error'));
@@ -48,13 +54,13 @@ async function reading() {
   check('a refused API key is explained, without repeating it', /refused the API key/.test(refused) && !refused.includes('SECRET'));
   check('it gives up after a while', /\(500\)/.test(await failure(fetchLemonSqueezy('x', { send: async () => reply({}, 500), sleep: async () => {} }))));
   check('no connection, or a reply that is cut off: it tries again, then says so', /could not be reached/.test(await failure(fetchLemonSqueezy('x', { send: async () => { throw new TypeError('fetch failed'); }, sleep: async () => {} })))
-    && (await fetchLemonSqueezy('x', { sleep: async () => {}, send: ((n) => async () => (n++ ? reply({ meta: { page: { lastPage: 1, total: 1 } }, data: [all[0]] }) : { ok: true, status: 200, json: async () => JSON.parse('{"data":[') }))(0) })).length === 1);
+    && (await fetchLemonSqueezy('x', { sleep: async () => {}, send: only(((n) => async () => (n++ ? reply({ meta: { page: { lastPage: 1, total: 1 } }, data: [all[0]] }) : { ok: true, status: 200, json: async () => JSON.parse('{"data":[') }))(0)) })).length === 1);
   check('a list that is shorter than its total is refused', /has 6 keys but sent 5/.test(await failure(fetchLemonSqueezy('x', { send: async () => reply({ meta: { page: { lastPage: 1, total: 6 } }, data: all }) }))));
   // The list changes after page 1 is read: `then` is what page 2 sees.
-  const moving = (then) => { const lists = [all, then]; return failure(fetchLemonSqueezy('x', { send: async (url) => {
+  const moving = (then) => { const lists = [all, then]; return failure(fetchLemonSqueezy('x', { send: only(async (url) => {
     const n = Number(/number\]=(\d+)/.exec(url)[1]), list = lists[n - 1];
     return reply({ meta: { page: { lastPage: 2, total: list.length } }, data: list.slice((n - 1) * 3, n * 3) });
-  } })); };
+  }) })); };
   check('a sale while reading does not stop the import', await moving([lemon(), ...all]) === '');
   check('a key removed while reading hides another one, so the list is refused', /has 5 keys but sent 4/.test(await moving(all.slice(1))));
   let sent = 0;
@@ -81,6 +87,112 @@ async function reading() {
   check('CSV without a key column is refused', /header line/.test(problem(() => readFile('a,b\n1,2'))));
   check('a CSV cut off inside a quote is refused', /cut off/.test(problem(() => readFile('key,email\nx,"abc'))));
   check('broken JSON is refused', /not valid JSON/.test(problem(() => readFile('{"data":['))));
+}
+
+async function threeLists() {
+  console.log('reading order items and activations');
+  const keys = Array.from({ length: 3 }, () => lemon()), [a, b, c] = keys;
+  const pcs = [instance(a), instance(a, { name: 'x'.repeat(300) + '\u{1F600}', created_at: 'odd' }), instance(b, { name: '\u0007Jo\n\u001b[31m\u009fPC' }), instance({ id: 999_999 })];
+  const asked = [], pages = [];
+  // `then` is what each page after the first sees of that list.
+  const shop = (lists, then = {}) => async (url, o) => {
+    asked.push([url, o]);
+    const [, type, n] = /^https:\/\/api\.lemonsqueezy\.com\/v1\/([a-z-]+)\?page\[number\]=(\d+)&page\[size\]=100$/.exec(url);
+    const list = (n > 1 && then[type]) || lists[type];
+    return reply({ meta: { page: { lastPage: Math.max(1, Math.ceil(list.length / 2)), total: list.length } }, links: { next: 'https://evil.example/' }, data: list.slice((n - 1) * 2, n * 2) });
+  };
+  const lists = { 'license-keys': keys, 'order-items': [orderItem(9), orderItem(8), orderItem()], 'license-key-instances': pcs };
+  const got = await fetchLemonSqueezy('SECRET', { send: shop(lists), onPage: (n, of, what) => pages.push(`${what} ${n}/${of}`) });
+  check('keys, then order items, then activations, every page', pages.join() === 'keys 1/2,keys 2/2,order items 1/2,order items 2/2,activations 1/2,activations 2/2');
+  check('the API key goes to Lemon Squeezy only, for all three', asked.length === 6 && asked.every(([u, o]) => u.startsWith('https://api.lemonsqueezy.com/v1/') && !u.includes('SECRET') && o.redirect === 'error' && o.headers.authorization === 'Bearer SECRET') && !JSON.stringify(got).includes('SECRET'));
+  check('a key carries its number and what was bought', got[0].id === Number(a.id) && JSON.stringify(got[0].meta) === JSON.stringify({ store_id: 1, order_id: 77, order_item_id: 3, product_id: 10,
+    product_name: 'Lemonade', variant_id: 20, variant_name: 'Citrus', customer_id: 2, customer_name: 'Jo Doe', created: Date.parse('2026-05-24T14:15:07Z') / 1000 }));
+  check('each activation is with its key, and one of an unknown key is left out', got.map((r) => r.activations.length).join() === '2,1,0' && got[0].activations[0].id === pcs[0].attributes.identifier && got[0].activations[0].created === Date.parse('2026-05-25T00:00:00Z') / 1000);
+  check('names lose control characters and end at 255; an odd date is left out', got[1].activations[0].name === 'Jo[31mPC' && got[0].activations[1].name === 'x'.repeat(255) && got[0].activations[1].created === null);
+  const without = await fetchLemonSqueezy('x', { send: shop({ ...lists, 'order-items': [] }) });
+  check('an order item that is not in its list: the rest is still known', !('product_name' in without[0].meta) && !('variant_id' in without[0].meta) && without[0].meta.product_id === 10);
+  for (const [type, what] of [['license-keys', 'keys'], ['order-items', 'order items'], ['license-key-instances', 'activations']]) {
+    const list = lists[type], fresh = type === 'license-keys' ? lemon() : type === 'order-items' ? orderItem(10) : instance(c);
+    const run = (then) => failure(fetchLemonSqueezy('SECRET', { send: shop(lists, { [type]: then }) }));
+    check(`${what}: one added while reading is fine`, await run([fresh, ...list]) === '');
+    const m = await run(list.slice(1));
+    check(`${what}: one removed while reading is refused`, m.includes(`has ${list.length} ${what} but sent ${list.length - 1}`) && !m.includes('SECRET'));
+  }
+  check('an activation without a key number is refused', /which key/.test(await failure(fetchLemonSqueezy('x', { send: shop({ ...lists, 'license-key-instances': [instance(a, { license_key_id: null })] }) }))));
+
+  const page = (total, ...data) => ({ meta: { page: { total } }, data });
+  for (const [name, v] of [['one list', [...keys, orderItem(), ...pcs]], ['a list of replies', [page(3, ...keys), page(1, orderItem()), page(4, ...pcs.slice(0, 2)), page(4, ...pcs.slice(2))]]]) {
+    const r = readFile(JSON.stringify(v));
+    check(`a file with all three: ${name}`, r.map((x) => x.activations.length).join() === '2,1,0' && r[2].meta.variant_name === 'Citrus');
+  }
+  check('a file with some of the activations or order items is refused', /has 2 of 4 activations/.test(problem(() => readFile(JSON.stringify([page(3, ...keys), page(4, ...pcs.slice(0, 2))]))))
+    && /has 1 of 2 order items/.test(problem(() => readFile(JSON.stringify([page(3, ...keys), page(2, orderItem())])))));
+  check('one page saved twice does not hide another that is missing', /has 2 of 4 activations/.test(problem(() => readFile(JSON.stringify([page(3, ...keys), page(4, ...pcs.slice(0, 2)), page(4, ...pcs.slice(0, 2))]))))
+    && /has 1 of 2 order items/.test(problem(() => { const o = orderItem(); readFile(JSON.stringify([page(3, ...keys), page(2, o), page(2, o)])); })));
+  check('without activations in the file, or a key number, nothing is known about them', readFile(json(a))[0].activations === null && readFile(JSON.stringify([a.attributes, pcs[2]]))[0].activations === null && readFile('key\nx')[0].activations === null);
+}
+
+function activations() {
+  console.log('activations');
+  const p = db.createProduct({ id: 'moved' });
+  db.createPolicy('moved', { name: 'idle', machineTimeoutDays: 30 });
+  const load = (items, o) => importKeys(db.getProduct('moved'), readFile(json(...items)), { via: 'test', ...o });
+  const hwids = (k) => db.machinesOf(k.attributes.key).map((m) => m.hwid).sort().join(), ls = (...pcs) => pcs.map((x) => 'ls:' + x.attributes.identifier).sort().join();
+  const writes = () => db.q('SELECT total_changes() n').get().n;
+  const still = (r) => r.changed + r.added + r.activationsAdded + r.activationsRemoved === 0;
+  const now = db.now(), k = lemon({ activation_limit: 1, instances_count: 3, status: 'active' }), other = lemon();
+  const [a, b, c, d] = Array.from({ length: 4 }, () => instance(k)), item = orderItem(), far = instance(other);
+  a.attributes.identifier = a.attributes.identifier.toUpperCase();
+  const lower = a.attributes.identifier.toLowerCase(), all = [k, other, item, a, b, c, far];
+
+  let n = writes();
+  const dry = load(all, { dryRun: true });
+  check('a dry run counts the activations and writes nothing', dry.activations === 4 && dry.activationsAdded === 4 && dry.active === 0 && writes() === n);
+  check('the real run gives the same numbers', JSON.stringify(load(all)) === JSON.stringify(dry));
+  a.attributes.identifier = lower;
+  const row = db.getKey(k.attributes.key), pc = db.q('SELECT * FROM machines WHERE key = ?').get(row.key);
+  check('a key over its limit keeps every activation', hwids(k) === ls(a, b, c) && db.seatLimit(row) === 1);
+  check('they are new here, but keep their name and date', pc.first_seen >= now && pc.last_seen === null && pc.ls_name === 'Jo-PC' && pc.ls_created === Date.parse('2026-05-25T00:00:00Z') / 1000);
+  check('the key keeps its number and details, and the product gets its own', row.ls_id === Number(k.id) && store.metaOf(row).customer_name === 'Jo Doe'
+    && db.getProduct(p.id).ls_meta === JSON.stringify({ store_id: 1, product_id: 10, product_name: 'Lemonade', variant_id: 20, variant_name: 'Citrus' }));
+  db.q('UPDATE keys SET email = NULL WHERE key = ?').run(row.key); // first imported from a file without it
+  check('update fills in a missing email', still(load(all)) === false && load(all, { update: true }).changed === 1 && db.getKey(row.key).email === 'jo@example.com');
+  n = writes();
+  check('a second run changes nothing, with and without update', still(load(all)) && still(load(all, { update: true })) && writes() === n);
+  check('a list without activations or order items changes nothing: they are unknown, not gone', still(load([k, other], { update: true })) && still(importKeys(db.getProduct('moved'), readFile(`key,limit,expires\n${row.key},1,`), { update: true })) && writes() === n);
+
+  db.q('UPDATE machines SET last_seen = ? WHERE hwid = ?').run(now, ls(b)); // this one has reached Keystamp
+  db.releaseMachine(row.key, ls(a));
+  const later = [k, other, item, a, d]; // b, c and far are gone there, d is new
+  let r = load(later);
+  check('without update they are reported and left alone', r.changed === 2 && r.activationsAdded + r.activationsRemoved === 0 && r.activationsEnded === 1 && hwids(k) === ls(b, c));
+  n = writes();
+  const plan = load(later, { update: true, dryRun: true });
+  check('a dry run with update writes nothing', writes() === n && hwids(k) === ls(b, c));
+  r = load(later, { update: true });
+  check('update adds a new one and removes one never seen here; not one that reached Keystamp', JSON.stringify(r) === JSON.stringify(plan) && r.activationsAdded === 1 && r.activationsRemoved === 2 && hwids(k) === ls(b, d) && hwids(other) === '');
+  check('one that ended here never comes back', r.activationsEnded === 1 && still(load(later, { update: true })) && !hwids(k).includes(lower));
+  check('one that was removed may come back', load([...later, c], { update: true }).activationsAdded === 1 && hwids(k) === ls(b, c, d));
+  db.resetHwid(row.key);
+  check('nor does any after a full reset', load([...later, c], { update: true }).activationsEnded === 3 && hwids(k) === '');
+
+  const early = lemon(), e = instance(early);
+  importKeys(db.getProduct('moved'), readFile(`key,limit,expires\n${early.attributes.key},5,`), {}); // as an older Keystamp imported it
+  check('keys imported before this are filled in by update only', load([early, item, e]).changed === 1 && db.getKey(early.attributes.key).ls_id === null
+    && load([early, item, e], { update: true }).changed === 1 && db.getKey(early.attributes.key).ls_id === Number(early.id) && hwids(early) === ls(e) && still(load([early, item, e], { update: true })));
+
+  const idle = lemon(), i = instance(idle), used = instance(idle);
+  load([idle, i, used], { policy: 'idle' });
+  db.q('UPDATE machines SET first_seen = ?, last_seen = CASE hwid WHEN ? THEN ? END WHERE key = ?').run(now - 99, ls(used), now - 99, idle.attributes.key);
+  r = load([idle, i, used], { update: true });
+  const seen = Object.fromEntries(db.machinesOf(idle.attributes.key).map((m) => [m.hwid, m.first_seen]));
+  check('with a machine timeout, one still active there counts from now, and that is no change', still(r) && seen[ls(i)] >= now && seen[ls(used)] === now - 99);
+
+  const left = count(), good = lemon(), fine = instance(good), bad = lemon();
+  const refused = (name, re, ...pcs) => { n = writes(); const m = problem(() => load([good, bad, fine, ...pcs])); check(`refused, with nothing imported: ${name}`, re.test(m) && /^key 2/.test(m) && count() === left && writes() === n); };
+  refused('an activation id that is not a UUID', /not a UUID/, instance(bad, { identifier: 'PC-1' }));
+  refused('the same activation twice', /twice/, instance(bad, { identifier: fine.attributes.identifier.toUpperCase() }));
+  refused('an activation of another key here', /another key/, instance(bad, { identifier: e.attributes.identifier }));
 }
 
 async function importing() {
@@ -233,6 +345,15 @@ function commandLine() {
   check('a dry run says so and saves nothing', r.code === 0 && /1 {2}new/.test(r.out) && /nothing was changed/.test(r.out) && !db.getKey(k.attributes.key));
   r = run(['import', file, '--product', 'app']);
   check('the real run imports', r.code === 0 && /Done\./.test(r.out) && !!db.getKey(k.attributes.key));
+  const pc = lemon();
+  fs.writeFileSync(file, json(pc, orderItem(), instance(pc)));
+  check('activated computers are named in the result', /1 {2}activated computers, carried over/.test(run(['import', file, '--product', 'app']).out));
+  r = run(['ls-api', 'app', 'on', '--hide-buyer']);
+  check('ls-api turns the addresses on, with the address and the warning', r.code === 0 && r.out.includes('https://<your license server>/ls/app') && /not signed/.test(r.out) && db.countEvents('admin_ls_api', 0) === 1);
+  check('... and lists every product', /app +on +\/ls\/app .*hidden.*never/.test(run(['ls-api']).out) && /other +off/.test(run(['ls-api']).out));
+  r = run(['ls-api', 'app', 'off']);
+  check('... and off again, leaving the buyer setting', r.code === 0 && JSON.stringify(store.settings(db.getProduct('app'))) === JSON.stringify({ on: false, hideBuyer: true, lastUsed: null }));
+  check('... and refuses anything unclear', [['app'], ['nope', 'on'], ['app', 'yes'], ['--hide-buyer'], ['app', 'on', '--hide-buyer', '--show-buyer']].every((x) => run(['ls-api', ...x]).code === 1));
   r = run(['import', '--lemon-squeezy', '--product', 'app'], { LEMONSQUEEZY_API_KEY: '' });
   check('it asks for the API key by name', r.code === 1 && /LEMONSQUEEZY_API_KEY/.test(r.out));
   check('a mistyped flag stops it', run(['import', file, '--dryrun']).code === 1 && run(['import', '--product', 'app']).code === 1 && run(['import', file, '--lemon-squeezy']).code === 1);
@@ -241,7 +362,9 @@ function commandLine() {
 (async () => {
   check('the test uses a throwaway database', cfg.dbPath.startsWith(dir));
   await reading();
+  await threeLists();
   await importing();
+  activations();
   await capitals();
   commandLine();
   done();

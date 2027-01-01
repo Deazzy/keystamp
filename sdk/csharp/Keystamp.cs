@@ -206,23 +206,29 @@ namespace Keystamp
         }
 
         /// <summary>Full login: init (one-time challenge) then license. Throws LicenseException if refused.</summary>
-        public async Task<License> ActivateAsync(string key, string machineId)
+        public Task<License> ActivateAsync(string key, string machineId) => ActivateReplacingAsync(key, machineId, null);
+
+        /// <summary>ActivateAsync for a computer that already has an old activation of this key, such as a
+        /// Lemon Squeezy instance id: this machine takes over that activation's seat.</summary>
+        public async Task<License> ActivateReplacingAsync(string key, string machineId, string replaces)
         {
-            try { return await LoginAsync(key, machineId).ConfigureAwait(false); }
+            try { return await LoginAsync(key, machineId, replaces).ConfigureAwait(false); }
             catch (LicenseException e) when (e.Reason == "bad_session") { } // that login was lost, not the key: one fresh try
-            return await LoginAsync(key, machineId).ConfigureAwait(false);
+            return await LoginAsync(key, machineId, replaces).ConfigureAwait(false);
         }
 
-        async Task<License> LoginAsync(string key, string machineId)
+        async Task<License> LoginAsync(string key, string machineId, string replaces)
         {
             var nonce = Nonce(32);
             var init = await Call("/init", new Dictionary<string, string> { ["nonce"] = nonce }, "init").ConfigureAwait(false);
             if (Json.Str(init, "nonce") != nonce) throw new LicenseException("replay", "init reply does not carry our nonce");
             var challenge = Json.Str(init, "challenge");
-            var lic = await Call("/license", new Dictionary<string, string>
+            var body = new Dictionary<string, string>
             {
                 ["key"] = key, ["hwid"] = machineId, ["sessionid"] = Json.Str(init, "sessionid"), ["challenge"] = challenge,
-            }, "license").ConfigureAwait(false);
+            };
+            if (!string.IsNullOrEmpty(replaces)) body["replaces"] = replaces;
+            var lic = await Call("/license", body, "license").ConfigureAwait(false);
             var ok = Json.Str(lic, "status") == "ok";
             if (Json.Str(lic, "challenge") != challenge || (ok && Json.Str(lic, "nonce") != nonce))
                 throw new LicenseException("replay", "license reply does not match this login");
@@ -342,12 +348,17 @@ namespace Keystamp
 
         /// <summary>Check a key online and remember it (first run, or the user typed a new key). If Stop,
         /// CloseAsync or DeactivateAsync is called while it waits, it throws not_activated.</summary>
-        public async Task<License> ActivateAsync(string key)
+        public Task<License> ActivateAsync(string key) => ActivateReplacingAsync(key, null);
+
+        /// <summary>ActivateAsync for a customer who moves from Lemon Squeezy: this computer takes over the
+        /// seat of its old activation. `replaces` is the instance id the old version of your app saved; it
+        /// is sent with this call only. Keep the old saved data until this succeeds.</summary>
+        public async Task<License> ActivateReplacingAsync(string key, string replaces)
         {
             key = (key ?? "").Trim();
             if (key.Length == 0) throw new LicenseException("no_key");
             var l = Begin(key);
-            try { return await LoginAsync(l, false).ConfigureAwait(false); } finally { End(l); }
+            try { return await LoginAsync(l, false, replaces).ConfigureAwait(false); } finally { End(l); }
         }
 
         /// <summary>Re-check the saved key. Offline, the signed cache is accepted for OfflineGraceDays.</summary>
@@ -446,10 +457,10 @@ namespace Keystamp
 
         void End(Login l) { lock (_lock) _pending.Remove(l); }
 
-        async Task<License> LoginAsync(Login l, bool offlineOk)
+        async Task<License> LoginAsync(Login l, bool offlineOk, string replaces = null)
         {
             License lic;
-            try { lic = await Client.ActivateAsync(l.Key, MachineId).ConfigureAwait(false); }
+            try { lic = await Client.ActivateReplacingAsync(l.Key, MachineId, replaces).ConfigureAwait(false); }
             catch (LicenseException e)
             {
                 lock (_lock)

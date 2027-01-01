@@ -101,6 +101,8 @@ shipped stops trusting your server. If you lose the database, you lose the licen
 - Offline use: 7 days by default after a successful check, or a signed license file for machines
   that never go online
 - Banning a key, locking one app, or locking the whole server
+- Taking over your keys and activated computers from Lemon Squeezy: an old app only needs a new base URL
+  ([how](docs/IMPORT.md))
 
 Keys can be managed from the web admin, the command line or an HTTP API (off by default). The commands and
 endpoints are in [docs/ADMIN.md](docs/ADMIN.md).

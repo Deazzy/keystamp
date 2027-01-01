@@ -7,10 +7,12 @@ const kc = require('./crypto');
 const db = require('./db');
 const cfg = require('./config');
 const { AdminError } = require('./admin-ops');
+const { isActivation } = require('./ls-store');
 
 // Build the signed file for an already-validated key + machine. `days` caps how long it lasts;
 // it never outlives the key itself. The file holds a seat, so a new machine needs a free one.
 function issue(product, row, hwid, days) {
+  if (isActivation(hwid)) throw new AdminError(400, 'This is an old Lemon Squeezy activation, not a machine ID.');
   return db.transaction(() => issueNow(product, row, hwid, days));
 }
 function issueNow(product, row, hwid, days) {

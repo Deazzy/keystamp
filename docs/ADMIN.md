@@ -8,6 +8,8 @@ npm run admin -- product create|list|default|lock|unlock|pubkey
 npm run admin -- policy create|list|delete
 npm run admin -- mint --policy <name> [--product id] [--email e]
 npm run admin -- import --lemon-squeezy [--dry-run] | import <file>   # keys from another service, see IMPORT.md
+npm run admin -- ls-api                                   # Lemon Squeezy-style addresses: on or off, buyer details, last used
+npm run admin -- ls-api <product> on|off [--hide-buyer | --show-buyer]   # see below
 npm run admin -- list | machines <key> | release <key> <hwid> | seats <key> <N> | features <key> a,b
 npm run admin -- ban <key> | unban <key> | reset-hwid <key> | delete <key> | logs
 npm run admin -- offline <key> <hwid> [--days N]          # signed offline license file
@@ -26,6 +28,15 @@ npm run web      # web admin on 127.0.0.1:8788 (localhost only)
 Flags are `--name value` or `--name=value`. A flag the command doesn't have, a missing value or an extra
 argument is an error, and nothing is changed. Webhook events from a command are sent by the running server
 or web admin, usually within a minute; only `webhook test` sends at once.
+
+### Lemon Squeezy-style addresses (`ls-api`)
+
+`ls-api <product> on` lets an app written for Lemon Squeezy's License API use your server at `/ls/<product>`: only its
+base URL changes. It is off by default. `--hide-buyer` leaves the buyer's name and email out of the replies, and
+`--show-buyer` puts them back. The web admin has the same switch, for the owner only. Every change is in the log as `admin_ls_api`.
+
+**These replies are not signed, just like at Lemon Squeezy, so someone can fake them.** Move your app to a Keystamp SDK
+when you can. [IMPORT.md](IMPORT.md) has the steps.
 
 ### Integrity proof (`measure`)
 
@@ -70,7 +81,7 @@ DELETE /v1/admin/blocklist/<kind>/<value>
 src/config.js        settings (KEYSTAMP_* environment variables)
 src/db.js            SQLite: products, keys, machines (seats), sessions, logs
 src/crypto.js        per-product Ed25519 signing, sealed blobs, C header output
-src/server.js        HTTP API: /v1/products/<id>/..., legacy /api/..., /v1/admin/...
+src/server.js        HTTP API: /v1/products/<id>/..., /ls/<id>/..., legacy /api/..., /v1/admin/...
 src/licensing.js     the license rules (valid, expired, seats), without touching the database
 src/admin-ops.js     key actions shared by the panel, the CLI and the HTTP admin API
 src/team.js          extra panel logins, roles and API keys
@@ -82,6 +93,8 @@ src/admin-token.js   the admin token for the HTTP admin API (and first-time web 
 src/webadmin-auth.js web admin sign-in: scrypt password, sessions, CSRF, lockout, TOTP 2FA
 src/offline.js       signed offline license files
 src/import-keys.js   bringing keys from another service
+src/ls-api.js        the Lemon Squeezy-style addresses: requests and unsigned replies
+src/ls-store.js      their data: old activations, ids and names, the switch per product
 src/addon.js         loads the Keystamp Pro add-on when it is installed
 src/pro.js           checks the Keystamp Pro license file
 bin/                 admin CLI, web admin

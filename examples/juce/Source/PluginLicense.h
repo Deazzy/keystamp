@@ -32,6 +32,10 @@ struct LicenseSettings
     // only asked for when Keystamp never had a key here, and it runs on a background thread.
     std::function<juce::String()> oldSavedKey;
 
+    // From Lemon Squeezy? Also return the instance id they saved with it. This computer then takes over its
+    // old seat, even when every seat is in use. Without it, it needs a free one.
+    std::function<juce::String()> oldInstanceId;
+
     juce::String cacheDir, machineId;           // leave empty, except in tests
 };
 
