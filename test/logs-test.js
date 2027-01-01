@@ -25,6 +25,9 @@ db.q('DELETE FROM logs WHERE id = ?').run(old);
 check('an unknown filter shows everything', ids(db.searchLogs({ type: 'constructor' })) === [ban, ok, bad].join());
 check('search finds a key, machine, address, detail or event in any case', ['k-old', 'pc_1', '113.9', 'EXPIRED', 'license_f'].every((text) => ids(db.searchLogs({ text })) === String(bad)));
 check('quotes find the whole value only', ids(db.searchLogs({ text: '"203.0.113.9"' })) === String(bad) && ids(db.searchLogs({ text: '"203.0.113."' })) === '' && ids(db.searchLogs({ text: '"pc_1"', checkins: true })) === String(bad));
+const lines = add(T, 'license_ok', { hwid: 'PC\n1' });
+check('also over two lines', ids(db.searchLogs({ text: '"PC\n1"' })) === String(lines));
+db.q('DELETE FROM logs WHERE id = ?').run(lines);
 check('% and _ are ordinary characters in a search', ids(db.searchLogs({ text: '%', checkins: true })) === String(ok) && ids(db.searchLogs({ text: 'pc_', checkins: true })) === String(bad));
 check('by app and by time', ids(db.searchLogs({ product: 'b' })) === String(ok) && ids(db.searchLogs({ since: T + 800 })) === [ban, ok].join());
 const seen = []; let before = null, pages = 0, r;
@@ -41,6 +44,8 @@ server.listen(0, '127.0.0.1', async () => {
   check('the page gets its filtered events', page.logs.some((l) => l.id === bad && l.hwid === 'PC_1') && page.more === false && page.now > 0);
   const odd = await get('/admin/api/logs?n=-5&since=x&before=1;DROP&type=__proto__&product=%27&q=%27%20OR%201=1');
   check('odd values are refused or ignored, not run', odd.status === 200 && (await odd.json()).logs.length === 0);
+  const long = 'M'.repeat(256), longId = add(db.now(), 'license_ok', { hwid: long });
+  check('the longest machine ID fits in quotes', (await (await get('/admin/api/logs?q=%22' + long + '%22')).json()).logs.map((l) => l.id).join() === String(longId));
   check('one page has at most 500 events', (await (await get('/admin/api/logs?n=99999&checkins=1')).json()).logs.length === 500);
   db.log('license_fail', { key: '=cmd()', product: 'a' });
   const file = await get('/admin/api/export?what=logs&type=fail&product=a'), text = await file.text();

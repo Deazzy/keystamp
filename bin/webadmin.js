@@ -117,7 +117,7 @@ function oneKey(key) { const k = db.getKey(key); return k ? keyRow(k, db.now(), 
 function logFilters(query, max) {
   const whole = (v) => (/^\d{1,15}$/.test(v) ? Number(v) : 0);
   const at = /^(\d{1,15})\.(\d{1,15})$/.exec(query.before || '');
-  return { type: query.type, checkins: query.checkins === '1', text: String(query.q || '').trim().slice(0, 200), product: String(query.product || '').slice(0, 64),
+  return { type: query.type, checkins: query.checkins === '1', text: String(query.q || '').trim().slice(0, 300), product: String(query.product || '').slice(0, 64),
     since: whole(query.since), before: at && [Number(at[1]), Number(at[2])], limit: Math.min(max, Math.max(1, Math.floor(Number(query.n)) || 200)) };
 }
 

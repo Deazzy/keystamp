@@ -1399,10 +1399,13 @@
     if (ask !== logAsk) return;
     S.now = r.now; logStale = false;
     if (!replace) {
-      const all = S.logs.length;
-      if (S.logRange) S.logs = S.logs.filter((l) => l.ts >= S.now - Number(S.logRange));
+      const gone = S.logRange ? S.logs.filter((l) => l.ts < S.now - Number(S.logRange)) : [];
+      if (gone.length) { // too old for the time range by now, and so is everything after them
+        S.logs = S.logs.filter((l) => !gone.includes(l)); S.logMore = false;
+        gone.forEach((l) => S.logOpen.delete(l.id));
+      }
       const have = new Set(S.logs.map((l) => l.id)), fresh = r.logs.filter((l) => !have.has(l.id));
-      if (!fresh.length) return S.logs.length < all ? updateLogs() : undefined;
+      if (!fresh.length) return gone.length ? updateLogs() : undefined;
       if (S.logs.length && readingLogs()) { S.logNew = fresh.length; return updateLogs(); }
       // a whole page of new rows may hide a gap behind it, so start again from the top
       if (fresh.length === r.logs.length) { S.logs = r.logs; S.logMore = !!r.more; } else S.logs = fresh.concat(S.logs);

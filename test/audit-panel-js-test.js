@@ -207,8 +207,8 @@ async function logPage() {
   check('older events are not added under rows of the old filter', asked.length === n);
   down = false; await poll3();
   check('a filter that could not load replaces the rows once the server is back', shown() === '4,3,2');
-  p.S.logRange = '98'; now = NOW + 1; logs = [ev(4), ev(3)]; await poll3();
-  check('events older than the time range leave the list', shown() === '4,3');
+  p.S.logOpen.add(2); p.S.logRange = '98'; now = NOW + 1; logs = [ev(4), ev(3)]; await poll3();
+  check('events older than the time range leave the list, open or not', shown() === '4,3' && !p.S.logOpen.size && !p.S.logMore);
 }
 
 async function refreshing() {
