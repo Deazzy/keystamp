@@ -11,6 +11,7 @@ const cfg = require('./config');
 const db = require('./db');
 const kc = require('./crypto');
 const { parseFeatures, checkKey, now } = require('./licensing');
+const { isActivation } = require('./ls-store');
 
 const VERSION_RE = /^\d+(\.\d+){0,3}(-[0-9A-Za-z.]+)?$/;
 const BRANCH_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -178,7 +179,7 @@ function refuse(res, code, error, product, hwid, nonce = '') {
 async function download({ res, ip, product }, { body, key, hwid, nonce }) {
   const fail = (code, why) => { db.log('release_download_fail', { key, hwid, ip, detail: why, product: product.id }); return refuse(res, code, why, product, hwid, nonce); };
   if (db.isLockedDown(product)) return fail(403, 'locked');
-  if (!key || !hwid) return fail(403, 'bad_request');
+  if (!key || !hwid || isActivation(hwid)) return fail(403, 'bad_request');
   if (db.blocked(hwid, ip)) return fail(403, 'blocked');
   const k = db.getKey(key);
   const bad = checkKey(k, product.id, now());

@@ -13,6 +13,8 @@ const pro = require('./pro');
 const addon = require('./addon');
 const releases = require('./releases');
 const webhooks = require('./webhooks');
+const lsApi = require('./ls-api');
+const { isActivation } = require('./ls-store');
 
 // Routes
 //   GET  /healthz                              liveness
@@ -32,6 +34,8 @@ const webhooks = require('./webhooks');
 //   POST /api/init | /api/license | /api/heartbeat
 //                                              the original routes; they serve the default product
 //                                              byte-for-byte as before, so already-shipped clients work
+//   POST /ls/<id>/v1/licenses/activate | /validate | /deactivate
+//                                              Lemon Squeezy-style, UNSIGNED (src/ls-api.js); off unless switched on per product
 //   /v1/admin/...                              key management for a developer's backend (off by default)
 
 // ---- helpers ---------------------------------------------------------------
@@ -178,7 +182,7 @@ async function handleLicense(ctx) {
   };
 
   if (db.isLockedDown(product)) return fail('locked'); // kill switch: no one signs in
-  if (!key || !hwid || !sessionid || !challenge) return fail('bad_request');
+  if (!key || !hwid || isActivation(hwid) || !sessionid || !challenge) return fail('bad_request');
   if (db.blocked(hwid, ip)) return fail('blocked');
   // The challenge must match the session we just issued, and is single-use. We also recover
   // the client nonce stored at init, to echo it (signed) so a replayed reply is caught.
@@ -220,7 +224,7 @@ async function handleHeartbeat(ctx) {
   };
 
   if (db.isLockedDown(product)) return fail('locked'); // kill switch also kicks everyone running
-  if (!key || !hwid || !nonce) return fail('bad_request');
+  if (!key || !hwid || isActivation(hwid) || !nonce) return fail('bad_request');
   if (db.blocked(hwid, ip)) return fail('blocked');
   const r = db.heartbeatCheck(product, key, hwid, ip);
   if (!r.ok) return fail(r.reason);
@@ -262,7 +266,7 @@ async function handleHeartbeat(ctx) {
 async function handleDeactivate(ctx) {
   const { ip, product } = ctx;
   const { key, hwid, nonce } = await readClientBody(ctx);
-  const r = key && hwid ? db.deactivate(product, key, hwid, 'app') : { ok: false, reason: 'bad_request' };
+  const r = key && hwid && !isActivation(hwid) ? db.deactivate(product, key, hwid, 'app') : { ok: false, reason: 'bad_request' };
   db.log(r.ok ? 'deactivate_ok' : 'deactivate_fail', { key, hwid, ip, detail: r.ok ? r.released : r.reason, product: product.id });
   reply(ctx, { v: cfg.proto, t: 'deactivate', product: product.id, status: r.ok ? 'ok' : 'fail',
     reason: r.reason, nonce, ts: db.now() });
@@ -277,7 +281,7 @@ async function handleTrial(ctx) {
   const base = { v: cfg.proto, t: 'trial', product: product.id, hwid, nonce };
   const fail = (reason) => reply(ctx, { ...base, status: 'fail', reason, ts: db.now() });
   if (db.isLockedDown(product)) return fail('locked');
-  if (!hwid) return fail('bad_request');
+  if (!hwid || isActivation(hwid)) return fail('bad_request');
   if (db.blocked(hwid, ip)) return fail('blocked');
   const r = db.startTrial(product, hwid, body.policy ? String(body.policy) : null, ip);
   if (!r.ok) return fail(r.reason);
@@ -293,7 +297,7 @@ async function handleOffline(ctx) {
   const fail = (reason) => reply(ctx, { v: cfg.proto, t: 'offline_refused', product: product.id, status: 'fail',
                                          reason, hwid, nonce, ts: db.now() });
   if (db.isLockedDown(product)) return fail('locked');
-  if (!key || !hwid) return fail('bad_request');
+  if (!key || !hwid || isActivation(hwid)) return fail('bad_request');
   if (db.blocked(hwid, ip)) return fail('blocked');
   const row = db.getKey(key);
   if (row && row.product === product.id && !(row.offline_days > 0)) return fail('offline_not_allowed');
@@ -343,7 +347,7 @@ function publicKeyRow(k) {
   return { key: k.key, product: k.product, plan: k.plan, policy: k.policy, kind: db.keyKind(k),
            created: k.created, expires: k.expires, banned: !!k.banned,
            max_machines: db.seatLimit(k), max_concurrent: k.max_concurrent || 0, features: db.parseFeatures(k.features),
-           offline_days: k.offline_days || 0, machines: db.machinesOf(k.key),
+           offline_days: k.offline_days || 0, machines: db.machinesOf(k.key).map(({ ls_name, ...m }) => m), // ls_name is for the panel
            max_ips: k.max_ips, ip_timeout_days: k.ip_timeout_days, machine_timeout_days: k.machine_timeout_days,
            pending_days: k.pending_days, metadata: db.metaOf(k),
            uses: k.uses, last_seen: k.last_seen, note: k.note, email: k.email };
@@ -487,6 +491,12 @@ const server = http.createServer(async (req, res) => {
       }
       if (req.method !== 'POST' || !CLIENT_ACTIONS[v1[2]]) return plainError(res, 405, 'method not allowed');
       return await CLIENT_ACTIONS[v1[2]]({ req, res, ip, product, legacy: false });
+    }
+
+    const ls = /^\/ls\/([a-z][a-z0-9_]{1,31})\/v1\/licenses\/(activate|validate|deactivate)$/.exec(p);
+    if (ls) {
+      const product = db.getProduct(ls[1]);
+      if (product && product.ls_on) return await lsApi.handle({ req, res, ip, product, action: ls[2], readBody, rateLimited });
     }
 
     if (p.startsWith('/v1/admin/')) {
