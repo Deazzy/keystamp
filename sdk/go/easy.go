@@ -191,7 +191,7 @@ func (k *Keystamp) Deactivate() error {
 	defer k.mu.Unlock()
 	if k.inUse == "" { // else a new Activate finished while we waited: leave it alone
 		if err == nil || !seatStillHeld(err) {
-			k.save(cacheFile{})
+			k.saveOver(key, cacheFile{}) // not a key another copy switched to
 		}
 		k.license = nil
 	}
@@ -280,9 +280,7 @@ func (k *Keystamp) login(l *login, replaces string, offlineOK bool) (*License, e
 		return nil, err
 	}
 	if le.IsRefusal() {
-		if k.SavedKey() == l.key {
-			k.save(cacheFile{Key: l.key}) // no offline grace for a refused key
-		}
+		k.saveOver(l.key, cacheFile{Key: l.key}) // no offline grace for a refused key
 		return nil, err
 	}
 	if l.dropped {
@@ -334,7 +332,13 @@ func (k *Keystamp) finish(l *login, lic *License, use func()) bool {
 // not undo what another copy of the app did meanwhile: switch to a new key, or sign out.
 func (k *Keystamp) saveLoginLocked(lic *License, entered bool) {
 	k.lastFull = time.Now().Unix()
-	k.cached = (entered || k.SavedKey() == lic.Key) && k.save(cacheFile{Key: lic.Key, Envelope: lic.envelope}) && k.graceSec > 0
+	c := cacheFile{Key: lic.Key, Envelope: lic.envelope}
+	if entered {
+		k.cached = k.save(c)
+	} else {
+		k.cached = k.saveOver(lic.Key, c)
+	}
+	k.cached = k.cached && k.graceSec > 0
 }
 
 // useLocked needs k.mu held.
@@ -441,9 +445,7 @@ func (k *Keystamp) tick(gen uint64) {
 		return
 	}
 	if isRefusal(err) {
-		if k.SavedKey() == cur.Key {
-			k.save(cacheFile{Key: cur.Key}) // no offline grace for a refused key
-		}
+		k.saveOver(cur.Key, cacheFile{Key: cur.Key}) // no offline grace for a refused key
 	} else {
 		// With no up-to-date approval on disk (grace off, unwritable folder, terms just changed), a
 		// brief outage is still tolerated.
@@ -523,9 +525,44 @@ func (k *Keystamp) load() cacheFile {
 	}
 }
 
-// save writes a new file and renames it over the old one, so a full disk or a crash halfway can't lose
-// the saved key, and another copy of the app never reads half a file. Reports whether c is on disk.
 func (k *Keystamp) save(c cacheFile) bool {
+	defer k.lockFile()()
+	return k.write(c)
+}
+
+// saveOver saves c only while key is still the saved one. Look and write are one step: a copy of the app
+// that saves another key meanwhile waits for the lock file, or we do.
+func (k *Keystamp) saveOver(key string, c cacheFile) bool {
+	defer k.lockFile()()
+	return k.SavedKey() == key && k.write(c)
+}
+
+// lockFile waits for the lock at most a second, then goes on without it. Returns how to release it.
+// shortcut: two copies clearing the same crashed lock at the same instant can both get in; use a system file lock if that ever matters
+func (k *Keystamp) lockFile() func() {
+	lock := k.CacheFile + ".lock"
+	_ = os.MkdirAll(k.cacheDir, 0o700)
+	for waits, odd := 0, 0; waits < 50 && odd < 5; waits++ {
+		if f, err := os.OpenFile(lock, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
+			_ = f.Close()
+			return func() { _ = os.Remove(lock) }
+		}
+		if st, err := os.Stat(lock); err != nil {
+			odd++ // just released, or this folder takes no new files
+		} else {
+			odd = 0
+			if time.Since(st.ModTime()).Abs() > 5*time.Second {
+				_ = os.Remove(lock) // left by a crash
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return func() {}
+}
+
+// write writes a new file and renames it over the old one, so a full disk or a crash halfway can't lose
+// the saved key, and another copy of the app never reads half a file. Reports whether c is on disk.
+func (k *Keystamp) write(c cacheFile) bool {
 	if k.graceSec == 0 {
 		c.Envelope = nil
 	}

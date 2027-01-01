@@ -283,6 +283,30 @@ func session(name, server, pub, cache string) {
 		must(err)
 		_, err = c.Heartbeat("K", "M") // answered for another key
 		expect("another key", reason(err), "replay")
+	case "lock": // another copy of the app holds the lock and switches to a new key while this one saves K
+		ks := open(quiet)
+		_, err := ks.Activate("K")
+		must(err)
+		lock := ks.CacheFile + ".lock"
+		must(os.WriteFile(ks.CacheFile, []byte(`{"key":"K"}`), 0o600))
+		must(os.WriteFile(lock, nil, 0o600))
+		done := make(chan error, 1)
+		go func() { _, err := ks.Check(); done <- err }()
+		time.Sleep(300 * time.Millisecond)
+		b, _ := os.ReadFile(ks.CacheFile)
+		expect("file while locked", string(b), `{"key":"K"}`)
+		expect("checks done while locked", fmt.Sprint(len(done)), "0")
+		must(os.WriteFile(ks.CacheFile, []byte(`{"key":"K2"}`), 0o600))
+		must(os.Remove(lock))
+		must(<-done)
+		expect("saved key after the other copy switched", ks.SavedKey(), "K2")
+		must(os.WriteFile(lock, nil, 0o600)) // left by a crash
+		time.Sleep(7 * time.Second)
+		_, err = ks.Check()
+		must(err)
+		if _, err = os.Stat(lock); err == nil {
+			fail("an old lock file stays")
+		}
 	case "atomic":
 		ks, other := open(quiet), open(quiet)
 		_, err := ks.Activate("K")

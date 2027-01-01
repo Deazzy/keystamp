@@ -437,6 +437,56 @@ inline bool writeFile(const std::string& dir, const std::string& file, const std
 #endif
 }
 
+// Held while the saved key is looked at and written, so two copies of the app can't undo each other. Waits at
+// most a second, then goes on without it.
+// shortcut: two copies clearing the same crashed lock at the same instant can both get in; use a system file lock if that ever matters
+class FileLock {
+    std::string file_;
+    bool mine_ = false;
+    bool create() const {
+#ifdef _WIN32
+        HANDLE h = CreateFileW(filePath(file_).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        return h != INVALID_HANDLE_VALUE && CloseHandle(h);
+#else
+        int fd = open(file_.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+        return fd >= 0 && close(fd) == 0;
+#endif
+    }
+    void remove() const {
+#ifdef _WIN32
+        DeleteFileW(filePath(file_).c_str());
+#else
+        unlink(file_.c_str());
+#endif
+    }
+    // Seconds since it was made, or -1 if it isn't there.
+    long long age() const {
+#ifdef _WIN32
+        WIN32_FILE_ATTRIBUTE_DATA a;
+        if (!GetFileAttributesExW(filePath(file_).c_str(), GetFileExInfoStandard, &a)) return -1;
+        const long long t = ((long long)a.ftLastWriteTime.dwHighDateTime << 32) | a.ftLastWriteTime.dwLowDateTime;
+        return std::llabs(now() - (t / 10000000 - 11644473600LL));
+#else
+        struct stat st;
+        return stat(file_.c_str(), &st) ? -1 : std::llabs(now() - (long long)st.st_mtime);
+#endif
+    }
+public:
+    FileLock(const std::string& dir, const std::string& file) : file_(file + ".lock") {
+        mkdirs(dir);
+        for (int waits = 0, odd = 0; waits < 50 && odd < 5; waits++) {
+            if ((mine_ = create())) return;
+            const long long old = age();
+            odd = old < 0 ? odd + 1 : 0;  // just released, or this folder takes no new files
+            if (old > 5) remove();        // left by a crash
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
+    ~FileLock() { if (mine_) remove(); }
+    FileLock(const FileLock&) = delete;
+    FileLock& operator=(const FileLock&) = delete;
+};
+
 inline std::string trim(std::string s) {
     while (!s.empty() && isspace((unsigned char)s.back())) s.pop_back();
     size_t i = 0;
@@ -809,7 +859,7 @@ public:
         auto finish = [&](bool forget) {
             std::lock_guard<std::mutex> g(mu_);
             if (!inUse_.empty()) return;  // a new activate() finished while we waited: leave it alone
-            if (forget) save("", "", "");
+            if (forget) saveOver(key, "", "", "");  // not a key another copy switched to
             lic_ = License();
         };
         try { if (!key.empty()) client.deactivate(key, mid_); }
@@ -893,7 +943,7 @@ private:
         catch (const LicenseError& e) {
             std::lock_guard<std::mutex> g(mu_);
             if (e.isRefusal()) {
-                if (savedKey() == l.key) save(l.key, "", "");  // no offline grace for a refused key
+                saveOver(l.key, l.key, "", "");  // no offline grace for a refused key
                 throw;
             }
             if (l.dropped) throw LicenseError("not_activated");
@@ -929,7 +979,7 @@ private:
     // the app did meanwhile: switch to a new key, or sign out.
     void saveLogin(const License& l, bool entered) {
         lastFull_ = detail::now();
-        cached_ = (entered || savedKey() == l.key) && save(l.key, l.envData, l.envSig) && graceSec_ > 0;
+        cached_ = (entered ? save(l.key, l.envData, l.envSig) : saveOver(l.key, l.key, l.envData, l.envSig)) && graceSec_ > 0;
     }
 
     License use(const License& l) {
@@ -1019,7 +1069,7 @@ private:
                 missed_ = 0;
                 reLogin_ = reLogin;
             } else if (err.isRefusal()) {
-                if (savedKey() == cur.key) save(cur.key, "", "");
+                saveOver(cur.key, cur.key, "", "");
                 gone = true;
             } else if (cur.offline || cached_ || ++missed_ > kMaxMissed) {
                 // Otherwise there is no up-to-date approval on disk (grace off, unwritable folder, terms
@@ -1076,8 +1126,19 @@ private:
         }
     }
 
-    // Whether it is on disk now.
     bool save(const std::string& key, const std::string& data, const std::string& sig) {
+        detail::FileLock lock(dir_, file_);
+        return write(key, data, sig);
+    }
+    // Saves only while `over` is still the saved key. Look and write are one step: a copy of the app that
+    // saves another key meanwhile waits for the lock file, or we do.
+    bool saveOver(const std::string& over, const std::string& key, const std::string& data, const std::string& sig) {
+        detail::FileLock lock(dir_, file_);
+        return savedKey() == over && write(key, data, sig);
+    }
+
+    // Whether it is on disk now.
+    bool write(const std::string& key, const std::string& data, const std::string& sig) {
         std::string s = "{";
         if (!key.empty()) s += "\"key\":" + json::quote(key);
         if (!data.empty() && graceSec_ > 0)

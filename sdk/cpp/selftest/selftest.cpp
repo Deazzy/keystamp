@@ -102,6 +102,29 @@ static int session(const std::string& name, const std::string& server, const std
         c.heartbeat(" K\n", "M");
         auto got = reason([&] { c.heartbeat("K", "M"); });  // answered for another key
         if (got != "replay") return fail("another key: " + got);
+    } else if (name == "lock") {
+        // Another copy of the app holds the lock and switches to a new key while this one saves K.
+        keystamp::Keystamp ks(O(false));
+        ks.activate("K");
+        const std::string file = ks.cacheFile(), lock = file + ".lock";
+        auto put = [](const std::string& p, const std::string& s) { std::ofstream(p, std::ios::binary | std::ios::trunc) << s; };
+        put(file, "{\"key\":\"K\"}");
+        put(lock, "");
+        std::atomic<bool> done{false};
+        std::string result;
+        std::thread t([&] { result = reason([&] { ks.check(); }); done = true; });
+        sleep(300);
+        const bool waited = !done && keystamp::detail::readFile(file) == "{\"key\":\"K\"}";
+        put(file, "{\"key\":\"K2\"}");
+        std::remove(lock.c_str());
+        t.join();
+        if (!waited) return fail("saved while another copy held the lock");
+        if (result != "ok") return fail("check: " + result);
+        if (ks.savedKey() != "K2") return fail("saved " + ks.savedKey() + " over K2");
+        put(lock, "");  // left by a crash
+        sleep(7000);
+        ks.check();
+        if (std::ifstream(lock)) return fail("an old lock file stays");
     } else if (name == "atomic") {
         keystamp::Keystamp ks(O(false)), other(O(false));
         ks.activate("K");
