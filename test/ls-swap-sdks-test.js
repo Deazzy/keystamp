@@ -124,8 +124,9 @@ const run = ([cmd, args, cwd], more) => new Promise((resolve) => {
   const pub = kc.loadPublicRaw(P).toString('base64');
   await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
   const base = `http://127.0.0.1:${server.address().port}`;
-  await Promise.all(Object.entries(LANGS).map(async ([lang, build]) => {
-    const cmd = build();
+  // All built before the first one runs: a build blocks this process, and with it the server they talk to.
+  const built = Object.entries(LANGS).map(([lang, build]) => [lang, build()]);
+  await Promise.all(built.map(async ([lang, cmd]) => {
     if (!cmd) return console.log(`  skip  ${lang} SDK (toolchain not installed)`);
     const { key } = db.mintKey({ product: 'swapapp', plan: 'pro', maxMachines: 1 });
     const old = randomUUID();
