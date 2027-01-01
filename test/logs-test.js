@@ -24,6 +24,7 @@ check('an old Lemon Squeezy app counts as a license check', ids(db.searchLogs({ 
 db.q('DELETE FROM logs WHERE id = ?').run(old);
 check('an unknown filter shows everything', ids(db.searchLogs({ type: 'constructor' })) === [ban, ok, bad].join());
 check('search finds a key, machine, address, detail or event in any case', ['k-old', 'pc_1', '113.9', 'EXPIRED', 'license_f'].every((text) => ids(db.searchLogs({ text })) === String(bad)));
+check('quotes find the whole value only', ids(db.searchLogs({ text: '"203.0.113.9"' })) === String(bad) && ids(db.searchLogs({ text: '"203.0.113."' })) === '' && ids(db.searchLogs({ text: '"pc_1"', checkins: true })) === String(bad));
 check('% and _ are ordinary characters in a search', ids(db.searchLogs({ text: '%', checkins: true })) === String(ok) && ids(db.searchLogs({ text: 'pc_', checkins: true })) === String(bad));
 check('by app and by time', ids(db.searchLogs({ product: 'b' })) === String(ok) && ids(db.searchLogs({ since: T + 800 })) === [ban, ok].join());
 const seen = []; let before = null, pages = 0, r;

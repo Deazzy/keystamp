@@ -983,6 +983,7 @@ function recentLogs(limit = 50, product = null) {
 }
 
 // The web admin's log page: newest first, filtered here so a search covers the whole log.
+//   text: part of a key, address, machine, detail or event; in "quotes" the whole of one.
 //   before: [ts, id] of the last row already shown. Returns { logs, more }.
 const LOG_TYPES = { all: () => true, license: (e) => /^(license|heartbeat|ls_)/.test(e), fail: (e) => /fail|refus/.test(e), admin: (e) => e.startsWith('admin') };
 function searchLogs({ type = 'all', checkins = false, text = '', product = '', since = 0, before = null, limit = 100 } = {}) {
@@ -996,7 +997,8 @@ function searchLogs({ type = 'all', checkins = false, text = '', product = '', s
       AND (@like = '' OR key LIKE @like ESCAPE '!' OR ip LIKE @like ESCAPE '!' OR hwid LIKE @like ESCAPE '!' OR detail LIKE @like ESCAPE '!' OR event LIKE @like ESCAPE '!')
     ORDER BY ts DESC, id DESC LIMIT @limit`);
   const [ts, id] = before || [Number.MAX_SAFE_INTEGER, 0];
-  const like = text ? '%' + text.replaceAll(/[!%_]/g, '!$&') + '%' : '';
+  const exact = /^"(.+)"$/.exec(text)?.[1], plain = (exact ?? text).replaceAll(/[!%_]/g, '!$&');
+  const like = plain && (exact ? plain : `%${plain}%`);
   const found = names.filter((e) => wanted(e) && (checkins || e !== 'heartbeat_ok'))
     .flatMap((event) => read.all({ event, since, ts, id, product, like, limit: limit + 1 }))
     .sort((a, b) => b.ts - a.ts || b.id - a.id);

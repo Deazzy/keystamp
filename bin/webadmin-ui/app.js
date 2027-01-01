@@ -1380,23 +1380,29 @@
   // ---- logs --------------------------------------------------------------------------
   // The server filters, so a search covers the whole log and not only the rows on screen.
   let logAsk = 0, logBusy = false; // logAsk goes up when the filters change: answers to an older question are dropped
+  let logStale = false; // the rows on screen are still those of the old filters
   const logParams = (more = {}) => new URLSearchParams({ n: 100, type: S.logFilter, q: S.logQ.trim(), product: S.logApp, checkins: S.logCheckins ? '1' : '0',
     since: S.logRange ? Math.floor(S.now - Number(S.logRange)) : 0, ...more }).toString();
   // Someone is reading: they scrolled down or opened an event, so new rows must not push the list.
   const readingLogs = () => S.logOpen.size > 0 || $('#logScroll').scrollTop > 8 || $('#main').scrollTop > 120;
   async function loadLogs(bg = false) {
-    if (!bg && !S.logApps) {
-      S.logApps = (await api('/admin/api/catalog')).products;
+    if (!S.logApps) {
+      S.logApps = (await api('/admin/api/catalog', { bg })).products;
       setHTML($('#logApp'), '<option value="">' + tx('keys.allProducts') + '</option>' + S.logApps.map((p) => '<option value="' + esc(p.id) + '">' + esc(p.name || p.id) + '</option>').join(''));
       $('#logApp').classList.toggle('hidden', S.logApps.length < 2);
+      $('#logApp').value = S.logApp;
     }
-    const ask = bg ? logAsk : ++logAsk;
+    const replace = !bg || logStale;
+    if (replace) { logAsk++; logStale = true; }
+    const ask = logAsk;
     const r = await api('/admin/api/logs?' + logParams(), { bg });
     if (ask !== logAsk) return;
-    S.now = r.now;
-    if (bg) {
+    S.now = r.now; logStale = false;
+    if (!replace) {
+      const all = S.logs.length;
+      if (S.logRange) S.logs = S.logs.filter((l) => l.ts >= S.now - Number(S.logRange));
       const have = new Set(S.logs.map((l) => l.id)), fresh = r.logs.filter((l) => !have.has(l.id));
-      if (!fresh.length) return;
+      if (!fresh.length) return S.logs.length < all ? updateLogs() : undefined;
       if (S.logs.length && readingLogs()) { S.logNew = fresh.length; return updateLogs(); }
       // a whole page of new rows may hide a gap behind it, so start again from the top
       if (fresh.length === r.logs.length) { S.logs = r.logs; S.logMore = !!r.more; } else S.logs = fresh.concat(S.logs);
@@ -1404,9 +1410,9 @@
     S.logNew = 0;
     updateLogs(bg);
   }
-  const reloadLogs = () => loadLogs().then(() => { $('#logScroll').scrollTop = 0; }).catch(fail);
+  const reloadLogs = () => loadLogs().then(() => { $('#logScroll').scrollTop = $('#main').scrollTop = 0; }).catch(fail); // phones scroll the page
   async function olderLogs() {
-    if (logBusy || !S.logMore) return;
+    if (logBusy || logStale || !S.logMore) return;
     logBusy = true;
     const ask = logAsk, last = S.logs.at(-1);
     try {
@@ -1463,7 +1469,8 @@
     updateLogs();
   }
   // Every event of one key, machine or address, check-ins included.
-  function onlyLogs(text) {
+  function onlyLogs(value) {
+    const text = '"' + value + '"'; // in quotes: exactly this, so 192.0.2.1 leaves out 192.0.2.10
     Object.assign(S, { logQ: text, logFilter: 'all', logCheckins: true });
     $('#logQ').value = text; $('#logCheckins').checked = true;
     return reloadLogs();
@@ -1741,7 +1748,7 @@
 
   // ---- apps and plans --------------------------------------------------------------------------
   async function loadApps() {
-    S.cat = await api('/admin/api/catalog');
+    S.cat = await api('/admin/api/catalog'); S.logApps = null; // the log page lists the apps too
     const box = $('#appList'); if (!box) return;
     const P = S.cat.products;
     if (!P.length) { setHTML(box, '<div class="panel"><div class="empty">' + tx('apps.none') + ' <button class="btn primary sm" data-action="app-new">' + tx('apps.createFirst') + '</button></div></div>'); return; }
@@ -2083,6 +2090,7 @@
     $('#authForm').addEventListener('submit', authSubmit);
     const session = async () => {
       const s = await api('/admin/api/session');
+      if (S.csrf) return; // signed in while this was on its way
       S.idleMinutes = s.idleMinutes;
       if (s.authed) { S.csrf = s.csrf; S.role = s.role; enterApp(); }
       else if (s.setup && !$('#auth').classList.contains('hidden')) setText($('#authLead'), t('auth.enterPassword')); // keeps what was typed

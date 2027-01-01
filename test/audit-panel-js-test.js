@@ -185,11 +185,11 @@ async function polling() {
 
 async function logPage() {
   const ev = (id, x = {}) => ({ id, ts: NOW - 100 + id, event: 'license_ok', key: 'K-1', hwid: 'PC', ip: '192.0.2.1', detail: 'pro', product: 'app', ...x });
-  let logs = [ev(3), ev(2)], slow = null;
+  let logs = [ev(3), ev(2)], slow = null, down = false, now = NOW;
   const asked = [], p = page(server({ 'GET /admin/api/logs': async (_b, url) => {
-    const q = new URLSearchParams(url.split('?')[1]); asked.push(q);
-    const now = q.get('type') === 'fail' ? [ev(1, { event: 'license_fail' })] : logs; if (slow && q.get('type') !== 'fail') await slow.p;
-    return ok(q.get('before') ? { logs: [ev(1)], more: false, now: NOW } : { logs: now, more: true, now: NOW }); } }), { hash: '#/logs' });
+    const q = new URLSearchParams(url.split('?')[1]); asked.push(q); if (down) throw new TypeError('down');
+    const found = q.get('type') === 'fail' ? [ev(1, { event: 'license_fail' })] : logs; if (slow && q.get('type') !== 'fail') await slow.p;
+    return ok(q.get('before') ? { logs: [ev(1)], more: false, now } : { logs: found, more: true, now }); } }), { hash: '#/logs' });
   await p.boot();
   const shown = () => p.S.logs.map((l) => l.id).join(), poll3 = async () => { for (let i = 0; i < 3; i++) await poll(p); };
   check('the log page loads with check-ins hidden', shown() === '3,2' && asked[0].get('checkins') === '0');
@@ -203,6 +203,12 @@ async function logPage() {
   const b = new p.El('button'); b.dataset.logf = 'fail'; b.closest = (s) => (s === '[data-logf]' ? b : null);
   await p.fire('click', { target: b, preventDefault() {} }); slow.open(); await old; await tick(20);
   check('a slow answer to an older filter is dropped', shown() === '1' && p.S.logs[0].event === 'license_fail');
+  down = true; await p.click('log-clear'); const n = asked.length; await p.click('log-older');
+  check('older events are not added under rows of the old filter', asked.length === n);
+  down = false; await poll3();
+  check('a filter that could not load replaces the rows once the server is back', shown() === '4,3,2');
+  p.S.logRange = '98'; now = NOW + 1; logs = [ev(4), ev(3)]; await poll3();
+  check('events older than the time range leave the list', shown() === '4,3');
 }
 
 async function refreshing() {
