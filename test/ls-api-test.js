@@ -433,6 +433,10 @@ part('old activations on the signed addresses', async () => {
   cfg.adminApi = true;
   const api = await fetch(`${base}/v1/admin/keys/${key}/offline`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken.load()}` }, body: JSON.stringify({ hwid: 'ls:' + id, days: 7 }) });
   cfg.adminApi = false;
+  cfg.adminApi = true;
+  const shown = await (await fetch(`${base}/v1/admin/keys/${key}`, { headers: { authorization: `Bearer ${adminToken.load()}` } })).json();
+  cfg.adminApi = false;
+  check('the admin API lists machines with the same fields as before', JSON.stringify(Object.keys((shown.key?.machines || shown.machines)[0])) === '["hwid","first_seen","last_seen"]');
   check('the admin API makes no offline file for one', api.status === 400 && !(await api.text()).includes('sig'));
   const cli = spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'admin.js'), 'offline', key, 'ls:' + id, '--days', '7'], { encoding: 'utf8', cwd: require('./_tmpenv').dir });
   check('nor does the command line', cli.status !== 0 && !/"sig"/.test(cli.stdout));

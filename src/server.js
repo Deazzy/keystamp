@@ -347,7 +347,7 @@ function publicKeyRow(k) {
   return { key: k.key, product: k.product, plan: k.plan, policy: k.policy, kind: db.keyKind(k),
            created: k.created, expires: k.expires, banned: !!k.banned,
            max_machines: db.seatLimit(k), max_concurrent: k.max_concurrent || 0, features: db.parseFeatures(k.features),
-           offline_days: k.offline_days || 0, machines: db.machinesOf(k.key),
+           offline_days: k.offline_days || 0, machines: db.machinesOf(k.key).map(({ ls_name, ...m }) => m), // ls_name is for the panel
            max_ips: k.max_ips, ip_timeout_days: k.ip_timeout_days, machine_timeout_days: k.machine_timeout_days,
            pending_days: k.pending_days, metadata: db.metaOf(k),
            uses: k.uses, last_seen: k.last_seen, note: k.note, email: k.email };

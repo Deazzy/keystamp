@@ -123,7 +123,7 @@ What `--update` does with activated computers:
   used your server stays, and so does one that was activated here.
 - **Never brings back** one that ended here: deactivated by your app, released, or removed when you reset the key's machines. That
   computer has to activate again. The only ones that come back are those dropped by a machine timeout, and those of a key you
-  deleted here.
+  deleted here. (An older Keystamp version doesn't keep this record: if you ever go back to one, a computer freed there can come back.)
 
 `--update` also copies later end dates, higher limits and keys you disabled there. It never lifts a ban you made in
 Keystamp, and never shortens a key: if Lemon Squeezy has an earlier end date or a lower limit, the command lists the
