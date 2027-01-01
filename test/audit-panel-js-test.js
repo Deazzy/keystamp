@@ -22,6 +22,8 @@ class El {
   getAttribute(k) { return this.attrs[k] ?? null; } removeAttribute(k) { delete this.attrs[k]; }
   querySelector(s) { return this.kids[s] ??= new El(); } querySelectorAll(s) { return s === 'input[type=number]' ? this.numbers || [] : s.includes('rowsel') || s.includes('data-sel') ? this.children.map((c) => c.box).filter(Boolean) : []; }
   get firstChild() { return this.children[0] || (this.kids[':first'] ??= new El()); } get lastElementChild() { return this.children.at(-1) || (this.kids[':last'] ??= new El()); }
+  get childNodes() { return []; } cloneNode() { return { childNodes: [0] }; } // never the same shape: the stand-in always takes the new HTML
+  matches() { return !!this.hovered; }
   insertAdjacentHTML() {} closest() { return null; } contains(e) { return !!e && (e === this || [...Object.values(this.kids), ...this.children].some((k) => k.contains(e))); } focus() {} select() {} click() {} blur() {} reset() {} scrollTo() {}
   getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 600, height: 500 }; }
   addEventListener(e, f) { (this.on[e] ||= []).push(f); } removeEventListener() {}
@@ -181,6 +183,55 @@ async function polling() {
   check('the lockdown switch follows a change made elsewhere', p.$('#lockSwitch').classList.contains('on'));
 }
 
+async function logPage() {
+  const ev = (id, x = {}) => ({ id, ts: NOW - 100 + id, event: 'license_ok', key: 'K-1', hwid: 'PC', ip: '192.0.2.1', detail: 'pro', product: 'app', ...x });
+  let logs = [ev(3), ev(2)], slow = null, late = null, down = false, now = NOW;
+  const asked = [], p = page(server({ 'GET /admin/api/logs': async (_b, url) => {
+    const q = new URLSearchParams(url.split('?')[1]); asked.push(q); if (down) throw new TypeError('down');
+    const found = q.get('type') === 'fail' ? [ev(1, { event: 'license_fail' })] : logs; if (slow && q.get('type') !== 'fail') await slow.p; if (late && q.get('before')) await late.p;
+    return ok(q.get('before') ? { logs: [ev(1)], more: false, now } : { logs: found, more: true, now }); } }), { hash: '#/logs' });
+  await p.boot();
+  const shown = () => p.S.logs.map((l) => l.id).join(), poll3 = async () => { for (let i = 0; i < 3; i++) await poll(p); };
+  check('the log page loads with check-ins hidden', shown() === '3,2' && asked[0].get('checkins') === '0');
+  await p.click('log-older');
+  check('older events are added under the list', shown() === '3,2,1' && asked.at(-1).get('before') === `${NOW - 98}.2` && !p.S.logMore);
+  p.S.logOpen.add(2); logs = [ev(4), ev(3), ev(2)]; await poll3();
+  check('new events wait while one is open', shown() === '3,2,1' && p.S.logNew === 1 && !p.$('#logNew').classList.contains('hidden'));
+  p.S.logOpen.clear(); await poll3();
+  check('and join the list otherwise', shown() === '4,3,2,1' && p.S.logNew === 0);
+  slow = gate(); const old = p.click('log-clear'); await tick();
+  const b = new p.El('button'); b.dataset.logf = 'fail'; b.closest = (s) => (s === '[data-logf]' ? b : null);
+  await p.fire('click', { target: b, preventDefault() {} }); slow.open(); await old; await tick(20);
+  check('a slow answer to an older filter is dropped', shown() === '1' && p.S.logs[0].event === 'license_fail');
+  down = true; await p.click('log-clear'); const n = asked.length; await p.click('log-older');
+  check('older events are not added under rows of the old filter', asked.length === n);
+  down = false; await poll3();
+  check('a filter that could not load replaces the rows once the server is back', shown() === '4,3,2');
+  late = gate(); const older = p.click('log-older'); await tick(); logs = [ev(9), ev(8)]; await poll3(); late.open(); await older; await tick(20);
+  check('older events of a list that was replaced meanwhile are dropped', shown() === '9,8' && p.S.logMore);
+  logs = [ev(4), ev(3), ev(2)]; await p.click('log-clear'); p.S.logOpen.add(2); p.S.logRange = '98'; now = NOW + 1; logs = [ev(4), ev(3)]; await poll3();
+  check('events older than the time range leave the list, open or not', shown() === '4,3' && !p.S.logOpen.size && !p.S.logMore);
+}
+
+async function refreshing() {
+  let keys = [row('K-1', { last_seen: NOW - 10 }), row('K-2', { last_seen: NOW - 20 })], away = true, blocks = 0;
+  const p = page(server({ 'GET /admin/api/keys': () => ok({ keys, now: NOW }), 'GET /admin/api/blocklist': () => { if (away) throw new Error('down'); blocks++; return ok({ blocklist: [], now: NOW }); } }), { hash: '#/keys' });
+  await p.boot();
+  const body = p.$('#keysBody'), order = () => body.children.map((c) => c.dataset.id).join(), poll2 = async () => { await poll(p); await tick(); await poll(p); await tick(); };
+  check('the newest key is first', order() === 'K-1,K-2');
+  body.hovered = true; keys = [row('K-1', { last_seen: NOW - 10 }), row('K-2', { last_seen: NOW - 1 }), row('K-3', { last_seen: NOW })]; await poll2();
+  check('keys keep their places under the pointer', order() === 'K-1,K-2,K-3');
+  body.hovered = false; await poll2();
+  check('and are sorted once it has left', order() === 'K-3,K-2,K-1');
+  const asked = () => p.calls.filter((c) => c.url === '/admin/api/overview').length, before = asked();
+  await p.KS.post('/admin/api/ban', { key: 'K-1' }); await tick();
+  check('the counts are fetched right after a change', asked() === before + 1);
+  await p.go('#/blocklist'); const none = blocks; away = false; await poll(p); await tick(20);
+  check('a page that could not load is loaded once the server is back', none === 0 && blocks === 1);
+  await poll(p); await tick(20);
+  check('and only once', blocks === 1);
+}
+
 async function signOut() {
   let down = true;
   const p = page(server({ 'POST /admin/api/auth/logout': () => { if (down) throw new TypeError('down'); return ok({ ok: true }); } }), { hash: '#/keys/%' });
@@ -250,7 +301,7 @@ function sampler({ hidden, opaque }) {
 }
 
 async function main() {
-  await forms(); await lists(); await bulk(); await polling(); await signOut(); await team(); await lemonSqueezy();
+  await forms(); await lists(); await bulk(); await polling(); await logPage(); await refreshing(); await signOut(); await team(); await lemonSqueezy();
   check('a hidden tab is sampled slowly', sampler({ hidden: true, opaque: true }).every((ms) => ms === 2000));
   const blank = sampler({ hidden: false, opaque: false });
   check('a picture that never shows is tried quickly, then slowly', blank[0] === 150 && blank.at(-1) === 2000);

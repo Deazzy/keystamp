@@ -982,6 +982,29 @@ function recentLogs(limit = 50, product = null) {
   return q('SELECT * FROM logs ORDER BY id DESC LIMIT ?').all(limit);
 }
 
+// The web admin's log page: newest first, filtered here so a search covers the whole log.
+//   text: part of a key, address, machine, detail or event; in "quotes" the whole of one.
+//   before: [ts, id] of the last row already shown. Returns { logs, more }.
+const LOG_TYPES = { all: () => true, license: (e) => /^(license|heartbeat|ls_)/.test(e), fail: (e) => /fail|refus/.test(e), admin: (e) => e.startsWith('admin') };
+function searchLogs({ type = 'all', checkins = false, text = '', product = '', since = 0, before = null, limit = 100 } = {}) {
+  const wanted = Object.hasOwn(LOG_TYPES, type) ? LOG_TYPES[type] : LOG_TYPES.all;
+  // Steps through the index from one event name to the next, so it doesn't read every row.
+  const names = q(`WITH RECURSIVE n(e) AS (SELECT MIN(event) FROM logs UNION ALL
+    SELECT (SELECT MIN(event) FROM logs WHERE event > n.e) FROM n WHERE n.e IS NOT NULL) SELECT e FROM n WHERE e IS NOT NULL`).all().map((r) => r.e);
+  // One short index read per event name: a rare failure is found without walking past a million check-ins.
+  const read = q(`SELECT id, ts, event, key, hwid, ip, detail, product FROM logs INDEXED BY idx_logs_event_ts
+    WHERE event = @event AND ts >= @since AND (ts, id) < (@ts, @id) AND (@product = '' OR product = @product)
+      AND (@like = '' OR key LIKE @like ESCAPE '!' OR ip LIKE @like ESCAPE '!' OR hwid LIKE @like ESCAPE '!' OR detail LIKE @like ESCAPE '!' OR event LIKE @like ESCAPE '!')
+    ORDER BY ts DESC, id DESC LIMIT @limit`);
+  const [ts, id] = before || [Number.MAX_SAFE_INTEGER, 0];
+  const exact = /^"([^]+)"$/.exec(text)?.[1], plain = (exact ?? text).replaceAll(/[!%_]/g, '!$&');
+  const like = plain && (exact ? plain : `%${plain}%`);
+  const found = names.filter((e) => wanted(e) && (checkins || e !== 'heartbeat_ok'))
+    .flatMap((event) => read.all({ event, since, ts, id, product, like, limit: limit + 1 }))
+    .sort((a, b) => b.ts - a.ts || b.id - a.id);
+  return { logs: found.slice(0, limit), more: found.length > limit };
+}
+
 function log(event, { key = null, hwid = null, ip = null, detail = null, product = null } = {}) {
   const who = require('./actor').getStore();
   if (who) detail = (detail ? detail + ' ' : '') + `by=${who}`;
@@ -1192,7 +1215,7 @@ module.exports = {
   blockAdd, blockRemove, listBlocks, blocked, ipKey, startKeyClock, dropTimedOut, trackIp, evaluateKey, heartbeatCheck, deactivate, activeWindowSec,
   count, expiryAt, MAX_EXPIRY, createPolicy, getPolicy, listPolicies, deletePolicy, keyKind, keyStatus, parseFeatures, setFeatures,
   usersPerDay, startTrial, findKeyBy, setBilling, setExpires, firstTimeEvent, forgetEvent, rememberPeriodEnd, periodEndOf,
-  mintKey, setBanned, moneyBan, everUnbanned, transaction, resetHwid, releaseMachine, setMaxMachines, deleteKey, listKeys, recentLogs, log,
+  mintKey, setBanned, moneyBan, everUnbanned, transaction, resetHwid, releaseMachine, setMaxMachines, deleteKey, listKeys, recentLogs, searchLogs, log,
   extendExpiry, makeLifetime, setPlan, setNote, loginsPerDay, requestsPerDay, topFailingKeys, checksByHourOfWeek,
   getSetting, setSetting, runtime, runtimeAll, setRuntime, registerRuntime, runtimeSpec, recordSale, replaceRefund,
   renameProduct, backupTo, isLockedDown, onlineKeys, onlineWindowSec, keyStats,
