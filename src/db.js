@@ -571,19 +571,30 @@ function seatsUsed(key) {
 // The full license decision for a fresh login: gather the facts, let licensing.js decide,
 // then write what it decided. Activates a new machine if a seat is free.
 // Returns { ok, reason, plan, expires, kind, features, seats, seats_used, concurrent }.
-function evaluateKey(product, key, hwid, ip = null) {
+// replaces = the id of an old Lemon Squeezy activation (src/ls-store.js) whose seat a new machine takes over.
+function evaluateKey(product, key, hwid, ip = null, replaces = null) {
   return transaction(() => {
     const t = now();
     let row = getKey(key);
     if (row) dropTimedOut(row, t);
     const known = !!(row && q('SELECT 1 FROM machines WHERE key = ? AND hwid = ?').get(key, hwid));
+    const old = 'ls:' + replaces;
+    const swap = !!(row && replaces && !known && q('SELECT 1 FROM machines WHERE key = ? AND hwid = ?').get(key, old));
     let used = row ? seatsUsed(key) : 0;
     const d = rules.decideLogin({ row, productId: product.id, known, seatsUsed: used,
-                                   running: row ? runningOthers(key, hwid) : 0, at: t });
+                                   running: row ? runningOthers(key, hwid) : 0, at: t, swap });
     if (!d.ok) return d;
+    if (swap && blocked(old)) return { ok: false, reason: 'blocked' }; // the seller blocked that activation: no way around it
     const ipFail = trackIp(row, ip, t);
     if (ipFail) return ipFail;
     row = startClock(row, t);
+    if (swap) { // only now that nothing can refuse this login any more
+      used -= releaseMachine(key, old);
+      log('machine_swapped', { key, hwid, detail: old, product: product.id });
+    } else if (replaces && d.activate) {
+      // Not imported yet: note it, or the next import would give this computer a second seat.
+      q('INSERT OR IGNORE INTO ls_gone (key, id, at) VALUES (?,?,?)').run(key, replaces, t);
+    }
     if (d.activate) {
       q('INSERT INTO machines (key, hwid, first_seen, last_seen) VALUES (?,?,?,?)').run(key, hwid, t, t);
       used++;

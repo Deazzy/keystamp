@@ -12,6 +12,9 @@ import (
 	keystamp "github.com/keystamp/keystamp-go"
 )
 
+// oldID stands for the instance id that an app made for Lemon Squeezy saved.
+const oldID = "f90ec370-fd83-46a5-8bbd-44a241e78665"
+
 func main() {
 	if len(os.Args) == 6 && os.Args[1] == "session" {
 		session(os.Args[2], os.Args[3], os.Args[4], os.Args[5])
@@ -86,6 +89,10 @@ func main() {
 	must(err)
 	if !l.HasFeature("export") || l.Offline || ks.SavedKey() != key2 {
 		fail("activate did not save")
+	}
+	// This machine is already on the key, so the server has nothing to swap.
+	if _, err = ks.ActivateReplacing(key2, oldID); err != nil || ks.SavedKey() != key2 {
+		fail(fmt.Sprint("activate replacing: ", err))
 	}
 	ks2, _ := keystamp.NewKeystamp(opts)
 	if l, err = ks2.Check(); err != nil || l.Offline {
@@ -223,6 +230,26 @@ func session(name, server, pub, cache string) {
 		expect("then", reason(err), "banned")
 		_, err = ks.Check() // no connection
 		expect("after the ban", reason(err), "offline")
+	case "replacing": // the server checks which logins carry the old id: only the first two
+		ks := open(nil)
+		_, err := ks.ActivateReplacing(" K\n", oldID) // the first try is answered bad_session
+		must(err)
+		saved, err := os.ReadFile(ks.CacheFile)
+		must(err)
+		if strings.Contains(string(saved), oldID) {
+			fail("the old id was saved")
+		}
+		time.Sleep(2500 * time.Millisecond) // the first beat brings a new plan: a background login
+		if l := ks.License(); l == nil || l.Plan != "max" {
+			fail("no background login")
+		}
+		ks.Stop()
+		_, err = ks.Check()
+		must(err)
+		_, err = ks.Activate("K")
+		must(err)
+		_, err = ks.ActivateReplacing("K", "")
+		must(err)
 	case "shared": // another copy of the app switches to a new key, then signs out, while this one runs on K
 		ks, other := open(nil), open(quiet)
 		for _, want := range []string{"K2", ""} {

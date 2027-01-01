@@ -14,7 +14,7 @@ const addon = require('./addon');
 const releases = require('./releases');
 const webhooks = require('./webhooks');
 const lsApi = require('./ls-api');
-const { isActivation } = require('./ls-store');
+const { isActivation, instanceId } = require('./ls-store');
 
 // Routes
 //   GET  /healthz                              liveness
@@ -189,7 +189,8 @@ async function handleLicense(ctx) {
   const sess = db.consumeSession(product, sessionid, challenge);
   if (!sess) return fail('bad_session');
 
-  const r = db.evaluateKey(product, key, hwid, ip);
+  // An app that moved here from Lemon Squeezy names its old activation, and this machine takes over its seat.
+  const r = db.evaluateKey(product, key, hwid, ip, ctx.legacy ? null : instanceId(body.replaces));
   if (!r.ok) return fail(r.reason);
 
   db.log('license_ok', { key, hwid, ip, detail: r.plan, product: product.id });

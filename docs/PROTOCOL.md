@@ -74,6 +74,21 @@ On refusal: `{ v:1, t:"license", product, status:"fail", reason, challenge, ts }
 
 Check: `challenge` equals the one from init, `nonce` equals yours, `hwid` equals yours.
 
+**Taking over an old activation (`replaces`).** The request may also carry `"replaces": "<uuid>"`, the `instance_id` of an
+activation that was imported from Lemon Squeezy or made at the [Lemon Squeezy-style
+addresses](#lemon-squeezy-style-addresses-unsigned). If that activation is on this key, this machine takes over its seat:
+
+- It needs no free seat, even on a key over its limit. Every other check still applies, and a refusal leaves the old activation as it was.
+- On success the old activation ends for good, in the same step. It doesn't count towards the 3 releases per 30 days.
+- It is ignored when it isn't a UUID, when that activation isn't on this key, and when this machine is already on the
+  key. So a retry with the same value is safe.
+- When a new machine gets a normal seat although that activation isn't on the key, the id still counts as ended, so a later
+  import doesn't add it as a second computer.
+- It is refused (`blocked`) when the seller blocked that activation.
+- The reply is the same with or without it. It works whether the unsigned addresses are on or off. `/api/license` ignores it.
+
+Send it only with the first login that moves the machine, and keep the old id until that login has succeeded.
+
 **Reasons:** `invalid_key`, `banned`, `expired`, `hwid_mismatch` (1-machine key already used on
 another machine), `seat_limit` (multi-machine key is full), `concurrent_limit` (floating key: too
 many machines running right now), `ip_limit` (used from too many addresses), `blocked` (this machine

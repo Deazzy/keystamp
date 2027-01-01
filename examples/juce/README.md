@@ -42,6 +42,9 @@ Fill in `oldSavedKey` in `LicenseSettings.cpp`, so that it returns the key your 
 Customers who install the update are then activated without typing anything. Import their keys into
 Keystamp first.
 
+From Lemon Squeezy, also fill in `oldInstanceId` with the instance id they saved. Their activated computers are
+imported too and hold a seat. With the id, the computer takes over its own seat. Without it, a full key is refused.
+
 ## What it does in a studio
 
 | Situation | What happens |

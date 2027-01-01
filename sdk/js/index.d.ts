@@ -76,7 +76,8 @@ export class Keystamp extends EventEmitter {
   readonly cacheFile: string;
   readonly savedKey: string | null;
   license: License | null;
-  activate(key: string): Promise<License>;
+  /** `replaces`: the Lemon Squeezy instance id an older version of your app saved here. This machine takes over its seat. */
+  activate(key: string, options?: { replaces?: string }): Promise<License>;
   check(key?: string): Promise<License>;
   startTrial(): Promise<License>;
   /** Sign out. If the seat couldn't be given back this rejects and keeps the key, so you can call it again. */
@@ -95,7 +96,8 @@ export interface OfflineLicenseInfo {
 
 export class LicenseClient {
   constructor(options: { server: string; product: string; publicKey: string; fetchImpl?: typeof fetch; timeoutMs?: number; version?: string; branch?: string });
-  activate(key: string, machineId: string): Promise<LicenseInfo>;
+  /** `replaces`: the Lemon Squeezy instance id an older version of your app saved here. This machine takes over its seat. */
+  activate(key: string, machineId: string, options?: { replaces?: string }): Promise<LicenseInfo>;
   /** Leave `proof` out: a valid one must cover a nonce made inside this call, so no value you pass can match. */
   heartbeat(key: string, machineId: string, proof?: string): Promise<Pick<LicenseInfo, 'plan' | 'kind' | 'features' | 'meta' | 'expires' | 'secret' | 'update'>>;
   deactivate(key: string, machineId: string): Promise<true>;

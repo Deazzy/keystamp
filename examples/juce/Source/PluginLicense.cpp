@@ -164,7 +164,10 @@ struct PluginLicense::Client
         // Releasing the computer leaves the file without a key. The old key must not take the seat again.
         if (k.savedKey().empty() && settings.oldSavedKey != nullptr && ! juce::File (text (k.cacheFile())).existsAsFile())
             if (const auto old = settings.oldSavedKey().trim(); old.isNotEmpty())
-                return accepted (k.activate (old.toStdString()));
+            {
+                const auto id = settings.oldInstanceId != nullptr ? settings.oldInstanceId().trim() : juce::String();
+                return accepted (k.activateReplacing (old.toStdString(), id.toStdString())); // without an id it is activate()
+            }
 
         accepted (k.check()); // the saved key; works offline too
     }

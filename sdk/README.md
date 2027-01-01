@@ -23,6 +23,9 @@ All SDKs have the same two layers:
   `startTrial` (and offline license files in JS, Python and Go). Use it if you want to manage
   storage and timing yourself.
 
+Both layers can also take over the seat of an old Lemon Squeezy activation when they activate:
+[how to move](../docs/IMPORT.md#5-move-to-a-keystamp-sdk).
+
 They all compute the same machine id on the same computer and give the same `reason` codes and
 customer-facing messages, so you can mix them (say, a C++ game and a Python launcher).
 

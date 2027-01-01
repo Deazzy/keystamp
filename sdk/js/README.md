@@ -27,6 +27,17 @@ If `ks.deactivate()` can't reach the server it throws and keeps the key: call it
 the seat. With `offlineGraceDays: 0` a start always needs the server; a running session survives 3
 lost checks in a row.
 
+Moving from Lemon Squeezy: on the first start after the update, activate with the key and the
+instance id your old version saved. The computer keeps its seat, even when the key has no free one:
+
+```js
+const old = readOldLicense(); // yours: the { key, instanceId } the old version saved, or null
+const lic = old && !ks.savedKey ? await ks.activate(old.key, { replaces: old.instanceId }) : await ks.check();
+if (old && ks.savedKey) deleteOldLicense(); // yours: only now that the new version has saved the key
+```
+
+If `activate` throws (no internet, for example), keep the old data and try again on the next start.
+
 [quickstart.js](quickstart.js) is a complete program; `npm run snippet -- --lang js` prints it
 with your details filled in. The low-level `LicenseClient` (one method per server call, offline
 license files, `unseal`) is documented at the top of `index.js`.

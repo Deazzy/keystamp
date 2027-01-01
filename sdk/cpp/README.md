@@ -32,6 +32,22 @@ Network calls block: call `check()`/`activate()` from a worker thread if your UI
 10 seconds. Background re-checks run on their own thread; `onRevoked`/`onChange` callbacks run on
 that thread too, so polling `revoked()` from your main loop is usually simpler.
 
+## Moving from Lemon Squeezy
+
+On the first start after the update, activate with the key and the instance id your old version saved. This
+computer then takes over its old seat, even when every seat is in use. Keep the old saved data until that
+succeeds and the new key is on disk, so the next start can try again.
+
+```cpp
+if (ks.savedKey().empty() && old.found) {                   // `old`: what your old version saved
+    try {
+        lic = ks.activateReplacing(old.licenseKey, old.instanceId);
+        if (!ks.savedKey().empty()) deleteOldData();        // empty: the key couldn't be saved
+    }
+    catch (const keystamp::LicenseError& e) { showMessage(e.userMessage()); }  // keep the old data
+}
+```
+
 ## Building
 
 ```bash

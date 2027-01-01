@@ -405,14 +405,20 @@ func (c *Client) callWithNonce(path string, body map[string]string, expectType s
 
 // Activate performs a full login (init + license) and activates this machine if needed.
 func (c *Client) Activate(key, machineID string) (*License, error) {
-	lic, err := c.login(key, machineID)
+	return c.ActivateReplacing(key, machineID, "")
+}
+
+// ActivateReplacing is Activate for a computer that was activated through the Lemon Squeezy style
+// addresses: replaces is the instance id saved back then, and this machine takes over its seat.
+func (c *Client) ActivateReplacing(key, machineID, replaces string) (*License, error) {
+	lic, err := c.login(key, machineID, replaces)
 	if le, ok := err.(*LicenseError); ok && le.Reason == "bad_session" {
-		return c.login(key, machineID) // that login was lost, not the key: one fresh try
+		return c.login(key, machineID, replaces) // that login was lost, not the key: one fresh try
 	}
 	return lic, err
 }
 
-func (c *Client) login(key, machineID string) (*License, error) {
+func (c *Client) login(key, machineID, replaces string) (*License, error) {
 	n := nonce(32)
 	init, err := c.call("/init", map[string]string{"nonce": n}, "init")
 	if err != nil {
@@ -421,8 +427,11 @@ func (c *Client) login(key, machineID string) (*License, error) {
 	if init.Nonce != n {
 		return nil, lerr("replay", "init reply does not carry our nonce")
 	}
-	lic, err := c.call("/license", map[string]string{"key": key, "hwid": machineID,
-		"sessionid": init.SessionID, "challenge": init.Challenge}, "license")
+	body := map[string]string{"key": key, "hwid": machineID, "sessionid": init.SessionID, "challenge": init.Challenge}
+	if replaces != "" {
+		body["replaces"] = replaces
+	}
+	lic, err := c.call("/license", body, "license")
 	if err != nil {
 		return nil, err
 	}

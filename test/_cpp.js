@@ -7,7 +7,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
-module.exports = function buildCpp(dir) {
+module.exports = function buildCpp(dir, src = path.join(__dirname, '..', 'sdk', 'cpp', 'selftest', 'selftest.cpp')) {
   if (process.env.SDK_CPP_SELFTEST) return path.resolve(process.env.SDK_CPP_SELFTEST);
   const works = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 180_000, killSignal: 'SIGKILL' });
   const cxx = ['c++', 'g++', 'clang++'].find((c) => works(c, ['--version']).status === 0);
@@ -17,7 +17,7 @@ module.exports = function buildCpp(dir) {
   const probe = path.join(dir, 'probe.cpp'), exe = path.join(dir, 'cpp-selftest');
   fs.writeFileSync(probe, '#include <curl/curl.h>\n#include <openssl/evp.h>\nint main() { curl_global_init(0); EVP_MD_CTX_free(EVP_MD_CTX_new()); }\n');
   if (cc(probe, path.join(dir, 'probe')).status !== 0) return null;
-  const b = cc(path.join(__dirname, '..', 'sdk', 'cpp', 'selftest', 'selftest.cpp'), exe);
+  const b = cc(src, exe);
   if (b.status !== 0) console.log(b.stderr, b.error || '');
   return exe;
 };

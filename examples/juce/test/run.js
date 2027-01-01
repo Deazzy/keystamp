@@ -11,6 +11,7 @@ const { server } = require('../../../src/server');
 const db = require('../../../src/db');
 const kc = require('../../../src/crypto');
 const ops = require('../../../src/admin-ops');
+const store = require('../../../src/ls-store');
 require('../../../src/config').hbIntervalSec = 1;
 
 const build = path.resolve(process.argv[2] || 'build');
@@ -24,6 +25,9 @@ const listen = (s) => new Promise((r) => { s.listen(0, '127.0.0.1', () => r(`htt
 async function main() {
   const p = db.createProduct({ id: 'plugin' });
   const key = db.mintKey({ product: 'plugin', maxMachines: 2, features: ['export'] }).key;
+  // One seat, held by this computer's old Lemon Squeezy activation.
+  const full = db.mintKey({ product: 'plugin', maxMachines: 1, features: ['export'] }).key, oldId = '0b0e8f0c-1111-4222-8333-444455556666';
+  db.transaction(() => store.addActivation(full, { id: oldId }));
   const tried = db.createProduct({ id: 'tried' });
   db.createPolicy('tried', { name: 'trial', kind: 'trial', days: 14 });
   const pubkey = kc.loadPublicRaw(p).toString('base64');
@@ -59,10 +63,12 @@ async function main() {
     scene('hang', { KS_SERVER: hangUrl, KS_CACHE: path.join(dir, 'hang'), KS_OLD_KEY: key }),
     scene('drip', { KS_SERVER: dripUrl, KS_CACHE: path.join(dir, 'drip'), KS_OLD_KEY: key }),
     scene('oldkey', { KS_CACHE: path.join(dir, 'old'), KS_OLD_KEY: key }),
+    scene('oldkey', { KS_CACHE: path.join(dir, 'moved'), KS_KEY: full, KS_OLD_KEY: full, KS_OLD_ID: oldId }),
     scene('trial', { KS_PRODUCT: 'tried', KS_PUBKEY: kc.loadPublicRaw(tried).toString('base64'), KS_TRIAL: '1', KS_CACHE: path.join(dir, 'trial') },
       (l) => { if (l === 'EXPIRE') db.setExpires(db.listKeys({ product: 'tried' })[0].key, db.now() - 60); }),
     scene('nosetup', { KS_PUBKEY: '', KS_CACHE: path.join(dir, 'nosetup') }),
   ]);
+  check('the old Lemon Squeezy seat is now this computer', db.machinesOf(full).map((m) => m.hwid).join() === 'JUCE-TEST');
   await scene('saved');
   await scene('release');
   await scene('released', { KS_OLD_KEY: key });

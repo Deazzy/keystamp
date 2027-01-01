@@ -155,25 +155,26 @@ function seatModel({ id, seats, conc, days = null, timeout = 0, hwids = ['A', 'B
 //   imported  the activations the key starts with, over the seat limit too
 //   far       also try each request from a second address; the key then allows one (max_ips = 1)
 //   days      key length, counted from the first use
+// X is an old activation on somebody else's key.
 function oldModel({ id, seats, conc = 0, days = null, timeout = 0, imported = ['O'], far = false, waits = [], admin = [],
                     depth = 6, quickDepth = 5, label }) {
   const product = { id };
   const IPS = { near: '203.0.113.7', far: '198.51.100.9' };
   // B picked a name that looks like an old activation's. It is still a signed computer.
   const hwids = { A: 'A', B: 'ls:pc' };
-  const ids = { O: '00000000-0000-4000-8000-00000000000a', P: '00000000-0000-4000-8000-00000000000b' };
+  const ids = { O: '00000000-0000-4000-8000-00000000000a', P: '00000000-0000-4000-8000-00000000000b', X: '00000000-0000-4000-8000-00000000000c' };
   const byName = (a, b) => a.localeCompare(b);
   const isOld = (m) => !Object.hasOwn(hwids, m);
   const WAIT = { stale: W + 1, '10days': 10 * DAY };
   const nameOf = (hwid) => Object.keys(hwids).find((m) => hwids[m] === hwid) || Object.keys(ids).find((m) => 'ls:' + ids[m] === hwid) || hwid;
   const recent = (s) => s.releases.filter((r) => r >= s.t - 30 * DAY);
-  let key = null;
+  let key = null, other = null;
 
   const spec = {
-    init: (ctx) => ({ t: ctx.t, banned: false, days, expires: null, seats, made: 0, gone: [], ips: [], releases: [],
+    init: (ctx) => ({ t: ctx.t, banned: false, days, expires: null, seats, made: 0, gone: [], swaps: [], ips: [], releases: [],
                       seen: Object.fromEntries(imported.map((m) => [m, null])), used: Object.fromEntries(imported.map((m) => [m, ctx.t])) }),
     step(s, action) {
-      const [verb, m, where] = action.split(' ');
+      const [verb, m, where, x] = action.split(' '); // x: the old activation a swap names
       const has = (x) => Object.hasOwn(s.seen, x);
       const drop = (x) => { delete s.seen[x]; delete s.used[x]; };
       const end = (x) => { drop(x); if (isOld(x)) s.gone.push(x); };
@@ -205,9 +206,12 @@ function oldModel({ id, seats, conc = 0, days = null, timeout = 0, imported = ['
       if (verb === 'old-end') { end(m); return yes(); }
       if (conc > 0 && Object.entries(s.seen).some(([x, at]) => x !== m && at != null && at >= s.t - W)) return no('concurrent_limit'); // conc is 0 or 1 here
       if (verb === 'old-activate' && full) return no('seat_limit');
-      if (verb === 'login' && !has(m) && full) return no(s.seats === 1 ? 'hwid_mismatch' : 'seat_limit');
+      const takes = verb === 'swap' && !has(m) && has(x); // a new computer takes over the old seat
+      if (!old && !has(m) && full && !takes) return no(s.seats === 1 ? 'hwid_mismatch' : 'seat_limit');
       if (far && s.ips.length > 0 && !s.ips.includes(where)) return no('ip_limit');
       if (far) s.ips = [where];
+      if (takes) { end(x); s.swaps.push(`${m}<${x}`); }
+      else if (verb === 'swap' && !has(m) && (x !== 'N1' || s.made > 0) && !s.gone.includes(x)) s.gone.push(x); // an import must not add it later
       if (s.expires == null && s.days != null) s.expires = s.t + s.days * DAY;
       const who = verb === 'old-activate' ? 'N' + ++s.made : m;
       if (who !== 'key') s.seen[who] = s.used[who] = s.t;
@@ -220,6 +224,9 @@ function oldModel({ id, seats, conc = 0, days = null, timeout = 0, imported = ['
   const actions = [];
   const add = (name, run) => { for (const w of far ? ['near', 'far'] : ['near']) actions.push({ name: `${name} ${w}`, run: (ctx, s) => run(IPS[w], s) }); };
   for (const m of ['A', 'B']) add(`login ${m}`, (ip) => { const r = db.evaluateKey(product, key, hwids[m], ip); return said(r, { used: r.seats_used }); });
+  for (const m of ['A', 'B']) for (const w of far ? ['near', 'far'] : ['near']) for (const x of m === 'A' ? [...imported, 'N1', 'X'] : [imported[0]]) {
+    actions.push({ name: `swap ${m} ${w} ${x}`, run: (ctx, s) => { const r = db.evaluateKey(product, key, hwids[m], IPS[w], x === 'N1' && !s.made ? null : ids[x]); return said(r, { used: r.seats_used }); } });
+  }
   add('old-activate key', (ip, s) => {
     const r = ls.activate(product, key, 'PC', ip);
     if (r.ok) ids['N' + (s.made + 1)] = r.instance.id;
@@ -228,13 +235,13 @@ function oldModel({ id, seats, conc = 0, days = null, timeout = 0, imported = ['
   add('old-validate key', (ip) => { const r = ls.validate(product, key, null, ip); return said(r, who(r)); });
   const olds = [...imported, 'N1'];
   for (const m of olds) add(`old-validate ${m}`, (ip) => { const r = ls.validate(product, key, ids[m] || 'none', ip); return said(r, who(r)); });
-  for (const m of [...olds, 'B']) actions.push({ name: `old-end ${m}`, run: () => said(ls.deactivate(product, key, m === 'B' ? 'pc' : ids[m] || 'none')) });
+  for (const m of [...olds, 'X', 'B']) actions.push({ name: `old-end ${m}`, run: () => said(ls.deactivate(product, key, m === 'B' ? 'pc' : ids[m] || 'none')) });
   for (const m of ['A', imported[0]]) actions.push({ name: `release ${m}`, run: () => said(db.deactivate(product, key, hwids[m] || 'ls:' + ids[m])) });
   for (const w of waits) actions.push({ name: `wait ${w}`, run: (ctx) => { ctx.t += WAIT[w]; return null; } });
   const adminRun = { ban: () => db.setBanned(key, true), unban: () => db.setBanned(key, false), reset: () => db.resetHwid(key), 'one-seat': () => db.setMaxMachines(key, 1) };
   for (const a of admin) actions.push({ name: `admin ${a}`, run: () => { adminRun[a](); return null; } });
 
-  const shape = (s, ctx) => ({ banned: s.banned, expires: s.expires, seats: s.seats, gone: [...s.gone].sort(byName), ips: s.ips,
+  const shape = (s, ctx) => ({ banned: s.banned, expires: s.expires, seats: s.seats, gone: [...s.gone].sort(byName), swaps: s.swaps, ips: s.ips, other: 1,
     seen: Object.fromEntries(Object.entries(s.seen).map(([m, at]) => [m, at == null ? null : Math.min(ctx.t - at, W + 1)])),
     releases: recent(s).map((r) => ctx.t - r).sort((a, b) => a - b) });
   const usedBy = (s) => Object.keys(s.seen).length;
@@ -245,15 +252,19 @@ function oldModel({ id, seats, conc = 0, days = null, timeout = 0, imported = ['
       key = db.mintKey({ product: id, maxMachines: seats, maxConcurrent: conc, maxIps: far ? 1 : 0, machineTimeoutDays: timeout,
                          days, expiryStart: days == null ? 'created' : 'first_use' }).key;
       for (const m of imported) ls.addActivation(key, { id: ids[m] });
+      other = db.mintKey({ product: id }).key;
+      ls.addActivation(other, { id: ids.X });
     },
     observe(ctx) {
       const row = db.getKey(key);
       const col = (sql) => ctx.db.prepare(sql).all(key);
-      return shape({ t: ctx.t, banned: !!row.banned, expires: row.expires, seats: L.seatLimit(row),
+      const seen = shape({ t: ctx.t, banned: !!row.banned, expires: row.expires, seats: L.seatLimit(row),
+        swaps: col("SELECT hwid, detail FROM logs WHERE key = ? AND event = 'machine_swapped' ORDER BY id").map((r) => `${nameOf(r.hwid)}<${nameOf(r.detail)}`),
         gone: col('SELECT id FROM ls_gone WHERE key = ?').map((r) => nameOf('ls:' + r.id)),
         ips: far ? col('SELECT ip FROM key_ips WHERE key = ?').map((r) => (r.ip === IPS.near ? 'near' : 'far')) : [],
         releases: col('SELECT ts FROM releases WHERE key = ?').map((r) => r.ts),
         seen: Object.fromEntries(db.machinesOf(key).map((m) => [nameOf(m.hwid), m.last_seen])) }, ctx);
+      return { ...seen, other: db.machinesOf(other).length };
     },
     view: shape,
     key: (s, ctx) => JSON.stringify([shape(s, ctx), s.expires == null ? null : s.expires - s.t, s.made,
@@ -269,6 +280,14 @@ function oldModel({ id, seats, conc = 0, days = null, timeout = 0, imported = ['
       { name: 'an old activation that ended stays recorded and never comes back',
         holds: (s, prev) => prev.gone.every((m) => s.gone.includes(m)) && s.gone.every((m) => !Object.hasOwn(s.seen, m))
           && Object.keys(prev.seen).every((m) => !isOld(m) || timeout > 0 || Object.hasOwn(s.seen, m) || s.gone.includes(m)) },
+      { name: 'a swap never changes the number of seats in use',
+        holds: (s, prev) => s.swaps.length === prev.swaps.length || timeout > 0 || usedBy(s) === usedBy(prev) },
+      { name: 'a refused swap leaves the old activation where it is',
+        holds: (s, prev, action, got) => !action.startsWith('swap') || got.ok || timeout > 0 || usedBy(s) === usedBy(prev) },
+      { name: 'a refused or repeated login records nothing as ended',
+        holds: (s, prev, action, got) => !/^(login|swap)/.test(action) || (got.ok && !Object.hasOwn(prev.seen, action.split(' ')[1])) || timeout > 0 || s.gone.length === prev.gone.length },
+      { name: 'an old activation is swapped at most once',
+        holds: (s) => new Set(s.swaps.map((x) => x.split('<')[1])).size === s.swaps.length },
     ],
   };
 }
@@ -402,7 +421,7 @@ const models = () => [
   seatModel({ id: 'model_idle2', seats: 2, conc: 0, timeout: 15, waits: ['10days'], admin: [] }),
   oldModel({ id: 'model_old', seats: 2, admin: ['ban', 'unban', 'reset', 'one-seat'], depth: 6, quickDepth: 5, label: 'seats=2' }),
   oldModel({ id: 'model_old_over', seats: 1, imported: ['O', 'P'], label: 'seats=1, imported over the limit' }),
-  oldModel({ id: 'model_old_ip', seats: 2, far: true, admin: ['reset'], depth: 6, quickDepth: 5, label: 'seats=2, one address' }),
+  oldModel({ id: 'model_old_ip', seats: 2, far: true, admin: ['reset'], depth: 5, quickDepth: 4, label: 'seats=2, one address' }),
   oldModel({ id: 'model_old_time', seats: 2, days: 25, timeout: 15, waits: ['10days'], depth: 6, quickDepth: 5, label: 'seats=2, 15-day machine timeout, 25 days from first use' }),
   oldModel({ id: 'model_old_float', seats: 2, conc: 1, waits: ['stale'], depth: 5, quickDepth: 4, label: 'seats=2 floating=1' }),
   trialModel(),

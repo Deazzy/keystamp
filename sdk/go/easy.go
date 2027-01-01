@@ -128,11 +128,18 @@ func (k *Keystamp) License() *License {
 // Activate checks a key online and remembers it (first run, or the user typed a new key).
 // If Stop, Close or Deactivate is called while it waits, it returns not_activated and saves nothing.
 func (k *Keystamp) Activate(key string) (*License, error) {
+	return k.ActivateReplacing(key, "")
+}
+
+// ActivateReplacing is Activate for a customer whose old version was activated through the Lemon
+// Squeezy style addresses: replaces is the instance id it saved, and this machine takes over its seat.
+// The id is used for this call only. Keep the old saved data until this succeeds.
+func (k *Keystamp) ActivateReplacing(key, replaces string) (*License, error) {
 	key = strings.TrimSpace(key)
 	if key == "" {
 		return nil, lerr("no_key", "")
 	}
-	return k.login(k.begin(key), false)
+	return k.login(k.begin(key), replaces, false)
 }
 
 // Check re-checks the saved key. If the server can't be reached, the last signed reply on disk is
@@ -142,7 +149,7 @@ func (k *Keystamp) Check() (*License, error) {
 	if key == "" {
 		return nil, lerr("no_key", "")
 	}
-	return k.login(k.begin(key), true)
+	return k.login(k.begin(key), "", true)
 }
 
 // StartTrial starts (or resumes) this machine's free trial and activates it.
@@ -161,7 +168,7 @@ func (k *Keystamp) StartTrial() (*License, error) {
 	if err != nil {
 		return nil, err
 	}
-	return k.login(l, false)
+	return k.login(l, "", false)
 }
 
 // Deactivate signs out: gives this machine's seat back and forgets the key. If the seat could not be
@@ -256,8 +263,8 @@ func (k *Keystamp) endLocked(l *login) {
 	}
 }
 
-func (k *Keystamp) login(l *login, offlineOK bool) (*License, error) {
-	lic, err := k.Client.Activate(l.key, k.MachineID)
+func (k *Keystamp) login(l *login, replaces string, offlineOK bool) (*License, error) {
+	lic, err := k.Client.ActivateReplacing(l.key, k.MachineID, replaces)
 	if err == nil {
 		lic.Key = l.key
 		if !k.finish(l, lic, func() { k.saveLoginLocked(lic, !offlineOK); k.useLocked(lic) }) {

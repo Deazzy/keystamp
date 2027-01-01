@@ -278,20 +278,24 @@ class LicenseClient {
   // Full login: init (get a one-time challenge) then license (check the key on this machine).
   // Resolves { plan, kind, features[], expires (Date|null), secret (Buffer K), epoch, seats,
   //            seatsUsed, concurrent, heartbeatSec }.
-  async activate(key, machineId) {
-    try { return await this._login(key, machineId); } catch (e) {
+  // `options.replaces`: the Lemon Squeezy instance id an older version of the app saved on this
+  // computer. This machine takes over that activation's seat instead of needing a free one.
+  async activate(key, machineId, options) {
+    const replaces = options?.replaces;
+    try { return await this._login(key, machineId, replaces); } catch (e) {
       if (!(e instanceof LicenseError) || e.reason !== 'bad_session') throw e;
-      return this._login(key, machineId); // that login was lost, not the key: one fresh try
+      return this._login(key, machineId, replaces); // that login was lost, not the key: one fresh try
     }
   }
 
-  async _login(key, machineId) {
+  async _login(key, machineId, replaces) {
     const nonce = crypto.randomBytes(32).toString('base64');
     const init = await this._call('/init', { nonce }, 'init');
     if (init.nonce !== nonce) throw new LicenseError('replay', 'init reply does not carry our nonce');
 
     const lic = await this._call('/license', {
       key, hwid: machineId, sessionid: init.sessionid, challenge: init.challenge,
+      replaces: (typeof replaces === 'string' && replaces) || undefined, // undefined is left out of the JSON
     }, 'license');
     // A refusal only echoes the challenge; an approval must echo both the challenge and our nonce.
     if (lic.challenge !== init.challenge || (lic.status === 'ok' && lic.nonce !== nonce)) {
@@ -524,11 +528,12 @@ class Keystamp extends require('node:events').EventEmitter {
   // The key saved by the last successful activate(), or null.
   get savedKey() { return this._load().key || null; }
 
-  // First run, or the user typed a new key: check it online and remember it.
-  async activate(key) {
+  // First run, or the user typed a new key: check it online and remember it. `options.replaces` (see
+  // LicenseClient.activate) is for this call only: it is not saved, and later logins don't send it.
+  async activate(key, options) {
     key = String(key || '').trim();
     if (!key) throw new LicenseError('no_key');
-    return this._login(this._begin(key));
+    return this._login(this._begin(key), false, options);
   }
 
   // Every later start: re-check the saved key. If the server can't be reached, the last signed
@@ -605,10 +610,10 @@ class Keystamp extends require('node:events').EventEmitter {
     return call;
   }
 
-  async _login(call, offlineOk = false) {
+  async _login(call, offlineOk = false, options = undefined) {
     const { key } = call;
     let lic;
-    try { lic = await this.client.activate(key, this.machineId); } catch (e) {
+    try { lic = await this.client.activate(key, this.machineId, options); } catch (e) {
       this._pending.delete(call);
       if (!(e instanceof LicenseError)) throw e;
       if (e.isRefusal) {
