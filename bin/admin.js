@@ -363,7 +363,7 @@ const commands = {
     line(r.undated.length, `without an end date there. Yours is kept: ${ends(r.undated)}. If these keys never expire, add --lifetime`);
     line(r.activationsAdded, 'activated computers, carried over. Each one holds a seat. Your old app can go on using them through this server (see: ls-api)');
     line(r.activationsRemoved, 'activated computers removed: no longer active there, and never seen by this server');
-    line(r.activationsEnded, 'activated computers left out: still active there, but they were freed here');
+    line(r.activationsEnded, 'activated computers left out: still active there, but already ended here');
     line(r.skipped, 'left out: for another product, or without a product number');
     if (r.banned + r.expired + r.dated + r.endless + r.unlimited + r.active) console.log('Of all of them:');
     line(r.banned, 'disabled, so banned here');

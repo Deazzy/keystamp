@@ -23,6 +23,7 @@ with test mode off, because a test mode key only sees test keys) and run this on
 keeps the key off the screen and out of your shell's history.
 
 ```bash
+npm run admin -- product create myapp --name "My App"               # only if this product isn't in Keystamp yet
 read -rs LEMONSQUEEZY_API_KEY && export LEMONSQUEEZY_API_KEY
 npm run admin -- import --lemon-squeezy --product myapp --dry-run   # only checks and counts
 npm run admin -- import --lemon-squeezy --product myapp             # imports
@@ -153,17 +154,23 @@ async function getLicense() {
   catch (e) {
     const old = e.reason === 'no_key' && readOldSaved(); // your own code: { key, instanceId }, or null
     if (!old) throw e;                                // show e.userMessage and ask for a key: ks.activate(typedKey)
-    // Free the old seat. If that was already done, the answer is an error that doesn't matter.
-    await fetch('https://your-server/ls/myapp/v1/licenses/deactivate', {
+    // Free the old seat first. If that fails, stop here: the next start tries again.
+    const r = await fetch('https://your-server/ls/myapp/v1/licenses/deactivate', {
       method: 'POST', body: new URLSearchParams({ license_key: old.key, instance_id: old.instanceId }),
-    }).catch(() => {});
+    });
+    const { error } = await r.json();
+    if (error && error !== 'instance_id not found.') throw new Error(error); // "not found" here: freed by an earlier try
     return ks.activate(old.key);
   }
 }
 ```
 
-Keep the old saved data until `activate` has succeeded. If it fails halfway, the next start tries again. This start needs the
-internet once. Customers may type their key in capitals or small letters. Both work.
+**First raise the limit of keys that have more computers than they allow.** Otherwise such a computer gives up its old seat and
+doesn't get a new one, and no import brings the old one back. `npm run admin -- list` shows the computers and the limit of
+each key, and `npm run admin -- seats <key> <N>` changes it.
+
+Keep the old saved data until `activate` has succeeded and `ks.savedKey` isn't empty. If it fails halfway, the next start tries
+again. This start needs the internet once. Customers may type their key in capitals or small letters. Both work.
 
 `ls-api` shows when each product's addresses were last used. Leave them on while older versions still need them.
 
