@@ -1420,7 +1420,7 @@
     const ask = logAsk, last = S.logs.at(-1);
     try {
       const r = await busy($('#logOlder'), () => api('/admin/api/logs?' + logParams({ before: last.ts + '.' + last.id })));
-      if (ask !== logAsk) return;
+      if (ask !== logAsk || S.logs.at(-1) !== last) return; // the list was replaced meanwhile
       S.logs = S.logs.concat(r.logs); S.logMore = !!r.more;
       updateLogs();
     } catch (e) { fail(e); } finally { logBusy = false; }

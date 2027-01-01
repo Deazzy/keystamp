@@ -185,10 +185,10 @@ async function polling() {
 
 async function logPage() {
   const ev = (id, x = {}) => ({ id, ts: NOW - 100 + id, event: 'license_ok', key: 'K-1', hwid: 'PC', ip: '192.0.2.1', detail: 'pro', product: 'app', ...x });
-  let logs = [ev(3), ev(2)], slow = null, down = false, now = NOW;
+  let logs = [ev(3), ev(2)], slow = null, late = null, down = false, now = NOW;
   const asked = [], p = page(server({ 'GET /admin/api/logs': async (_b, url) => {
     const q = new URLSearchParams(url.split('?')[1]); asked.push(q); if (down) throw new TypeError('down');
-    const found = q.get('type') === 'fail' ? [ev(1, { event: 'license_fail' })] : logs; if (slow && q.get('type') !== 'fail') await slow.p;
+    const found = q.get('type') === 'fail' ? [ev(1, { event: 'license_fail' })] : logs; if (slow && q.get('type') !== 'fail') await slow.p; if (late && q.get('before')) await late.p;
     return ok(q.get('before') ? { logs: [ev(1)], more: false, now } : { logs: found, more: true, now }); } }), { hash: '#/logs' });
   await p.boot();
   const shown = () => p.S.logs.map((l) => l.id).join(), poll3 = async () => { for (let i = 0; i < 3; i++) await poll(p); };
@@ -207,7 +207,9 @@ async function logPage() {
   check('older events are not added under rows of the old filter', asked.length === n);
   down = false; await poll3();
   check('a filter that could not load replaces the rows once the server is back', shown() === '4,3,2');
-  p.S.logOpen.add(2); p.S.logRange = '98'; now = NOW + 1; logs = [ev(4), ev(3)]; await poll3();
+  late = gate(); const older = p.click('log-older'); await tick(); logs = [ev(9), ev(8)]; await poll3(); late.open(); await older; await tick(20);
+  check('older events of a list that was replaced meanwhile are dropped', shown() === '9,8' && p.S.logMore);
+  logs = [ev(4), ev(3), ev(2)]; await p.click('log-clear'); p.S.logOpen.add(2); p.S.logRange = '98'; now = NOW + 1; logs = [ev(4), ev(3)]; await poll3();
   check('events older than the time range leave the list, open or not', shown() === '4,3' && !p.S.logOpen.size && !p.S.logMore);
 }
 
