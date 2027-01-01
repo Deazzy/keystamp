@@ -642,7 +642,7 @@ class Keystamp:
             with self._lock:
                 if self._in_use is None:  # else a new activate() finished while we waited: leave it alone
                     if forget:
-                        self._save({})
+                        self._save({}, key)  # not a key another copy switched to
                     self.license = None
 
     def close(self):
@@ -693,8 +693,7 @@ class Keystamp:
             with self._lock:
                 self._end(call)
                 if e.is_refusal:
-                    if self.saved_key == key:
-                        self._save({"key": key})  # no offline grace for a refused key
+                    self._save({"key": key}, key)  # no offline grace for a refused key
                     raise
                 if call.dropped:
                     raise LicenseError("not_activated")
@@ -753,8 +752,8 @@ class Keystamp:
 
     def _save_login(self, call, d):
         self._last_full = time.time()
-        keep = call.entered or self.saved_key == call.key
-        self._cached = keep and self._save({"key": call.key, "envelope": d["_envelope"]}) and self.grace_sec > 0
+        only_if = () if call.entered else (call.key,)
+        self._cached = self._save({"key": call.key, "envelope": d["_envelope"]}, *only_if) and self.grace_sec > 0
 
     def _use(self, lic):
         self.license = lic
@@ -834,8 +833,7 @@ class Keystamp:
                 if gen != self._gen:
                     return
                 if e.is_refusal:
-                    if self.saved_key == cur.key:
-                        self._save({"key": cur.key})
+                    self._save({"key": cur.key}, cur.key)
                     self.license = self._in_use = None
                     self._gen += 1
                     revoked = e
@@ -892,7 +890,37 @@ class Keystamp:
                     return {}
                 time.sleep(0.02)
 
-    def _save(self, obj):
+    def _save(self, obj, *only_if):
+        """Saves `obj`, or with `only_if` only while that key is still the saved one. Look and write are
+        one step: a copy of the app that saves another key meanwhile waits for the lock file, or we do."""
+        lock = self.cache_file + ".lock"
+        mine, odd = False, 0
+        for _ in range(50):  # at most a second, then without it
+            try:
+                os.makedirs(self.cache_dir, mode=0o700, exist_ok=True)
+                os.close(os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+                mine = True
+                break
+            except OSError:
+                try:
+                    if abs(time.time() - os.stat(lock).st_mtime) > 5:
+                        os.unlink(lock)  # left by a crash
+                    odd = 0
+                except OSError:  # just released, or this folder takes no new files
+                    odd += 1
+                    if odd == 5:
+                        break
+                time.sleep(0.02)
+        try:
+            return (not only_if or self.saved_key == only_if[0]) and self._write(obj)
+        finally:
+            if mine:
+                try:
+                    os.unlink(lock)
+                except OSError:
+                    pass
+
+    def _write(self, obj):
         """Writes a new file and renames it over the old one, so a full disk or a crash halfway can't
         lose the saved key. Returns whether `obj` is on disk."""
         if self.grace_sec == 0:

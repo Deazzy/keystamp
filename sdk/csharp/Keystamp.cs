@@ -417,7 +417,7 @@ namespace Keystamp
                 {
                     if (_inUse == null) // else a new activation finished while we waited: leave it alone
                     {
-                        if (forget) Save(null, null, null);
+                        if (forget) SaveOver(key, null, null, null); // not a key another copy switched to
                         License = null;
                     }
                 }
@@ -467,7 +467,7 @@ namespace Keystamp
                 {
                     if (e.IsRefusal)
                     {
-                        if (SavedKey == l.Key) Save(l.Key, null, null); // no offline grace for a refused key
+                        SaveOver(l.Key, l.Key, null, null); // no offline grace for a refused key
                         throw;
                     }
                     if (l.Dropped) throw new LicenseException("not_activated");
@@ -506,7 +506,7 @@ namespace Keystamp
         void SaveLogin(License lic, bool entered)
         {
             _lastFull = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            _cached = (entered || SavedKey == lic.Key) && Save(lic.Key, lic.EnvData, lic.EnvSig) && _graceSec > 0;
+            _cached = (entered ? Save(lic.Key, lic.EnvData, lic.EnvSig) : SaveOver(lic.Key, lic.Key, lic.EnvData, lic.EnvSig)) && _graceSec > 0;
         }
 
         // Needs the lock held.
@@ -609,7 +609,7 @@ namespace Keystamp
                 {
                     if (fail.IsRefusal)
                     {
-                        if (SavedKey == cur.Key) Save(cur.Key, null, null);
+                        SaveOver(cur.Key, cur.Key, null, null);
                     }
                     else
                     {
@@ -673,9 +673,46 @@ namespace Keystamp
             }
         }
 
+        bool Save(string key, string data, string sig) => Locked(() => Write(key, data, sig));
+
+        // Saves only while `over` is still the saved key. Look and write are one step: a copy of the app
+        // that saves another key meanwhile waits for the lock file, or we do.
+        bool SaveOver(string over, string key, string data, string sig) => Locked(() => SavedKey == over && Write(key, data, sig));
+
+        bool Locked(Func<bool> save)
+        {
+            var file = CacheFile + ".lock";
+            bool mine = false;
+            for (int waits = 0, odd = 0; !mine && waits < 50 && odd < 5; waits++) // at most a second, then without it
+            {
+                try
+                {
+                    Directory.CreateDirectory(_dir);
+                    new FileStream(file, FileMode.CreateNew, FileAccess.Write).Dispose();
+                    mine = true;
+                }
+                catch (Exception)
+                {
+                    try
+                    {
+                        if (!File.Exists(file)) odd++; // just released, or this folder takes no new files
+                        else
+                        {
+                            odd = 0;
+                            if ((DateTime.UtcNow - File.GetLastWriteTimeUtc(file)).Duration() > TimeSpan.FromSeconds(5)) File.Delete(file); // left by a crash
+                        }
+                    }
+                    catch (Exception) { odd++; }
+                    Thread.Sleep(20);
+                }
+            }
+            try { return save(); }
+            finally { if (mine) try { File.Delete(file); } catch (Exception) { } }
+        }
+
         // Writes a new file and moves it over the old one, so a full disk or a crash halfway can't lose
         // the saved key, and another copy of the app never reads half a file. Whether it is on disk now.
-        bool Save(string key, string data, string sig)
+        bool Write(string key, string data, string sig)
         {
             var sb = new StringBuilder("{");
             if (key != null) sb.Append("\"key\":").Append(Json.Quote(key));

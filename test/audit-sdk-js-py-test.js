@@ -236,6 +236,25 @@ async function main() {
     }
   }
 
+  { // another copy of the app holds the lock and switches to a new key while this one saves K
+    const dir = path.join(tmp, 'lock'), opts = { server: 'http://127.0.0.1:1', product: 'app', publicKey: Buffer.alloc(32).toString('base64'), cacheDir: dir };
+    const ks = new Keystamp(opts), lock = `${ks.cacheFile}.lock`;
+    ks._save({ key: 'K' });
+    fs.writeFileSync(lock, '');
+    const other = require('node:child_process').spawn(process.execPath, ['-e', `const { Keystamp } = require(${JSON.stringify(path.join(__dirname, '..', 'sdk', 'js'))});
+      const ks = new Keystamp(${JSON.stringify(opts)}); process.stdout.write('go'); ks._save({ key: 'K', envelope: {} }, 'K')`], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const over = new Promise((r) => { other.on('close', r); });
+    await new Promise((r) => { other.stdout.once('data', r); });
+    await new Promise((r) => { setTimeout(r, 300); });
+    const waited = !ks._load().envelope;
+    fs.writeFileSync(ks.cacheFile, '{"key":"K2"}');
+    fs.unlinkSync(lock);
+    await over;
+    check('a save waits for another copy of the app and leaves its new key alone', waited && ks.savedKey === 'K2');
+    fs.writeFileSync(lock, ''); fs.utimesSync(lock, 1, 1);
+    check('a lock left by a crash is removed', ks._save({ key: 'K3' }, 'K2') && ks.savedKey === 'K3' && !fs.existsSync(lock));
+  }
+
   { // two copies of the app share the saved key
     const dir = path.join(tmp, 'shared'), opts = { server: 'http://127.0.0.1:1', product: 'app', publicKey: Buffer.alloc(32).toString('base64'), cacheDir: dir };
     const ks = new Keystamp(opts), over = path.join(tmp, 'over');

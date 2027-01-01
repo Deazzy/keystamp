@@ -120,6 +120,27 @@ static class Program
             var got = await Reason(() => c.HeartbeatAsync("K", "M")); // answered for another key
             if (got != "replay") return Fail("another key: " + got);
         }
+        else if (name == "lock")
+        {
+            // Another copy of the app holds the lock and switches to a new key while this one saves K.
+            var ks = Open(false);
+            await ks.ActivateAsync("K");
+            string file = ks.CacheFile, held = file + ".lock";
+            System.IO.File.WriteAllText(file, "{\"key\":\"K\"}");
+            System.IO.File.WriteAllText(held, "");
+            var saving = Task.Run(() => ks.CheckAsync());
+            await Task.Delay(300);
+            bool waited = System.IO.File.ReadAllText(file) == "{\"key\":\"K\"}";
+            System.IO.File.WriteAllText(file, "{\"key\":\"K2\"}");
+            System.IO.File.Delete(held);
+            await saving;
+            if (!waited) return Fail("saved while another copy held the lock");
+            if (ks.SavedKey != "K2") return Fail("saved " + ks.SavedKey + " over K2");
+            System.IO.File.WriteAllText(held, ""); // left by a crash
+            await Task.Delay(7000);
+            await ks.CheckAsync();
+            if (System.IO.File.Exists(held)) return Fail("an old lock file stays");
+        }
         else if (name == "atomic")
         {
             var ks = Open(false);

@@ -174,6 +174,29 @@ def session_checks():
         ks.activate("K")
     assert ks.saved_key == "K" and len(os.listdir(ks.cache_dir)) == 1
 
+    # Another copy of the app holds the lock and switches to a new key while this one saves K.
+    def put(path, text):
+        with open(path, "w") as fh:
+            fh.write(text)
+    ks = app()
+    ks.activate("K")
+    lock = ks.cache_file + ".lock"
+    put(ks.cache_file, '{"key": "K"}')
+    put(lock, "")
+    saving = threading.Thread(target=ks.check)
+    saving.start()
+    time.sleep(0.3)
+    with open(ks.cache_file) as fh:
+        assert fh.read() == '{"key": "K"}', "saved while another copy held the lock"
+    put(ks.cache_file, '{"key": "K2"}')
+    os.unlink(lock)
+    saving.join()
+    assert ks.saved_key == "K2", "saved over the other copy's new key"
+    put(lock, "")
+    os.utime(lock, (1, 1))  # left by a crash
+    ks.check()
+    assert ks.saved_key == "K2" and not os.path.exists(lock), "an old lock file stays"
+
     # Another copy of the app reads the saved key while this one saves it.
     ks, other = app(), app()
     other.cache_file = ks.cache_file

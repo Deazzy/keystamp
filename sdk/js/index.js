@@ -567,7 +567,7 @@ class Keystamp extends require('node:events').EventEmitter {
       throw e;
     } finally {
       if (this._inUse === null) { // else a new activate() finished while we waited: leave it alone
-        if (forget) this._save({});
+        if (forget) this._save({}, key); // not a key another copy switched to
         this.license = null;
       }
     }
@@ -617,7 +617,7 @@ class Keystamp extends require('node:events').EventEmitter {
       this._pending.delete(call);
       if (!(e instanceof LicenseError)) throw e;
       if (e.isRefusal) {
-        if (this._load().key === key) this._save({ key }); // no offline grace for a refused key
+        this._save({ key }, key); // no offline grace for a refused key
         throw e;
       }
       if (call.dropped) throw new LicenseError('not_activated');
@@ -663,7 +663,7 @@ class Keystamp extends require('node:events').EventEmitter {
 
   _saveLogin({ key, entered }, lic) {
     this._lastFull = Math.floor(Date.now() / 1000);
-    this._cached = (entered || this.savedKey === key) && this._save({ key, envelope: lic._env }) && this.graceSec > 0;
+    this._cached = this._save({ key, envelope: lic._env }, entered ? undefined : key) && this.graceSec > 0;
   }
 
   _use(lic) {
@@ -722,7 +722,7 @@ class Keystamp extends require('node:events').EventEmitter {
     } catch (e) {
       if (gen !== this._gen) return; // signed out or restarted while we were waiting
       if (e instanceof LicenseError && e.isRefusal) {
-        if (this.savedKey === cur.key) this._save({ key: cur.key }); // no offline grace for a refused key
+        this._save({ key: cur.key }, cur.key); // no offline grace for a refused key
         this.license = this._inUse = null;
         return this.emit('revoked', e);
       }
@@ -772,9 +772,28 @@ class Keystamp extends require('node:events').EventEmitter {
     }
   }
 
+  // Saves `obj`, or with `onlyIf` only while that key is still the saved one. Look and write are one
+  // step: a copy of the app that saves another key meanwhile waits for the lock file, or we do.
+  _save(obj, onlyIf) {
+    const lock = `${this.cacheFile}.lock`;
+    let mine = false;
+    for (let waits = 0, odd = 0; !mine && waits < 50 && odd < 5; waits++) { // at most a second, then without it
+      try { fs.mkdirSync(this.cacheDir, { recursive: true, mode: 0o700 }); fs.closeSync(fs.openSync(lock, 'wx', 0o600)); mine = true; } catch {
+        try {
+          if (Math.abs(Date.now() - fs.statSync(lock).mtimeMs) > 5000) fs.unlinkSync(lock); // left by a crash
+          odd = 0;
+        } catch { odd++; } // just released, or this folder takes no new files
+        sleep20();
+      }
+    }
+    try { return (onlyIf === undefined || this.savedKey === onlyIf) && this._write(obj); } finally {
+      if (mine) try { fs.unlinkSync(lock); } catch {}
+    }
+  }
+
   // Writes a new file and renames it over the old one, so a full disk or a crash halfway can't lose
   // the saved key. Returns whether `obj` is on disk.
-  _save(obj) {
+  _write(obj) {
     if (this.graceSec === 0) delete obj.envelope; // offline grace off: never store signed replies
     const text = JSON.stringify(obj);
     const tmp = `${this.cacheFile}.tmp${crypto.randomBytes(6).toString('hex')}`;

@@ -47,6 +47,7 @@ const SCRIPT = {
   folder: () => ({}), // C++ only: the other SDKs' languages have Unicode paths built in
   kid: (t, n) => ({ kid: sha(n === 1 ? 'K' : 'OTHER') }),
   atomic: () => ({}),
+  lock: () => ({}),
 };
 const states = {};
 const server = http.createServer((req, res) => {
@@ -117,6 +118,7 @@ const TITLES = {
   folder: 'the key is saved in the right folder when the user and app names are not in the local alphabet',
   kid: "a heartbeat matches a key with stray spaces, and not another license's reply",
   atomic: 'another copy of the app never sees the saved key missing during a save',
+  lock: 'a save waits for another copy of the app and leaves its new key alone; a lock left by a crash is removed',
 };
 
 (async () => {
