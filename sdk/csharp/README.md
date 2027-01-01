@@ -24,14 +24,14 @@ Options: `OfflineGraceDays` (default 7, 0 = off), `Heartbeat` (default true), `C
 
 **Moving from Lemon Squeezy:** on the first start after the update, pass the key and the instance id your
 old version saved. This computer then takes over its old seat instead of needing a second one. Keep
-the old saved data until the call succeeds, so a failed try can be repeated on the next start.
+the old saved data until the call succeeds and the new key is on disk, so the next start can try again.
 
 ```csharp
 // oldKey, oldInstanceId and DeleteOldLicenseData() are your old version's own storage.
 if (ks.SavedKey == null && oldKey != null)
 {
     lic = await ks.ActivateReplacingAsync(oldKey, oldInstanceId); // throws LicenseException: keep the old data
-    DeleteOldLicenseData();
+    if (ks.SavedKey != null) DeleteOldLicenseData();              // null: the key couldn't be saved
 }
 ```
 

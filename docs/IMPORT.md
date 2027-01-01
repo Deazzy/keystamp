@@ -156,7 +156,7 @@ async function getLicense() {
     const old = e.reason === 'no_key' && readOldSaved(); // your own code: { key, instanceId }, or null
     if (!old) throw e;                                // show e.userMessage and ask for a key: ks.activate(typedKey)
     const lic = await ks.activate(old.key, { replaces: old.instanceId });
-    deleteOldSaved();                                 // only now: until here the next start may need it
+    if (ks.savedKey) deleteOldSaved();                // only once the new key is on disk: the next start needs one of them
     return lic;
   }
 }
@@ -170,9 +170,10 @@ async function getLicense() {
 | C# | `await ks.ActivateReplacingAsync(key, instanceId)` |
 | C++ | `ks.activateReplacing(key, instanceId)` |
 
-- **Keep the old saved data until the call has succeeded.** The SDK doesn't save the `instance_id`.
+- **Keep the old saved data until the call has succeeded and the SDK has saved the key** (`savedKey` isn't empty). If it couldn't,
+  for example in a folder it may not write to, the next start needs the old data again. The SDK doesn't save the `instance_id`.
 - **A retry is safe.** If the answer got lost on the way, the computer already has its seat, and the same call just succeeds.
-- **If the key is refused**, for example because it expired, the old activation stays as it was.
+- **If the key is refused**, for example because it expired or you blocked the old activation, the old activation stays as it was.
 - **If Keystamp doesn't have that activation**, the computer needs a free seat like any new one. Import with `--update`
   (step 4) before you release this version too. An import after that won't add the old activation, so the computer never holds two seats.
 - **Afterwards the old `instance_id` is gone for good**, and no import brings it back. An older version of your app on the same

@@ -78,6 +78,7 @@ part('refusals leave the old activation alone', async () => {
     { name: 'expired', reason: 'expired', on: (k) => db.setExpires(k, db.now() - DAY), off: (k) => db.setExpires(k, null) },
     { name: 'blocked computer', reason: 'blocked', on: () => db.blockAdd('hwid', 'PC'), off: () => db.blockRemove('hwid', 'PC') },
     { name: 'blocked address', reason: 'blocked', on: () => db.blockAdd('ip', IP), off: () => db.blockRemove('ip', IP) },
+    { name: 'blocked activation', reason: 'blocked', on: (k, id) => db.blockAdd('hwid', 'ls:' + id), off: (k, id) => db.blockRemove('hwid', 'ls:' + id) },
     { name: 'kill switch for all', reason: 'locked', on: () => db.setSetting('lockdown', '1'), off: () => db.setSetting('lockdown', '0') },
     { name: 'kill switch for the product', reason: 'locked', on: () => db.setProductLocked('app', true), off: () => db.setProductLocked('app', false) },
     { name: 'IP limit', reason: 'ip_limit', off: (k) => db.setMaxIps(k, 0),
@@ -87,9 +88,9 @@ part('refusals leave the old activation alone', async () => {
   ];
   for (const c of cases) {
     const { key, id } = oldKey();
-    c.on(key);
+    c.on(key, id);
     const r = await login(key, 'PC', id);
-    c.off(key);
+    c.off(key, id);
     check(`${c.name}: refused as ever`, r.status === 'fail' && r.reason === c.reason && r.fields === 'v,t,product,status,reason,challenge,ts');
     check(`${c.name}: the activation is still there`, isOld(key, id) && !store.isGone(key, id) && swaps(key).length === 0);
     check(`${c.name}: and can be swapped afterwards`, (await login(key, 'PC', id)).status === 'ok' && hwids(key) === 'PC');

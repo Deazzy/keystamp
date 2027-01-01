@@ -82,6 +82,9 @@ addresses](#lemon-squeezy-style-addresses-unsigned). If that activation is on th
 - On success the old activation ends for good, in the same step. It doesn't count towards the 3 releases per 30 days.
 - It is ignored when it isn't a UUID, when that activation isn't on this key, and when this machine is already on the
   key. So a retry with the same value is safe.
+- When a new machine gets a normal seat although that activation isn't on the key, the id still counts as ended, so a later
+  import doesn't add it as a second computer.
+- It is refused (`blocked`) when the seller blocked that activation.
 - The reply is the same with or without it. It works whether the unsigned addresses are on or off. `/api/license` ignores it.
 
 Send it only with the first login that moves the machine, and keep the old id until that login has succeeded.

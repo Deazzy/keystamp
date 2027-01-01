@@ -584,6 +584,7 @@ function evaluateKey(product, key, hwid, ip = null, replaces = null) {
     const d = rules.decideLogin({ row, productId: product.id, known, seatsUsed: used,
                                    running: row ? runningOthers(key, hwid) : 0, at: t, swap });
     if (!d.ok) return d;
+    if (swap && blocked(old)) return { ok: false, reason: 'blocked' }; // the seller blocked that activation: no way around it
     const ipFail = trackIp(row, ip, t);
     if (ipFail) return ipFail;
     row = startClock(row, t);

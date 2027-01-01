@@ -94,6 +94,17 @@ step('4. import again: Lemon Squeezy still lists the old activation', async () =
   check('the other customer\'s old app never noticed', (await oldApp('validate', { license_key: TWO, instance_id: laptop.attributes.identifier })).valid === true);
 });
 
+step('5. a computer that moves to the SDK before its activation was imported', async () => {
+  const late = instance(4, 2, 'New PC'), id = late.attributes.identifier;
+  db.setMaxMachines(TWO, 4);
+  const ks = new Keystamp({ server: base, product: 'lemonade', publicKey: kc.loadPublicRaw(db.getProduct('lemonade')).toString('base64'), cacheDir: path.join(dir, 'late'), machineId: 'NEW-PC', heartbeat: false });
+  await ks.activate(TWO, { replaces: id });
+  const before = hwids(TWO);
+  lists['license-key-instances'].unshift(late);
+  const sum = importKeys(db.getProduct('lemonade'), await read(), { update: true });
+  check('the import does not give it a second seat', before.includes('NEW-PC') && hwids(TWO) === before && sum.activationsAdded === 0 && sum.activationsEnded === 2);
+});
+
 void (async () => {
   db.createProduct({ id: 'lemonade', name: 'Lemonade Server Edition' });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
