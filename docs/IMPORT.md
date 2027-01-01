@@ -176,6 +176,8 @@ async function getLicense() {
 - **If the key is refused**, for example because it expired or you blocked the old activation, the old activation stays as it was.
 - **If Keystamp doesn't have that activation**, the computer needs a free seat like any new one. Import with `--update`
   (step 4) before you release this version too. An import after that won't add the old activation, so the computer never holds two seats.
+- **Update your Keystamp server before you release this version.** An older server ignores `replaces`: a full key is refused,
+  and with a free seat the computer holds two.
 - **Afterwards the old `instance_id` is gone for good**, and no import brings it back. An older version of your app on the same
   computer gets "instance_id not found."
 
