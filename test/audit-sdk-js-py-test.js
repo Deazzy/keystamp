@@ -246,11 +246,11 @@ async function main() {
     const over = new Promise((r) => { other.on('close', r); });
     await new Promise((r) => { other.stdout.once('data', r); });
     await new Promise((r) => { setTimeout(r, 300); });
-    const waited = !ks._load().envelope;
+    const waited = other.exitCode === null && !ks._load().envelope;
     fs.writeFileSync(ks.cacheFile, '{"key":"K2"}');
     fs.unlinkSync(lock);
-    await over;
-    check('a save waits for another copy of the app and leaves its new key alone', waited && ks.savedKey === 'K2');
+    const code = await over;
+    check('a save waits for another copy of the app and leaves its new key alone', code === 0 && waited && ks.savedKey === 'K2');
     fs.writeFileSync(lock, ''); fs.utimesSync(lock, 1, 1);
     check('a lock left by a crash is removed', ks._save({ key: 'K3' }, 'K2') && ks.savedKey === 'K3' && !fs.existsSync(lock));
   }

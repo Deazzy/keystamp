@@ -679,6 +679,7 @@ namespace Keystamp
         // that saves another key meanwhile waits for the lock file, or we do.
         bool SaveOver(string over, string key, string data, string sig) => Locked(() => SavedKey == over && Write(key, data, sig));
 
+        // shortcut: two copies clearing the same crashed lock at the same instant can both get in; use a system file lock if that ever matters
         bool Locked(Func<bool> save)
         {
             var file = CacheFile + ".lock";

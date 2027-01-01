@@ -439,6 +439,7 @@ inline bool writeFile(const std::string& dir, const std::string& file, const std
 
 // Held while the saved key is looked at and written, so two copies of the app can't undo each other. Waits at
 // most a second, then goes on without it.
+// shortcut: two copies clearing the same crashed lock at the same instant can both get in; use a system file lock if that ever matters
 class FileLock {
     std::string file_;
     bool mine_ = false;

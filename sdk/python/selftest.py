@@ -183,14 +183,17 @@ def session_checks():
     lock = ks.cache_file + ".lock"
     put(ks.cache_file, '{"key": "K"}')
     put(lock, "")
-    saving = threading.Thread(target=ks.check)
+    checked = []
+    saving = threading.Thread(target=lambda: checked.append(ks.check()))
     saving.start()
     time.sleep(0.3)
     with open(ks.cache_file) as fh:
         assert fh.read() == '{"key": "K"}', "saved while another copy held the lock"
+    assert saving.is_alive() and not checked, "did not wait for the lock"
     put(ks.cache_file, '{"key": "K2"}')
     os.unlink(lock)
     saving.join()
+    assert checked, "the check failed"
     assert ks.saved_key == "K2", "saved over the other copy's new key"
     put(lock, "")
     os.utime(lock, (1, 1))  # left by a crash

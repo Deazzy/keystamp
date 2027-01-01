@@ -110,13 +110,16 @@ static int session(const std::string& name, const std::string& server, const std
         auto put = [](const std::string& p, const std::string& s) { std::ofstream(p, std::ios::binary | std::ios::trunc) << s; };
         put(file, "{\"key\":\"K\"}");
         put(lock, "");
-        std::thread t([&] { reason([&] { ks.check(); }); });
+        std::atomic<bool> done{false};
+        std::string result;
+        std::thread t([&] { result = reason([&] { ks.check(); }); done = true; });
         sleep(300);
-        const bool waited = keystamp::detail::readFile(file) == "{\"key\":\"K\"}";
+        const bool waited = !done && keystamp::detail::readFile(file) == "{\"key\":\"K\"}";
         put(file, "{\"key\":\"K2\"}");
         std::remove(lock.c_str());
         t.join();
         if (!waited) return fail("saved while another copy held the lock");
+        if (result != "ok") return fail("check: " + result);
         if (ks.savedKey() != "K2") return fail("saved " + ks.savedKey() + " over K2");
         put(lock, "");  // left by a crash
         sleep(7000);

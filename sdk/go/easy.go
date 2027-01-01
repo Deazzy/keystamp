@@ -538,6 +538,7 @@ func (k *Keystamp) saveOver(key string, c cacheFile) bool {
 }
 
 // lockFile waits for the lock at most a second, then goes on without it. Returns how to release it.
+// shortcut: two copies clearing the same crashed lock at the same instant can both get in; use a system file lock if that ever matters
 func (k *Keystamp) lockFile() func() {
 	lock := k.CacheFile + ".lock"
 	_ = os.MkdirAll(k.cacheDir, 0o700)

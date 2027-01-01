@@ -893,6 +893,7 @@ class Keystamp:
     def _save(self, obj, *only_if):
         """Saves `obj`, or with `only_if` only while that key is still the saved one. Look and write are
         one step: a copy of the app that saves another key meanwhile waits for the lock file, or we do."""
+        # shortcut: two copies clearing the same crashed lock at the same instant can both get in; use a system file lock if that ever matters
         lock = self.cache_file + ".lock"
         mine, odd = False, 0
         for _ in range(50):  # at most a second, then without it

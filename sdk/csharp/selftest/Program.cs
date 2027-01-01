@@ -130,7 +130,7 @@ static class Program
             System.IO.File.WriteAllText(held, "");
             var saving = Task.Run(() => ks.CheckAsync());
             await Task.Delay(300);
-            bool waited = System.IO.File.ReadAllText(file) == "{\"key\":\"K\"}";
+            bool waited = !saving.IsCompleted && System.IO.File.ReadAllText(file) == "{\"key\":\"K\"}";
             System.IO.File.WriteAllText(file, "{\"key\":\"K2\"}");
             System.IO.File.Delete(held);
             await saving;

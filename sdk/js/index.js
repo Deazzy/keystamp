@@ -775,6 +775,7 @@ class Keystamp extends require('node:events').EventEmitter {
   // Saves `obj`, or with `onlyIf` only while that key is still the saved one. Look and write are one
   // step: a copy of the app that saves another key meanwhile waits for the lock file, or we do.
   _save(obj, onlyIf) {
+    // shortcut: two copies clearing the same crashed lock at the same instant can both get in; use a system file lock if that ever matters
     const lock = `${this.cacheFile}.lock`;
     let mine = false;
     for (let waits = 0, odd = 0; !mine && waits < 50 && odd < 5; waits++) { // at most a second, then without it
