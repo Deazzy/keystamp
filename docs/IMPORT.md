@@ -213,6 +213,8 @@ Good to know:
 - **The product name and the variant come from the order.** Lemon Squeezy shows a subscription's current ones, so after a
   plan change they can differ.
 - **30 requests a minute** for each internet address, unless you change it. Lemon Squeezy allows 60.
+  **If your own website checks the keys, all your customers share its address.** Set `KEYSTAMP_RATE_MAX` well above your
+  busiest minute, such as `KEYSTAMP_RATE_MAX=600`, and restart the server. Over the limit, the answer is 429 and no key is checked.
 
 Not clear from Lemon Squeezy's documentation:
 
