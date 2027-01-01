@@ -310,7 +310,7 @@
   "logs.showing": "Näytetään {n} / {m}",
   "ls.address": "Perusosoite",
   "ls.buyer": "Ostajan nimi ja sähköposti",
-  "ls.buyerSub": "Mukana vastauksissa, kuten Lemon Squeezyssä.",
+  "ls.buyerSub": "Lisää ne vastauksiin, kuten Lemon Squeezy tekee.",
   "ls.copyPath": "Kopioi polku",
   "ls.lastUsed": "Viimeksi käytetty: {when}",
   "ls.sub": "Lemon Squeezylle tehty sovellus voi käyttää tätä palvelinta, kun vaihdat sen perusosoitteen.",

@@ -310,7 +310,7 @@
   "logs.showing": "显示 {n} / {m}",
   "ls.address": "基础地址",
   "ls.buyer": "买家姓名和邮箱",
-  "ls.buyerSub": "像 Lemon Squeezy 一样包含在响应中。",
+  "ls.buyerSub": "像 Lemon Squeezy 一样，在响应中包含这些信息。",
   "ls.copyPath": "复制路径",
   "ls.lastUsed": "上次使用：{when}",
   "ls.sub": "为 Lemon Squeezy 编写的应用只需更改基础地址，即可使用此服务器。",

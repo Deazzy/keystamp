@@ -349,6 +349,10 @@ part('a fault here is never the customer\'s fault', async () => {
   const late = await ls('activate', { license_key: fresh, instance_name: 'PC' });
   db.q('DROP TRIGGER boom').run();
   check('an activate that fails at the end takes no seat', late.code === 500 && hwids(fresh) === '');
+  db.q(trigger('INSERT ON logs')).run();
+  const unlogged = await ls('activate', { license_key: fresh, instance_name: 'PC' });
+  db.q('DROP TRIGGER boom').run();
+  check('nor does one that cannot be logged, and a retry works', unlogged.code === 500 && hwids(fresh) === '' && (await ls('activate', { license_key: fresh, instance_name: 'PC' })).code === 200);
   await broken('the keys cannot be read', 'ALTER TABLE keys RENAME TO keys_away', 'ALTER TABLE keys_away RENAME TO keys');
   check('afterwards it works again', (await ls('validate', sent.validate)).code === 200);
 });
@@ -446,6 +450,10 @@ part('old activations on the signed addresses', async () => {
   const blocked = await ls('validate', { license_key: key, instance_id: id });
   db.blockRemove('hwid', 'LS:' + id.toUpperCase());
   check('one blocked by hand in capitals is blocked, and can be unblocked', blocked.code === 400 && !db.blocked('ls:' + id, null));
+  const odd = 'ls:ABCDEF-' + '0'.repeat(29); // 36 signs, but not an instance id
+  db.blockAdd('hwid', odd);
+  check('another name that starts with "ls:" is blocked as it was typed', db.blocked(odd, null) && (await login(key, odd)).reason === 'blocked');
+  db.blockRemove('hwid', odd);
   check('other names that start with "ls:" work as before', (await login(key, 'ls:my-pc')).status === 'ok' && (await signed('heartbeat', { key, hwid: 'ls:my-pc', nonce: 'n' })).status === 'ok');
 });
 

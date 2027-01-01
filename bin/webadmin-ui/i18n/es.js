@@ -310,7 +310,7 @@
   "logs.showing": "Mostrando {n} de {m}",
   "ls.address": "Dirección base",
   "ls.buyer": "Nombre y correo del comprador",
-  "ls.buyerSub": "Se incluyen en las respuestas, como hace Lemon Squeezy.",
+  "ls.buyerSub": "Incluirlos en las respuestas, como hace Lemon Squeezy.",
   "ls.copyPath": "Copiar ruta",
   "ls.lastUsed": "Último uso: {when}",
   "ls.sub": "Permite que una app hecha para Lemon Squeezy use este servidor al cambiar su dirección base.",

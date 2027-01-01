@@ -1606,7 +1606,7 @@
   }
 
   // An activation from Lemon Squeezy has no machine id, only "ls:<its id>" and the name the old app gave it.
-  const isLs = (m) => m.hwid.startsWith('ls:');
+  const isLs = (m) => /^ls:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(m.hwid);
   const machineName = (m) => (isLs(m) ? m.ls_name || m.hwid.slice(3) : m.hwid);
 
   // ---- apps and plans --------------------------------------------------------------------------

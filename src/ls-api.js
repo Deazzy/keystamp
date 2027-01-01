@@ -128,10 +128,14 @@ async function handle({ req, res, ip, product, action, readBody, rateLimited }) 
   const missing = NEEDS[action].find((f) => !fields[f]);
   if (missing) { log(false, 'bad_request'); return answer(422, `${missing} is required.`, null, none); }
 
-  const r = run(action, product, key, fields, id, ip);
+  // With its log line in one transaction: an activate that ends in a 500 must not keep a seat.
+  const r = db.transaction(() => {
+    const done = run(action, product, key, fields, id, ip);
+    if (done.ok && action === 'activate') id = done.instance.id;
+    log(done.ok, done.ok ? null : done.reason);
+    return done;
+  });
   const [code, error] = r.ok ? [200, null] : refusal(r.reason, action);
-  if (r.ok && action === 'activate') id = r.instance.id;
-  log(r.ok, r.ok ? null : r.reason);
 
   // Read again: the reply tells how things are after the action.
   const row = r.reason === 'invalid_key' ? null : db.getKey(key);

@@ -216,7 +216,7 @@ async function team() {
 
 async function lemonSqueezy() {
   const ls = { on: false, hideBuyer: false, lastUsed: null }, evil = '<img src=x>', id = '3f1c0f0e-0000-4000-8000-000000000001';
-  const machines = [{ hwid: 'ls:' + id, first_seen: NOW, last_seen: null, ls_name: evil }, { hwid: 'ls:' + id, first_seen: NOW, last_seen: null }, { hwid: 'REAL-PC', first_seen: NOW, last_seen: NOW }];
+  const machines = [{ hwid: 'ls:' + id, first_seen: NOW, last_seen: null, ls_name: evil }, { hwid: 'ls:' + id, first_seen: NOW, last_seen: null }, { hwid: 'REAL-PC', first_seen: NOW, last_seen: NOW }, { hwid: 'ls:workstation', first_seen: NOW, last_seen: NOW }];
   const p = page(server({ 'GET /admin/api/catalog': () => ok({ products: [{ id: 'app', name: evil, policies: [], ls }] }),
     'POST /admin/api/product-ls': ({ product: _p, ...set }) => ok({ ok: true, ls: Object.assign(ls, set) }),
     'GET /admin/api/key': () => ok({ ...row('K-1'), machines, bound_hwid: machines[0].hwid, max_machines: 3, distinctHwids: [], distinctIps: [], events: [], now: NOW }) }), { hash: '#/apps' });
@@ -230,8 +230,9 @@ async function lemonSqueezy() {
   check('switching the buyer details off hides them', JSON.stringify(posts(p, '/admin/api/product-ls')[1].b) === '{"product":"app","hideBuyer":true}' && /data-name="buyer" aria-pressed="false"/.test(html()));
   await p.go('#/keys/K-1');
   const list = p.$('#dMachines').innerHTML.split('class="machine"').slice(1);
-  check('an old activation is listed by its name, with a tag', list.length === 3 && list[0].includes('>&lt;img src=x&gt; <span class="tag">Lemon Squeezy') && list[0].includes(`data-hwid="ls:${id}"`));
+  check('an old activation is listed by its name, with a tag', list.length === 4 && list[0].includes('>&lt;img src=x&gt; <span class="tag">Lemon Squeezy') && list[0].includes(`data-hwid="ls:${id}"`));
   check('without a name it shows its id, and a real computer looks as before', list[1].includes(`>${id} <span class="tag">`) && list[2].includes('>REAL-PC</span>') && !list[2].includes('class="tag"'));
+  check('a computer that calls itself "ls:..." keeps its full name, without a tag', list[3].includes('>ls:workstation</span>') && !list[3].includes('class="tag"'));
 }
 
 // The glass sampler in backdrop.js: how soon it looks at the picture again.
