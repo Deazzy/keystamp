@@ -58,7 +58,7 @@ const server = http.createServer((req, res) => {
     const s = (states[run] ||= { t0: now(), count: {}, nonce: {} });
     const n = (s.count[t] = (s.count[t] || 0) + 1);
     const b = JSON.parse(raw);
-    if ('replaces' in b) (s.replaces ||= []).push(`${t} ${n}`);
+    if ('replaces' in b) (s.replaces ||= []).push(`${t} ${n} ${b.replaces}`);
     if (t === 'init') s.nonce[`c${n}`] = b.nonce;
     const name = run.split('-')[1];
     const edit = SCRIPT[name](t, n, s);
@@ -137,7 +137,7 @@ const TITLES = {
       if (name === 'differs') ok &&= c.license === 2 && c.heartbeat >= 4;
       if (name === 'upgrade') ok &&= fs.readFileSync(path.join(cache, 'keystamp-p.json'), 'utf8').includes('max');
       if (name === 'grace0') ok &&= c.license === 1 && c.heartbeat === 8;
-      if (name === 'replacing') ok &&= states[id].replaces?.join() === 'license 1,license 2' && c.license === 6;
+      if (name === 'replacing') ok &&= /^license 1 (OLD|f90ec370-fd83-46a5-8bbd-44a241e78665),license 2 \1$/.test(states[id].replaces?.join()) && c.license === 6;
       if (name === 'folder') ok &&= fs.existsSync(path.join(home, process.platform === 'darwin' ? 'Library/Application Support' : '', 'Ключ', 'keystamp-p.json'));
       if (name === 'late') ok &&= c.deactivate === 1;
       if (name === 'atomic') ok &&= fs.readdirSync(cache).join() === 'keystamp-p.json' && (process.platform === 'win32' || (fs.statSync(path.join(cache, 'keystamp-p.json')).mode & 0o777) === 0o600);

@@ -59,7 +59,7 @@ function keyNumber(key) {
 // A signed computer may call itself "ls:something", so only real instance ids count.
 function activations(key) {
   return q("SELECT hwid, ls_name, ls_created, last_seen FROM machines WHERE key = ? AND hwid LIKE 'ls:%' ORDER BY first_seen, hwid").all(key)
-    .filter((m) => m.hwid === 'ls:' + instanceId(m.hwid.slice(3)))
+    .filter((m) => UUID_RE.test(m.hwid.slice(3)))
     .map((m) => ({ id: m.hwid.slice(3), name: m.ls_name, created: m.ls_created, used: m.last_seen != null }));
 }
 const isGone = (key, id) => !!q('SELECT 1 FROM ls_gone WHERE key = ? AND id = ?').get(key, id);

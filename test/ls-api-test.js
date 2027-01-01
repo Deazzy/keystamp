@@ -454,6 +454,9 @@ part('old activations on the signed addresses', async () => {
   db.blockAdd('hwid', odd);
   check('another name that starts with "ls:" is blocked as it was typed', db.blocked(odd, null) && (await login(key, odd)).reason === 'blocked');
   db.blockRemove('hwid', odd);
+  db.q('INSERT INTO machines (key, hwid, first_seen) VALUES (?, ?, ?)').run(key, 'ls:null', db.now());
+  check('a computer that calls itself "ls:null" is no old activation', store.activations(key).map((a) => a.id).join() === id);
+  db.releaseMachine(key, 'ls:null');
   check('other names that start with "ls:" work as before', (await login(key, 'ls:my-pc')).status === 'ok' && (await signed('heartbeat', { key, hwid: 'ls:my-pc', nonce: 'n' })).status === 'ok');
 });
 
