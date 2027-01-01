@@ -96,6 +96,7 @@ The rest stays: `/v1/licenses/activate`, `/validate` and `/deactivate`, the fiel
 app saved. A computer that was imported keeps working without activating again.
 
 - Check that the full address still has `/ls/myapp` in it. Some URL functions drop it when the next part starts with `/`.
+- Send the fields as a normal form (`application/x-www-form-urlencoded`) or JSON. Multipart forms aren't read.
 - If you use a library with Lemon Squeezy's address built in, send the three requests yourself.
 - Each product has its own address. If you sell several apps, each one needs its own.
 
@@ -190,8 +191,8 @@ Good to know:
 - **"This license key's subscription is not active."** is never sent. Keystamp only looks at the key's end date and bans.
 - **Numbers it doesn't know are 0**, such as the order of a key you made in Keystamp. Those keys use the store, product
   and variant of your newest imported key. If your app checks those numbers, test it with such a key too.
-- **The variant comes from the order.** Lemon Squeezy shows a subscription's current variant, so after a plan change the
-  two can differ.
+- **The product name and the variant come from the order.** Lemon Squeezy shows a subscription's current ones, so after a
+  plan change they can differ.
 - **30 requests a minute** for each internet address, unless you change it. Lemon Squeezy allows 60.
 
 Not clear from Lemon Squeezy's documentation:
@@ -200,6 +201,10 @@ Not clear from Lemon Squeezy's documentation:
 - The rest of the reply when a key isn't found. Keystamp sends `license_key` and `meta` as `null`.
 - The date format. The API pages show `2021-01-24T14:15:07.000000Z` and the guide shows `2021-03-25 11:10:18`.
   Keystamp sends the first.
+- A malformed `instance_id`. Keystamp answers 404 "instance_id not found.", not 422.
+- The status after the last computer is deactivated. The API page shows `inactive`, as Keystamp sends, and the guide `active`.
+- The limit of an unlimited key. Keystamp sends `null`. Lemon Squeezy's own key list may also say 0.
+- Which error wins when several apply, what `instance` holds when `validate` refuses, and the reply to too many requests (Keystamp: 429).
 
 ## From a file, or another service
 

@@ -344,6 +344,11 @@ part('a fault here is never the customer\'s fault', async () => {
   const trigger = (when) => `CREATE TRIGGER boom BEFORE ${when} BEGIN SELECT RAISE(ABORT, 'secret detail'); END`;
   await broken('a write fails', { activate: trigger('INSERT ON machines'), validate: trigger('UPDATE ON machines'), deactivate: trigger('DELETE ON machines') }, 'DROP TRIGGER boom');
   check('nothing was half done', hwids(key) === 'ls:' + id && db.getKey(key).uses === 0 && gone(key) === 0 && machine(key, id).last_seen === null);
+  const fresh = mint(); // it has no number yet: giving it one is the last write of an activate
+  db.q("CREATE TRIGGER boom BEFORE UPDATE OF ls_id ON keys BEGIN SELECT RAISE(ABORT, 'secret detail'); END").run();
+  const late = await ls('activate', { license_key: fresh, instance_name: 'PC' });
+  db.q('DROP TRIGGER boom').run();
+  check('an activate that fails at the end takes no seat', late.code === 500 && hwids(fresh) === '');
   await broken('the keys cannot be read', 'ALTER TABLE keys RENAME TO keys_away', 'ALTER TABLE keys_away RENAME TO keys');
   check('afterwards it works again', (await ls('validate', sent.validate)).code === 200);
 });
@@ -422,7 +427,7 @@ part('old activations on the signed addresses', async () => {
     }
     const old = [await login(key, hwid, { prefix: '/api/' }), await signed('heartbeat', { key, hwid, nonce: 'n' }, { prefix: '/api/' })];
     check(`/api/license and /api/heartbeat, ${name}: the same`, old.every((r) => r.code === 200 && r.status === 'fail' && r.reason === 'bad_request'));
-    const err = (() => { try { offline.issue(db.getProduct('app'), db.getKey(key), hwid.trim(), 7); return null; } catch (e) { return e; } })();
+    const err = (() => { try { offline.issue(db.getProduct('app'), db.getKey(key), hwid, 7); return null; } catch (e) { return e; } })();
     check(`offline.issue, ${name}: refused with 400`, err instanceof AdminError && err.status === 400);
   }
   cfg.adminApi = true;
@@ -433,6 +438,10 @@ part('old activations on the signed addresses', async () => {
   check('nor does the command line', cli.status !== 0 && !/"sig"/.test(cli.stdout));
   const m = machine(key, id);
   check('none of that touched the activation or made a key', hwids(key) === 'ls:' + id && m.last_seen === null && m.offline_until === null && gone(key) === 0 && db.listKeys().length === minted);
+  db.blockAdd('hwid', 'LS:' + id.toUpperCase());
+  const blocked = await ls('validate', { license_key: key, instance_id: id });
+  db.blockRemove('hwid', 'LS:' + id.toUpperCase());
+  check('one blocked by hand in capitals is blocked, and can be unblocked', blocked.code === 400 && !db.blocked('ls:' + id, null));
   check('other names that start with "ls:" work as before', (await login(key, 'ls:my-pc')).status === 'ok' && (await signed('heartbeat', { key, hwid: 'ls:my-pc', nonce: 'n' })).status === 'ok');
 });
 

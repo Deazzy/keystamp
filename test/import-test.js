@@ -127,6 +127,8 @@ async function threeLists() {
   }
   check('a file with some of the activations or order items is refused', /has 2 of 4 activations/.test(problem(() => readFile(JSON.stringify([page(3, ...keys), page(4, ...pcs.slice(0, 2))]))))
     && /has 1 of 2 order items/.test(problem(() => readFile(JSON.stringify([page(3, ...keys), page(2, orderItem())])))));
+  check('one page saved twice does not hide another that is missing', /has 2 of 4 activations/.test(problem(() => readFile(JSON.stringify([page(3, ...keys), page(4, ...pcs.slice(0, 2)), page(4, ...pcs.slice(0, 2))]))))
+    && /has 1 of 2 order items/.test(problem(() => { const o = orderItem(); readFile(JSON.stringify([page(3, ...keys), page(2, o), page(2, o)])); })));
   check('without activations in the file, or a key number, nothing is known about them', readFile(json(a))[0].activations === null && readFile(JSON.stringify([a.attributes, pcs[2]]))[0].activations === null && readFile('key\nx')[0].activations === null);
 }
 

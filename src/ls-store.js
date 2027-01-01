@@ -15,7 +15,7 @@ function instanceId(v) {
 }
 const HWID_RE = new RegExp(UUID_RE.source.replace('^', '^ls:'), 'i');
 // Does this machine id name an old activation? The signed side refuses these: a computer has its own id.
-const isActivation = (hwid) => HWID_RE.test(hwid);
+const isActivation = (hwid) => HWID_RE.test(String(hwid).trim());
 const parse = (text) => { try { return JSON.parse(text) || {}; } catch { return {}; } };
 const metaOf = (row) => parse(row?.ls_meta);
 
@@ -104,6 +104,7 @@ function activate(product, key, name, ip) {
     addActivation(key, instance);
     markUsed(key, 'ls:' + instance.id, at);
     q('UPDATE keys SET uses = uses + 1 WHERE key = ?').run(key);
+    keyNumber(key); // the reply needs it: if it fails, no seat may be taken
     return { instance };
   });
 }

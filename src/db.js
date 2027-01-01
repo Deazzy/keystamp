@@ -1028,11 +1028,16 @@ function setRuntime(name, value) {
 
 // ---- blocklist -----------------------------------------------------------------------------
 const BLOCK_KINDS = new Set(['hwid', 'ip']);
+// The one stored form of a blocked value. An old activation's id is kept in small letters.
+function blockValue(kind, value) {
+  if (kind === 'ip') return ipKey(value);
+  return /^ls:[0-9a-f-]{36}$/i.test(value) ? value.toLowerCase() : value;
+}
 function blockAdd(kind, value, note = null) {
   if (!BLOCK_KINDS.has(kind)) throw new Error('block kind must be hwid or ip');
   value = String(value || '').trim().slice(0, 256);
   if (!value) throw new Error('value required');
-  if (kind === 'ip') value = ipKey(value);
+  value = blockValue(kind, value);
   // Behind a tunnel every visitor arrives as loopback: blocking it would block every customer.
   if (kind === 'ip' && UNCOUNTABLE_IPS.has(value)) throw new Error('value required: loopback stands for every visitor behind a tunnel and cannot be blocked');
   q('INSERT INTO blocklist (kind, value, note, created) VALUES (?,?,?,?) ON CONFLICT(kind, value) DO UPDATE SET note = excluded.note')
@@ -1040,7 +1045,7 @@ function blockAdd(kind, value, note = null) {
 }
 function blockRemove(kind, value) {
   value = String(value);
-  return q('DELETE FROM blocklist WHERE kind = ? AND value IN (?, ?)').run(String(kind), value, kind === 'ip' ? ipKey(value) : value).changes;
+  return q('DELETE FROM blocklist WHERE kind = ? AND value IN (?, ?)').run(String(kind), value, blockValue(kind, value)).changes;
 }
 function listBlocks() { return q('SELECT * FROM blocklist ORDER BY created DESC').all(); }
 // Is this machine or address blocked? Counts the hit. Returns 'hwid', 'ip' or null.

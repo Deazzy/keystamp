@@ -117,7 +117,8 @@ function readFile(text) {
       totals[type] = Math.max(totals[type] || 0, Number(x?.meta?.page?.total) || 0);
     }
     for (const [type, total] of Object.entries(totals)) {
-      if (lists[type].length < total) throw new Error(`This file has ${lists[type].length} of ${total} ${LISTS[type]}. Save every page, and put the replies in one list.`);
+      const found = new Set(lists[type].map((x) => x?.id ?? x)).size; // a page saved twice must not hide a missing one
+      if (found < total) throw new Error(`This file has ${found} of ${total} ${LISTS[type]}. Save every page, and put the replies in one list.`);
     }
     const instances = lists['license-key-instances'];
     return join(lists['license-keys'], lists['order-items'], instances.length ? instances : null);
